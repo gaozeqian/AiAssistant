@@ -1,6 +1,6 @@
 # 本机模型配置与语音模型安装
 
-> **状态**：living ｜ **最后更新**：2026-11-27 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：默认模型、端点策略、语音模型安装或 UI 联调方式变化时
+> **状态**：living ｜ **最后更新**：2026-11-28 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：默认模型、端点策略、语音模型安装或 UI 联调方式变化时
 
 应用默认只使用本机端点（`http://127.0.0.1:11434`），不向云端发送数据。所有端点统一走 **OpenAI 兼容协议**（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）：Ollama、LM Studio、vLLM 与云厂商只差地址、模型名和密钥，没有 provider 开关。配置键权威清单见 [配置参考](../reference/configuration.md)。
 
@@ -60,6 +60,8 @@ tts/  model.onnx tokens.txt lexicon.txt *.fst dict/
 ```
 
 `keywords.txt` 每行一个唤醒词，例如 `n ǐ h ǎo sh í g uāng @你好时光`。安装后无需设置 `AIASSISTANT_SHERPA_MODEL_DIR`；也可显式指向外部模型根目录。
+
+命令清单、唤醒窗口与扩展方式见 [语音命令](voice-commands.md)。
 
 ## 3. 随包模型
 

@@ -362,5 +362,51 @@ public sealed partial class DesktopViewModelTests
         window.Close();
     });
 
+    [Fact]
+    public Task VoiceCommands_ReachEveryShellSectionAndReportMode() => RunInHeadlessSession(() =>
+    {
+        var hub = new VoiceNavigationHub();
+        using var voice = new VoiceControlViewModel(new FakeVoiceSession());
+        using var shell = CreateShellWithVoice(voice, voiceNavigation: hub);
 
+        hub.Show(VoiceNavigationTarget.Diagnostics);
+        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
+
+        hub.Show(VoiceNavigationTarget.Search);
+        Assert.Equal(ShellSection.Search, shell.SelectedSectionIndex);
+
+        hub.Show(VoiceNavigationTarget.WeeklyReports);
+        Assert.Equal(ShellSection.Reports, shell.SelectedSectionIndex);
+        Assert.True(shell.Reports.IsWeeklyView);
+
+        hub.Show(VoiceNavigationTarget.DailyReports);
+        Assert.Equal(ShellSection.Reports, shell.SelectedSectionIndex);
+        Assert.False(shell.Reports.IsWeeklyView);
+
+        hub.Show(VoiceNavigationTarget.Data);
+        Assert.Equal(ShellSection.Data, shell.SelectedSectionIndex);
+
+        hub.Show(VoiceNavigationTarget.Capture);
+        Assert.Equal(ShellSection.Capture, shell.SelectedSectionIndex);
+
+        hub.Show(VoiceNavigationTarget.Voice);
+        Assert.Equal(ShellSection.Voice, shell.SelectedSectionIndex);
+
+        hub.Show(VoiceNavigationTarget.Timeline);
+        Assert.Equal(ShellSection.Timeline, shell.SelectedSectionIndex);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void VoicePanel_AdvertisesTheSharedCommandGuide()
+    {
+        using var viewModel = new VoiceControlViewModel(new FakeVoiceSession());
+
+        Assert.Contains(
+            viewModel.CommandGroups,
+            group => group.Title == "采集" && group.Commands.Contains("立即采集", StringComparison.Ordinal));
+        Assert.Contains(
+            viewModel.CommandGroups,
+            group => group.Title == "页面" && group.Commands.Contains("打开诊断", StringComparison.Ordinal));
+    }
 }

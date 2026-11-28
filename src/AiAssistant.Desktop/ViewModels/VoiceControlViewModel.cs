@@ -59,6 +59,14 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<VoiceCommandHistoryItem> CommandHistory { get; } = [];
 
+    /// <summary>
+    /// Rendered from the shared <see cref="VoiceCommandGuide"/> so the page and the spoken
+    /// "帮助" reply can never advertise different command sets.
+    /// </summary>
+    public IReadOnlyList<VoiceCommandGroupItem> CommandGroups { get; } = VoiceCommandGuide.Groups
+        .Select(group => new VoiceCommandGroupItem(group.Title, string.Join(" / ", group.Phrases)))
+        .ToArray();
+
     public IAsyncRelayCommand ToggleCommand { get; }
 
     public IAsyncRelayCommand ToggleCommandAudioCommand { get; }

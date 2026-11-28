@@ -64,6 +64,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 | 架构总览 | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | 测试与评测 | [docs/development/testing-and-benchmarks.md](docs/development/testing-and-benchmarks.md) |
 | 模型与语音 | [docs/guides/models.md](docs/guides/models.md) |
+| 语音命令 | [docs/guides/voice-commands.md](docs/guides/voice-commands.md) |
 | CLI / 配置 / 环境变量 | [docs/reference/cli.md](docs/reference/cli.md) · [configuration.md](docs/reference/configuration.md) · [environment-variables.md](docs/reference/environment-variables.md) |
 | 安全与隐私 | [docs/release/security-and-privacy.md](docs/release/security-and-privacy.md) |
 | 合规与 SBOM | [docs/release/compliance.md](docs/release/compliance.md) |
@@ -72,7 +73,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 
 ## 当前状态
 
-版本 `0.1.8`。三平台构建、测试、打包与文档体系已收口；当前测试 335 例（330 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
+版本 `0.1.8`。三平台构建、测试、打包与文档体系已收口；当前测试 345 例（340 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
 
 ## 隐私与许可
 

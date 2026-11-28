@@ -22,7 +22,7 @@
       <StackPanel Spacing="{DynamicResource SpacingLg}">
         <TextBlock Text="本地语音命令" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
         <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentBrush}" />
-        <TextBlock Text="唤醒词：你好时光。唤醒后 8 秒内说出固定命令，命令音频默认仅驻留内存。"
+        <TextBlock Text="唤醒词：你好时光。唤醒后 8 秒内说命令；说「帮助」可听清单。命令音频默认仅驻留内存。"
                    TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
         <ToggleSwitch IsChecked="{Binding IsEnabled, Mode=OneWay}"
                       Command="{Binding ToggleCommand}"
@@ -45,10 +45,22 @@
         <TextBlock Text="{Binding LastTranscript}" TextWrapping="Wrap" />
         <TextBlock Text="反馈" FontWeight="SemiBold" />
         <TextBlock Text="{Binding LastFeedback}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-        <Border Background="{DynamicResource SuccessBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}">
-          <TextBlock Text="固定命令：生成日报、暂停采集、恢复采集、打开时间线、打开日报；以“问一下”开头可对近 7 天本地证据提问，回答与检索面板共用同一证据用例。退出应用需要二次确认。"
-                     TextWrapping="Wrap" Foreground="{DynamicResource SuccessForegroundBrush}" />
-        </Border>
+        <!-- 命令清单来自 VoiceCommandGuide，与「帮助」播报共用一份数据，避免页面与语音各说各话。 -->
+        <Expander Header="常用语音命令" IsExpanded="False" HorizontalAlignment="Stretch"
+                  automation:AutomationProperties.Name="常用语音命令">
+          <ItemsControl ItemsSource="{Binding CommandGroups}" Margin="0,4,0,0">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:VoiceCommandGroupItem">
+                <Grid ColumnDefinitions="56,*" Margin="0,2">
+                  <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizeBody}"
+                             Foreground="{DynamicResource MutedBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Commands}" TextWrapping="Wrap"
+                             FontSize="{DynamicResource FontSizeBody}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Expander>
       </StackPanel>
     </Border>
 

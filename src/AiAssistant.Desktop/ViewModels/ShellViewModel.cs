@@ -42,8 +42,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
-            _voiceNavigation.TimelineRequested += OnTimelineRequested;
-            _voiceNavigation.ReportsRequested += OnReportsRequested;
+            _voiceNavigation.NavigationRequested += OnVoiceNavigationRequested;
             _voiceNavigation.ExitRequested += OnExitRequested;
         }
 
@@ -226,6 +225,20 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         SelectedSectionIndex = ShellSection.Reports;
     }
 
+    /// <summary>Report tab plus the daily mode, so a voice "打开日报" lands on what it named.</summary>
+    public void ShowDailyReports()
+    {
+        SelectedSectionIndex = ShellSection.Reports;
+        Reports.ShowDailyCommand.Execute(null);
+    }
+
+    /// <summary>Report tab plus the weekly mode, so a voice "打开周报" does not land on the daily view.</summary>
+    public void ShowWeeklyReports()
+    {
+        SelectedSectionIndex = ShellSection.Reports;
+        Reports.ShowWeeklyCommand.Execute(null);
+    }
+
     private void SelectSection(string? value)
     {
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) &&
@@ -259,8 +272,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         _exitArmCts = null;
         if (_voiceNavigation is not null)
         {
-            _voiceNavigation.TimelineRequested -= OnTimelineRequested;
-            _voiceNavigation.ReportsRequested -= OnReportsRequested;
+            _voiceNavigation.NavigationRequested -= OnVoiceNavigationRequested;
             _voiceNavigation.ExitRequested -= OnExitRequested;
         }
 
@@ -289,11 +301,36 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         CaptureStatus = Capture.CaptureStateText;
     }
 
-    private void OnTimelineRequested(object? sender, EventArgs e) => RunOnUiThread(ShowTimeline);
-
-    private void OnReportsRequested(object? sender, EventArgs e) => RunOnUiThread(ShowReports);
-
     private void OnVoicePageRequested(object? sender, EventArgs e) => RunOnUiThread(ShowVoice);
+
+    private void OnVoiceNavigationRequested(object? sender, VoiceNavigationTarget target) =>
+        RunOnUiThread(() => ShowSection(target));
+
+    private void ShowSection(VoiceNavigationTarget target)
+    {
+        if (target == VoiceNavigationTarget.DailyReports)
+        {
+            ShowDailyReports();
+            return;
+        }
+
+        if (target == VoiceNavigationTarget.WeeklyReports)
+        {
+            ShowWeeklyReports();
+            return;
+        }
+
+        SelectedSectionIndex = target switch
+        {
+            VoiceNavigationTarget.Timeline => ShellSection.Timeline,
+            VoiceNavigationTarget.Search => ShellSection.Search,
+            VoiceNavigationTarget.Capture => ShellSection.Capture,
+            VoiceNavigationTarget.Voice => ShellSection.Voice,
+            VoiceNavigationTarget.Data => ShellSection.Data,
+            VoiceNavigationTarget.Diagnostics => ShellSection.Diagnostics,
+            _ => SelectedSectionIndex
+        };
+    }
 
     private void OnEvidenceNavigationRequested(object? sender, EvidenceNavigationRequest request)
     {

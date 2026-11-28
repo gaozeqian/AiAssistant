@@ -17,7 +17,16 @@ public enum VoiceCommandKind
     ExitApplication = 6,
     Confirm = 7,
     Cancel = 8,
-    AskQuestion = 9
+    AskQuestion = 9,
+    OpenSearch = 10,
+    OpenCapture = 11,
+    OpenVoice = 12,
+    OpenData = 13,
+    OpenDiagnostics = 14,
+    GenerateWeeklyReport = 15,
+    CaptureSnapshot = 16,
+    OpenWeeklyReports = 17,
+    Help = 18
 }
 
 public sealed record ParsedVoiceCommand(
@@ -26,10 +35,17 @@ public sealed record ParsedVoiceCommand(
     string Feedback,
     bool RequiresConfirmation,
     string ParamsJson = "{}",
-    string? Question = null);
+    string? Question = null,
+    DateOnly? Date = null);
 
 internal sealed class VoiceCommandParser
 {
+    private static readonly string[] ConfirmPhrases = ["确认", "确定", "是的", "执行", "好的", "可以"];
+    private static readonly string[] CancelPhrases = ["取消", "不用了", "不用", "算了", "停止", "不要"];
+    private static readonly string[] QuestionPrefixes = ["问一下", "请问", "查询", "搜索", "问"];
+    private static readonly string[] NavigationPrefixes =
+        ["打开", "查看", "显示", "进入", "切换到", "切到", "回到", "去"];
+
     public static ParsedVoiceCommand Parse(string? transcript, IClock? clock = null)
     {
         var raw = transcript?.Trim() ?? string.Empty;
@@ -39,58 +55,77 @@ internal sealed class VoiceCommandParser
             return Unknown(raw, "没有听清，请再说一次。");
         }
 
-        if (normalized is "确认" or "确定" or "是的" or "执行")
+        if (IsAnyOf(normalized, ConfirmPhrases))
         {
             return new ParsedVoiceCommand(VoiceCommandKind.Confirm, raw, "已确认。", false);
         }
 
-        if (normalized is "取消" or "不用了" or "算了" or "停止")
+        if (IsAnyOf(normalized, CancelPhrases))
         {
             return new ParsedVoiceCommand(VoiceCommandKind.Cancel, raw, "已取消。", false);
         }
 
-        if ((normalized.Contains("打开", StringComparison.Ordinal) || normalized.Contains("查看", StringComparison.Ordinal)) &&
-            normalized.Contains("日报", StringComparison.Ordinal))
+        if (IsHelpRequest(normalized))
         {
-            return new ParsedVoiceCommand(VoiceCommandKind.OpenReports, raw, "正在打开日报。", false);
+            return new ParsedVoiceCommand(VoiceCommandKind.Help, raw, VoiceCommandGuide.SpokenHelp, false);
         }
 
-        if ((normalized.Contains("打开", StringComparison.Ordinal) || normalized.Contains("查看", StringComparison.Ordinal)) &&
-            normalized.Contains("时间线", StringComparison.Ordinal))
+        // Navigation runs before the action verbs so "打开采集" never toggles the capture pump.
+        if (TryBuildNavigation(normalized, raw) is { } navigation)
         {
-            return new ParsedVoiceCommand(VoiceCommandKind.OpenTimeline, raw, "正在打开时间线。", false);
+            return navigation;
         }
 
-        if (normalized.Contains("生成", StringComparison.Ordinal) &&
-            normalized.Contains("日报", StringComparison.Ordinal))
+        var today = DateOnly.FromDateTime((clock ?? new SystemClock()).LocalNow.LocalDateTime.Date);
+
+        if (Contains(normalized, "周报") && Contains(normalized, "生成", "写", "总结", "做", "出一"))
         {
+            var anchor = ResolveWeeklyAnchor(normalized, today);
+            return new ParsedVoiceCommand(
+                VoiceCommandKind.GenerateWeeklyReport,
+                raw,
+                "正在生成周报。",
+                false,
+                SerializeDate(anchor),
+                Date: anchor);
+        }
+
+        if (Contains(normalized, "日报") && Contains(normalized, "生成", "写", "总结", "做", "出一"))
+        {
+            var date = ResolveDailyDate(normalized, today);
             return new ParsedVoiceCommand(
                 VoiceCommandKind.GenerateReport,
                 raw,
-                "正在生成今天的日报。",
+                "正在生成日报。",
                 false,
-                JsonSerializer.Serialize(new
-                {
-                    date = DateOnly
-                        .FromDateTime((clock ?? new SystemClock()).LocalNow.LocalDateTime.Date)
-                        .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                }));
+                SerializeDate(date),
+                Date: date);
         }
 
-        if (normalized.Contains("暂停", StringComparison.Ordinal) &&
-            (normalized.Contains("采集", StringComparison.Ordinal) || normalized.Contains("记录", StringComparison.Ordinal)))
+        if (Contains(
+                normalized,
+                "立即采集", "马上采集", "现在采集", "立刻采集",
+                "立即截图", "马上截图", "截屏", "截图", "截个屏", "截个图", "拍屏"))
+        {
+            return new ParsedVoiceCommand(VoiceCommandKind.CaptureSnapshot, raw, "正在立即采集。", false);
+        }
+
+        if (IsAnyOf(normalized, "暂停", "暂停一下", "先停一下") ||
+            (Contains(normalized, "暂停", "停止", "不要", "别") && Contains(normalized, "采集", "记录", "跟踪")))
         {
             return new ParsedVoiceCommand(VoiceCommandKind.PauseCapture, raw, "已暂停采集。", false);
         }
 
-        if ((normalized.Contains("恢复", StringComparison.Ordinal) || normalized.Contains("继续", StringComparison.Ordinal)) &&
-            (normalized.Contains("采集", StringComparison.Ordinal) || normalized.Contains("记录", StringComparison.Ordinal)))
+        if (IsAnyOf(normalized, "继续", "恢复", "继续吧", "恢复吧") ||
+            (Contains(normalized, "恢复", "继续", "开始") && Contains(normalized, "采集", "记录", "跟踪")))
         {
             return new ParsedVoiceCommand(VoiceCommandKind.ResumeCapture, raw, "已恢复采集。", false);
         }
 
-        if (normalized.Contains("退出", StringComparison.Ordinal) ||
-            normalized.Contains("关闭应用", StringComparison.Ordinal))
+        // "退出" alone is accepted, but "退出采集" must not close the app: only the explicit
+        // application nouns reach the (still confirmed) exit path.
+        if (IsAnyOf(normalized, "退出", "退出吧") ||
+            Contains(normalized, "退出应用", "退出程序", "退出软件", "关闭应用", "关闭程序", "关闭软件"))
         {
             return new ParsedVoiceCommand(
                 VoiceCommandKind.ExitApplication,
@@ -111,10 +146,96 @@ internal sealed class VoiceCommandParser
                 question);
         }
 
-        return Unknown(raw, "暂不支持该命令。可说：生成日报、暂停采集、恢复采集、打开时间线、打开日报，或以“问一下”开头提问。");
+        return Unknown(raw, "暂不支持该命令。说“帮助”可听命令清单，或以“问一下”开头提问。");
     }
 
-    private static readonly string[] QuestionPrefixes = ["问一下", "请问", "查询", "搜索", "问"];
+    private static ParsedVoiceCommand? TryBuildNavigation(string normalized, string raw)
+    {
+        if (!NavigationPrefixes.Any(prefix => normalized.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        // Weekly first: "打开周报" must not fall into the daily-report branch.
+        if (Contains(normalized, "周报"))
+        {
+            return Navigation(VoiceCommandKind.OpenWeeklyReports, raw, "正在打开周报。");
+        }
+
+        if (Contains(normalized, "日报", "报告"))
+        {
+            return Navigation(VoiceCommandKind.OpenReports, raw, "正在打开日报。");
+        }
+
+        if (Contains(normalized, "时间线", "时间轴"))
+        {
+            return Navigation(VoiceCommandKind.OpenTimeline, raw, "正在打开时间线。");
+        }
+
+        if (Contains(normalized, "检索", "搜索", "问答", "证据"))
+        {
+            return Navigation(VoiceCommandKind.OpenSearch, raw, "正在打开检索。");
+        }
+
+        if (Contains(normalized, "采集", "隐私", "黑名单"))
+        {
+            return Navigation(VoiceCommandKind.OpenCapture, raw, "正在打开采集页。");
+        }
+
+        if (Contains(normalized, "语音", "唤醒"))
+        {
+            return Navigation(VoiceCommandKind.OpenVoice, raw, "正在打开语音页。");
+        }
+
+        if (Contains(normalized, "数据", "导出", "备份", "保留"))
+        {
+            return Navigation(VoiceCommandKind.OpenData, raw, "正在打开数据页。");
+        }
+
+        if (Contains(normalized, "诊断", "日志", "模型"))
+        {
+            return Navigation(VoiceCommandKind.OpenDiagnostics, raw, "正在打开诊断页。");
+        }
+
+        return null;
+    }
+
+    private static ParsedVoiceCommand Navigation(VoiceCommandKind kind, string raw, string feedback) =>
+        new(kind, raw, feedback, false);
+
+    private static bool IsHelpRequest(string normalized) =>
+        IsAnyOf(
+            normalized,
+            "帮助",
+            "帮助一下",
+            "使用帮助",
+            "你能做什么",
+            "能做什么",
+            "你能干什么",
+            "你会做什么",
+            "你会干什么",
+            "有哪些命令",
+            "有什么命令",
+            "支持哪些命令",
+            "命令列表",
+            "使用说明",
+            "怎么用");
+
+    private static DateOnly ResolveDailyDate(string normalized, DateOnly today)
+    {
+        if (Contains(normalized, "前天"))
+        {
+            return today.AddDays(-2);
+        }
+
+        return Contains(normalized, "昨天", "昨日") ? today.AddDays(-1) : today;
+    }
+
+    private static DateOnly ResolveWeeklyAnchor(string normalized, DateOnly today) =>
+        Contains(normalized, "上周", "上星期", "上个星期", "前一周") ? today.AddDays(-7) : today;
+
+    private static string SerializeDate(DateOnly date) =>
+        JsonSerializer.Serialize(new { date = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) });
 
     /// <summary>Only fixed trigger phrases open free-form Q&amp;A, so the wake window never becomes always-on recording.</summary>
     private static string? ExtractQuestion(string normalized)
@@ -132,6 +253,12 @@ internal sealed class VoiceCommandParser
 
         return null;
     }
+
+    private static bool Contains(string text, params string[] words) =>
+        words.Any(word => text.Contains(word, StringComparison.Ordinal));
+
+    private static bool IsAnyOf(string text, params string[] phrases) =>
+        phrases.Contains(text, StringComparer.Ordinal);
 
     private static ParsedVoiceCommand Unknown(string transcript, string feedback) =>
         new(VoiceCommandKind.Unknown, transcript, feedback, false);
@@ -159,32 +286,122 @@ public sealed class VoiceCommandRouter(
         switch (command.Kind)
         {
             case VoiceCommandKind.GenerateReport:
-                _ = await reportUseCase.RequestAsync(
-                    clock.Now().LocalDate,
-                    forceOverwrite: false,
-                    ct);
-                return new VoiceCommandOutcome(true, "日报任务已排队，完成后可在日报页查看。");
+                {
+                    var today = clock.Now().LocalDate;
+                    var date = command.Date ?? today;
+                    var ticket = await reportUseCase.RequestAsync(
+                        date,
+                        false,
+                        ReportTriggerSource.VoiceCommand,
+                        ct);
+                    var label = date == today ? "今天" : $"{date.Month}月{date.Day}日";
+                    return new VoiceCommandOutcome(
+                        true,
+                        ticket.DeduplicatedExistingJob
+                            ? $"{label}的日报已有待处理任务。"
+                            : $"{label}的日报任务已排队，完成后可在日报页查看。");
+                }
+
+            case VoiceCommandKind.GenerateWeeklyReport:
+                {
+                    var anchor = command.Date ?? clock.Now().LocalDate;
+                    var (weekStart, _) = RangeReportUseCase.WeekContaining(anchor);
+                    var ticket = await reportUseCase.RequestWeeklyAsync(
+                        anchor,
+                        false,
+                        ReportTriggerSource.VoiceCommand,
+                        ct);
+                    return new VoiceCommandOutcome(
+                        true,
+                        ticket.DeduplicatedExistingJob
+                            ? "本周已有一条未完成的周报任务。"
+                            : $"周报任务已排队（{weekStart.Month}月{weekStart.Day}日起），完成后可在日报页切到周报查看。");
+                }
+
             case VoiceCommandKind.PauseCapture:
+                if (captureControl.IsPaused)
+                {
+                    return new VoiceCommandOutcome(true, "采集本来就是暂停状态。");
+                }
+
                 await captureControl.PauseAsync("语音命令", ct);
                 return new VoiceCommandOutcome(true, "已暂停采集。");
+
             case VoiceCommandKind.ResumeCapture:
+                if (!captureControl.IsPaused)
+                {
+                    return new VoiceCommandOutcome(true, "采集正在进行。");
+                }
+
                 await captureControl.ResumeAsync(ct);
                 return new VoiceCommandOutcome(true, "已恢复采集。");
+
+            case VoiceCommandKind.CaptureSnapshot:
+                if (captureControl.IsPaused)
+                {
+                    return new VoiceCommandOutcome(true, "采集已暂停，先说“恢复采集”。");
+                }
+
+                await captureControl.CaptureSnapshotNowAsync(ct);
+                return new VoiceCommandOutcome(true, "已触发一次立即采集。");
+
             case VoiceCommandKind.OpenTimeline:
-                navigator.ShowTimeline();
-                return new VoiceCommandOutcome(true, "已打开时间线。");
+            case VoiceCommandKind.OpenSearch:
             case VoiceCommandKind.OpenReports:
-                navigator.ShowReports();
-                return new VoiceCommandOutcome(true, "已打开日报。");
+            case VoiceCommandKind.OpenWeeklyReports:
+            case VoiceCommandKind.OpenCapture:
+            case VoiceCommandKind.OpenVoice:
+            case VoiceCommandKind.OpenData:
+            case VoiceCommandKind.OpenDiagnostics:
+                navigator.Show(NavigationTargetFor(command.Kind));
+                return new VoiceCommandOutcome(true, $"已打开{PageLabel(command.Kind)}。");
+
+            case VoiceCommandKind.Help:
+                return new VoiceCommandOutcome(true, VoiceCommandGuide.SpokenHelp);
+
             case VoiceCommandKind.ExitApplication:
                 navigator.RequestExit();
                 return new VoiceCommandOutcome(true, "正在退出应用。");
+
+            case VoiceCommandKind.Confirm:
+                return new VoiceCommandOutcome(false, "当前没有待确认的操作。");
+
+            case VoiceCommandKind.Cancel:
+                return new VoiceCommandOutcome(false, "当前没有待取消的操作。");
+
             case VoiceCommandKind.AskQuestion:
                 return await AnswerQuestionAsync(command, ct);
+
             default:
                 return new VoiceCommandOutcome(false, command.Feedback);
         }
     }
+
+    private static VoiceNavigationTarget NavigationTargetFor(VoiceCommandKind kind) => kind switch
+    {
+        VoiceCommandKind.OpenTimeline => VoiceNavigationTarget.Timeline,
+        VoiceCommandKind.OpenSearch => VoiceNavigationTarget.Search,
+        VoiceCommandKind.OpenReports => VoiceNavigationTarget.DailyReports,
+        VoiceCommandKind.OpenWeeklyReports => VoiceNavigationTarget.WeeklyReports,
+        VoiceCommandKind.OpenCapture => VoiceNavigationTarget.Capture,
+        VoiceCommandKind.OpenVoice => VoiceNavigationTarget.Voice,
+        VoiceCommandKind.OpenData => VoiceNavigationTarget.Data,
+        VoiceCommandKind.OpenDiagnostics => VoiceNavigationTarget.Diagnostics,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    private static string PageLabel(VoiceCommandKind kind) => kind switch
+    {
+        VoiceCommandKind.OpenTimeline => "时间线",
+        VoiceCommandKind.OpenSearch => "检索",
+        VoiceCommandKind.OpenReports => "日报",
+        VoiceCommandKind.OpenWeeklyReports => "周报",
+        VoiceCommandKind.OpenCapture => "采集页",
+        VoiceCommandKind.OpenVoice => "语音页",
+        VoiceCommandKind.OpenData => "数据页",
+        VoiceCommandKind.OpenDiagnostics => "诊断页",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
 
     /// <summary>Voice Q&amp;A reuses the exact same evidence use case as the search panel; no separate answer logic.</summary>
     private async Task<VoiceCommandOutcome> AnswerQuestionAsync(ParsedVoiceCommand command, CancellationToken ct)

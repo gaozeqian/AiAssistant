@@ -33,8 +33,8 @@ public sealed class VoiceCommandAndSessionTests
         var coordinator = new FakeCoordinator();
         var reportQueue = new FakeReportQueue();
         var navigator = new VoiceNavigationHub();
-        var navigated = false;
-        navigator.ReportsRequested += (_, _) => navigated = true;
+        var targets = new List<VoiceNavigationTarget>();
+        navigator.NavigationRequested += (_, target) => targets.Add(target);
         var router = new VoiceCommandRouter(
             new ReportUseCase(reportQueue, new FakeReportRepository(), new FakeClock()),
             new CaptureControlUseCase(coordinator, new FakeAutoStart()),
@@ -48,7 +48,7 @@ public sealed class VoiceCommandAndSessionTests
         Assert.Single(reportQueue.Enqueued);
 
         _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开日报"), CancellationToken.None);
-        Assert.True(navigated);
+        Assert.Contains(VoiceNavigationTarget.DailyReports, targets);
     }
 
     [Fact]
@@ -65,6 +65,125 @@ public sealed class VoiceCommandAndSessionTests
         Assert.Equal(VoiceCommandKind.Unknown, VoiceCommandParser.Parse("问").Kind);
         Assert.Equal(VoiceCommandKind.Unknown, VoiceCommandParser.Parse("今天天气怎么样").Kind);
         Assert.Equal(VoiceCommandKind.PauseCapture, VoiceCommandParser.Parse("暂停采集").Kind);
+    }
+
+    [Fact]
+    public void Parser_CoversEveryCommonPageAndCaptureAction()
+    {
+        Assert.Equal(VoiceCommandKind.OpenTimeline, VoiceCommandParser.Parse("打开时间线").Kind);
+        Assert.Equal(VoiceCommandKind.OpenSearch, VoiceCommandParser.Parse("打开检索").Kind);
+        Assert.Equal(VoiceCommandKind.OpenReports, VoiceCommandParser.Parse("查看日报").Kind);
+        Assert.Equal(VoiceCommandKind.OpenWeeklyReports, VoiceCommandParser.Parse("打开周报").Kind);
+        Assert.Equal(VoiceCommandKind.OpenCapture, VoiceCommandParser.Parse("打开隐私与控制").Kind);
+        Assert.Equal(VoiceCommandKind.OpenVoice, VoiceCommandParser.Parse("打开语音").Kind);
+        Assert.Equal(VoiceCommandKind.OpenData, VoiceCommandParser.Parse("打开数据与导出").Kind);
+        Assert.Equal(VoiceCommandKind.OpenDiagnostics, VoiceCommandParser.Parse("打开本地诊断").Kind);
+
+        Assert.Equal(VoiceCommandKind.CaptureSnapshot, VoiceCommandParser.Parse("立即采集").Kind);
+        Assert.Equal(VoiceCommandKind.CaptureSnapshot, VoiceCommandParser.Parse("截个屏").Kind);
+        Assert.Equal(VoiceCommandKind.PauseCapture, VoiceCommandParser.Parse("暂停一下").Kind);
+        Assert.Equal(VoiceCommandKind.ResumeCapture, VoiceCommandParser.Parse("继续").Kind);
+
+        // "退出采集" is about the capture pump, not the application.
+        Assert.NotEqual(VoiceCommandKind.ExitApplication, VoiceCommandParser.Parse("退出采集").Kind);
+    }
+
+    [Fact]
+    public void Parser_ResolvesRelativeReportDatesAndWeeklyAnchor()
+    {
+        var clock = new FakeClock();
+
+        var today = VoiceCommandParser.Parse("生成日报", clock);
+        Assert.Equal(VoiceCommandKind.GenerateReport, today.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 20), today.Date!.Value);
+
+        var yesterday = VoiceCommandParser.Parse("生成昨天的日报", clock);
+        Assert.Equal(VoiceCommandKind.GenerateReport, yesterday.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 19), yesterday.Date!.Value);
+
+        var weekly = VoiceCommandParser.Parse("写一份周报", clock);
+        Assert.Equal(VoiceCommandKind.GenerateWeeklyReport, weekly.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 20), weekly.Date!.Value);
+
+        var lastWeek = VoiceCommandParser.Parse("生成上周周报", clock);
+        Assert.Equal(VoiceCommandKind.GenerateWeeklyReport, lastWeek.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 13), lastWeek.Date!.Value);
+    }
+
+    [Fact]
+    public void Parser_HelpListsTheSameCommandsTheParserAccepts()
+    {
+        var help = VoiceCommandParser.Parse("你能做什么");
+        Assert.Equal(VoiceCommandKind.Help, help.Kind);
+        Assert.Contains("生成周报", help.Feedback, StringComparison.Ordinal);
+
+        // The spoken list is shared with the voice page; the key page commands must appear in it.
+        Assert.Contains("打开检索", VoiceCommandGuide.SpokenHelp, StringComparison.Ordinal);
+        Assert.Contains("立即采集", VoiceCommandGuide.SpokenHelp, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Router_ExecutesNavigationSnapshotAndBothReportQueues()
+    {
+        var coordinator = new FakeCoordinator();
+        var queue = new FakeReportQueue();
+        var navigator = new CountingNavigator();
+        var clock = new FakeClock();
+        var router = new VoiceCommandRouter(
+            new ReportUseCase(queue, new FakeReportRepository(), clock),
+            new CaptureControlUseCase(coordinator, new FakeAutoStart()),
+            navigator,
+            clock);
+
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开数据与导出"), CancellationToken.None);
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开诊断"), CancellationToken.None);
+        Assert.Equal(
+            new[] { VoiceNavigationTarget.Data, VoiceNavigationTarget.Diagnostics },
+            navigator.Targets);
+
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("立即采集"), CancellationToken.None);
+        Assert.Equal(1, coordinator.SnapshotCount);
+
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("生成昨天的日报", clock), CancellationToken.None);
+        var daily = Assert.Single(queue.Enqueued);
+        Assert.Equal(new DateOnly(2026, 11, 19), daily.TargetDate);
+        Assert.Equal(ReportJobKind.Daily, daily.Kind);
+        Assert.Equal(ReportTriggerSource.VoiceCommand, daily.TriggerSource);
+
+        queue.Enqueued.Clear();
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("生成周报", clock), CancellationToken.None);
+        var weekly = Assert.Single(queue.Enqueued);
+        Assert.Equal(new DateOnly(2026, 11, 16), weekly.TargetDate); // Monday of 2026-11-20.
+        Assert.Equal(ReportJobKind.Weekly, weekly.Kind);
+        Assert.Equal(ReportTriggerSource.VoiceCommand, weekly.TriggerSource);
+    }
+
+    [Fact]
+    public async Task Router_AnswersWithTheRealCaptureStateInsteadOfBlindConfirmation()
+    {
+        var coordinator = new FakeCoordinator();
+        var router = new VoiceCommandRouter(
+            new ReportUseCase(new FakeReportQueue(), new FakeReportRepository(), new FakeClock()),
+            new CaptureControlUseCase(coordinator, new FakeAutoStart()),
+            new CountingNavigator(),
+            new FakeClock());
+
+        var alreadyRunning = await router.ExecuteAsync(
+            VoiceCommandParser.Parse("恢复采集"),
+            CancellationToken.None);
+        Assert.Contains("正在进行", alreadyRunning.Feedback, StringComparison.Ordinal);
+
+        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("暂停采集"), CancellationToken.None);
+        var alreadyPaused = await router.ExecuteAsync(
+            VoiceCommandParser.Parse("暂停采集"),
+            CancellationToken.None);
+        Assert.Contains("本来就是暂停", alreadyPaused.Feedback, StringComparison.Ordinal);
+
+        var snapshotWhilePaused = await router.ExecuteAsync(
+            VoiceCommandParser.Parse("立即采集"),
+            CancellationToken.None);
+        Assert.Contains("已暂停", snapshotWhilePaused.Feedback, StringComparison.Ordinal);
+        Assert.Equal(0, coordinator.SnapshotCount);
     }
 
     [Fact]
@@ -591,6 +710,7 @@ public sealed class VoiceCommandAndSessionTests
     private sealed class FakeCoordinator : ICaptureCoordinator
     {
         public bool IsPaused { get; private set; }
+        public int SnapshotCount { get; private set; }
         public IReadOnlyList<string> BlacklistedPatterns => [];
         public event EventHandler<CapturePipelineMetrics>? MetricsUpdated;
         public CapturePipelineMetrics GetMetricsSnapshot() => new(IsPaused, 0, 0, 0, 0, 0, 0);
@@ -611,7 +731,12 @@ public sealed class VoiceCommandAndSessionTests
 
         public Task SetBlacklistedPatternsAsync(IReadOnlyList<string> patterns, CancellationToken ct) => Task.CompletedTask;
         public Task SubmitSampleAsync(CapturedSample sample, CancellationToken ct) => Task.CompletedTask;
-        public Task CaptureImmediateSnapshotAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task CaptureImmediateSnapshotAsync(CancellationToken ct)
+        {
+            SnapshotCount++;
+            return Task.CompletedTask;
+        }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -694,8 +819,8 @@ public sealed class VoiceCommandAndSessionTests
     private sealed class CountingNavigator : IVoiceViewNavigator
     {
         public int ExitCount { get; private set; }
-        public void ShowTimeline() { }
-        public void ShowReports() { }
+        public List<VoiceNavigationTarget> Targets { get; } = [];
+        public void Show(VoiceNavigationTarget target) => Targets.Add(target);
         public void RequestExit() => ExitCount++;
     }
 }

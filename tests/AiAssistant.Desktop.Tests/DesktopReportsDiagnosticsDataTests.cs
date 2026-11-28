@@ -1069,7 +1069,8 @@ public sealed partial class DesktopViewModelTests
     private static ShellViewModel CreateShellWithVoice(
         VoiceControlViewModel voice,
         ReportScheduleSettingsUseCase? scheduleSettings = null,
-        DataManagementViewModel? data = null)
+        DataManagementViewModel? data = null,
+        VoiceNavigationHub? voiceNavigation = null)
     {
         var repository = new InMemoryEventRepository();
         var clock = new SystemClock();
@@ -1088,7 +1089,7 @@ public sealed partial class DesktopViewModelTests
                 TempArtifactDirectory.CreatePath("reports-ui"),
                 scheduleSettings: scheduleSettings),
             voice: voice,
-            voiceNavigation: null,
+            voiceNavigation: voiceNavigation,
             search: null,
             data: data ?? new DataManagementViewModel(new FakeDataDeletionService()));
     }
