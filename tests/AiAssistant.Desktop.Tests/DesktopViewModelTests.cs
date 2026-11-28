@@ -603,6 +603,34 @@ public sealed partial class DesktopViewModelTests
             Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Fills the reader's 30-entry tail in ascending time order (as the real ring buffer does) so the
+    /// display cap can be checked against "the newest N" rather than "whatever comes first".
+    /// </summary>
+    private sealed class BulkDiagnosticLogReader : IDiagnosticLogReader
+    {
+        private const int TotalEntries = 30;
+
+        public IReadOnlyList<DiagnosticLogEntry> GetRecentEntries(int maxCount = 50) =>
+            Entries().TakeLast(maxCount).ToArray();
+
+        public Task ExportConfirmedPreviewAsync(string destinationPath, string confirmedJsonPreview, CancellationToken ct) =>
+            Task.CompletedTask;
+
+        private static IEnumerable<DiagnosticLogEntry> Entries() =>
+            Enumerable.Range(0, TotalEntries)
+                .Select(index => new DiagnosticLogEntry(
+                    DateTimeOffset.UtcNow.AddMinutes(index - TotalEntries),
+                    index switch
+                    {
+                        TotalEntries - 3 => "Error",
+                        TotalEntries - 2 => "Warning",
+                        _ => "Information"
+                    },
+                    index == TotalEntries - 1 ? "EvidenceQuestionAnswerUseCase" : "BoundedCaptureCoordinator",
+                    $"log-{index}"));
+    }
+
     private sealed class ActionCapabilityProvider : ICapabilityProvider
     {
         public string PlatformName => "Windows";

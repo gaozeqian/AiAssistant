@@ -94,6 +94,11 @@ public sealed class DiagnosticLogItem(DiagnosticLogEntry entry)
     };
     public string CategoryText => entry.Category;
     public string MessageText => entry.SanitizedMessage;
+
+    /// <summary>Level text already says 警告/错误; the colour only reinforces it (never the sole signal).</summary>
+    public bool IsWarning => entry.Level is "Warning" or "Warn";
+
+    public bool IsError => entry.Level == "Error";
 }
 
 public sealed record ModelTierOption(string Value, string Label);

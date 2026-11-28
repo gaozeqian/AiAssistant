@@ -242,6 +242,16 @@
     <Setter Property="Foreground" Value="{DynamicResource WarningForegroundBrush}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <!-- 日志级别：级别文字本身始终存在，颜色只做辅助；类别等信息列保持正文色，不抢交互强调色。 -->
+  <Style Selector="TextBlock.logLevel">
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="TextBlock.logLevel.warning">
+    <Setter Property="Foreground" Value="{DynamicResource WarningForegroundBrush}" />
+  </Style>
+  <Style Selector="TextBlock.logLevel.error">
+    <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
+  </Style>
   <Style Selector="TabControl TabItem">
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="Normal" />

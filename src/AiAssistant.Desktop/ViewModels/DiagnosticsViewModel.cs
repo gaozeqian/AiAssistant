@@ -17,6 +17,12 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     /// <summary>Diagnostics is an overview, not a job history browser; keep the list scannable.</summary>
     public const int RecentJobDisplayLimit = 5;
 
+    /// <summary>
+    /// The log table is a tail, not a viewer: 30 wrapped rows pushed the page to ~5.8 screens.
+    /// Cap the visible tail and point to the sanitized export for the full buffer.
+    /// </summary>
+    public const int RecentLogDisplayLimit = 10;
+
     private readonly DiagnosticsUseCase _diagnostics;
     private readonly IClock _clock;
     private readonly ILocalMcpControl? _mcp;
@@ -37,6 +43,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private bool _mcpEnabled;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
+    private string _recentLogsSummary = "尚未刷新";
     private bool _isLoading;
 
     public DiagnosticsViewModel(
@@ -77,6 +84,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     }
 
     public ObservableCollection<DiagnosticLogItem> RecentLogs { get; } = [];
+
+    /// <summary>Total-versus-shown hint; the export keeps every buffered entry.</summary>
+    public string RecentLogsSummary
+    {
+        get => _recentLogsSummary;
+        private set => SetProperty(ref _recentLogsSummary, value);
+    }
 
     public ModelConfigurationEditorViewModel ModelConfig { get; }
 
@@ -263,13 +277,18 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
                     capability,
                     CapabilityActionResolver.Resolve(capability),
                     ExecuteCapabilityCommand)));
-            DiagnosticsDisplayFormatter.Replace(
-                RecentJobs,
-                snapshot.RecentJobs.Take(RecentJobDisplayLimit).Select(job => new ReportJobItem(job)));
+            DiagnosticsDisplayFormatter.Replace(RecentJobs, snapshot.RecentJobs.Take(RecentJobDisplayLimit).Select(job => new ReportJobItem(job)));
             RecentJobsSummary = snapshot.RecentJobs.Count > RecentJobDisplayLimit
                 ? $"共 {snapshot.RecentJobs.Count} 条，仅显示最近 {RecentJobDisplayLimit} 条；完整记录见脱敏导出。"
                 : $"共 {snapshot.RecentJobs.Count} 条。";
-            DiagnosticsDisplayFormatter.Replace(RecentLogs, snapshot.RecentLogs?.Select(log => new DiagnosticLogItem(log)) ?? []);
+            // 日志按时间升序返回：取尾部（最新）而不是头部，避免把最早的一批当成「最近」。
+            var recentLogs = snapshot.RecentLogs ?? [];
+            DiagnosticsDisplayFormatter.Replace(
+                RecentLogs,
+                recentLogs.TakeLast(RecentLogDisplayLimit).Select(log => new DiagnosticLogItem(log)));
+            RecentLogsSummary = recentLogs.Count > RecentLogDisplayLimit
+                ? $"共 {recentLogs.Count} 条，仅显示最近 {RecentLogDisplayLimit} 条；完整记录见脱敏导出。"
+                : $"共 {recentLogs.Count} 条。";
 
             if (_mcp is null)
             {

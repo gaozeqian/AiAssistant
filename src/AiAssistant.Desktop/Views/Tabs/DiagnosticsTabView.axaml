@@ -218,7 +218,8 @@
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="最近脱敏结构化日志" FontWeight="SemiBold" />
-          <Grid ColumnDefinitions="120,90,150,*">
+          <TextBlock Text="{Binding RecentLogsSummary}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <Grid ColumnDefinitions="120,90,350,*">
             <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Grid.Column="1" Text="级别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Grid.Column="2" Text="类别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
@@ -227,10 +228,11 @@
           <ItemsControl ItemsSource="{Binding RecentLogs}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DiagnosticLogItem">
-                <Grid ColumnDefinitions="120,90,150,*" Margin="0,4">
+                <Grid ColumnDefinitions="120,90,350,*" Margin="0,4">
                   <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-                  <TextBlock Grid.Column="1" Text="{Binding LevelText}" FontSize="{DynamicResource FontSizeBody}" FontWeight="SemiBold" />
-                  <TextBlock Grid.Column="2" Text="{Binding CategoryText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Text="{Binding LevelText}" FontSize="{DynamicResource FontSizeBody}" FontWeight="SemiBold"
+                             Classes="logLevel" Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+                  <TextBlock Grid.Column="2" Text="{Binding CategoryText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                   <TextBlock Grid.Column="3" Text="{Binding MessageText}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap" />
                 </Grid>
               </DataTemplate>

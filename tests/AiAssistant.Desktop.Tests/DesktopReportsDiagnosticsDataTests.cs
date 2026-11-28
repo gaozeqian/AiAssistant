@@ -16,6 +16,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -166,6 +167,85 @@ public sealed partial class DesktopViewModelTests
         Assert.Contains("共 20 条", viewModel.RecentJobsSummary, StringComparison.Ordinal);
         Assert.Equal(20, queue.LastRequestedLimit);
     }
+
+    [Fact]
+    public async Task Diagnostics_RecentLogsDisplayIsCappedButExportKeepsTheFullTail()
+    {
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            logReader: new BulkDiagnosticLogReader());
+        var viewModel = new DiagnosticsViewModel(useCase);
+
+        await viewModel.RefreshCommand.ExecuteAsync(null);
+
+        Assert.Equal(DiagnosticsViewModel.RecentLogDisplayLimit, viewModel.RecentLogs.Count);
+        Assert.Contains("共 30 条", viewModel.RecentLogsSummary, StringComparison.Ordinal);
+        Assert.Contains("仅显示最近 10 条", viewModel.RecentLogsSummary, StringComparison.Ordinal);
+        // 日志按时间升序返回，裁剪必须取尾部（最新），而不是最早的一批。
+        Assert.Equal("log-20", viewModel.RecentLogs[0].MessageText);
+        Assert.Equal("log-29", viewModel.RecentLogs[^1].MessageText);
+
+        await viewModel.GeneratePreviewCommand.ExecuteAsync(null);
+        Assert.Contains("log-0", viewModel.ExportPreviewJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public Task DiagnosticsLogTable_CategoryFitsAndLevelsCarryTheStateColour() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var coordinator = new FakeCaptureCoordinator();
+        var diagnostics = new DiagnosticsViewModel(
+            new DiagnosticsUseCase(
+                new FakeCapabilityProvider(),
+                new FakeMaintenanceService(),
+                coordinator,
+                new FakeReportJobQueue(),
+                logReader: new BulkDiagnosticLogReader()));
+        var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
+            diagnostics,
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("diag-log-table")),
+            data: new DataManagementViewModel(new FakeDataDeletionService()));
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        await diagnostics.RefreshCommand.ExecuteAsync(null);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(block => block.Text == "EvidenceQuestionAnswerUseCase"));
+        Dispatcher.UIThread.RunJobs();
+
+        var category = window.GetVisualDescendants().OfType<TextBlock>()
+            .First(block => block.Text == "EvidenceQuestionAnswerUseCase");
+        var probe = new TextBlock { Text = category.Text, FontSize = category.FontSize };
+        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Assert.True(
+            category.Bounds.Width >= probe.DesiredSize.Width - 1,
+            $"类别列宽 {category.Bounds.Width:F1} 小于文字自然宽度 {probe.DesiredSize.Width:F1}");
+
+        // 类别与普通级别同为正文色；强调蓝只留给可交互元素（主按钮、选中 Tab）。
+        var info = window.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == "信息");
+        var infoColor = Assert.IsAssignableFrom<ISolidColorBrush>(info.Foreground).Color;
+        var categoryColor = Assert.IsAssignableFrom<ISolidColorBrush>(category.Foreground).Color;
+        Assert.Equal(infoColor, categoryColor);
+        Assert.NotEqual(Color.Parse("#0078D4"), categoryColor);
+
+        var warning = window.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == "警告");
+        Assert.Contains("warning", warning.Classes);
+        Assert.NotEqual(infoColor, Assert.IsAssignableFrom<ISolidColorBrush>(warning.Foreground).Color);
+
+        var error = window.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == "错误");
+        Assert.Contains("error", error.Classes);
+        Assert.NotEqual(infoColor, Assert.IsAssignableFrom<ISolidColorBrush>(error.Foreground).Color);
+
+        window.Close();
+    });
 
     [Fact]
     public Task DiagnosticsLayout_ExportCardIsAdjacentAndActionLabelsAreNotClipped() => RunInHeadlessSession(async () =>
