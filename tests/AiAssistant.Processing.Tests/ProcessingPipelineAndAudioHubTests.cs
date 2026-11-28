@@ -16,9 +16,9 @@ public sealed class ProcessingPipelineTests
     [Fact]
     public async Task Pipeline_IsolatesFailureAndTimeout_ButStillRedactsAndReturnsRawEvent()
     {
-        var extractor = new FakeTextExtractor("登录 password=Sup3rSecret! 联系人 test@example.com 手机 13800138000");
+        // 文本提取已移到采集侧；这里用一个测试阶段提供正文，验证后续脱敏与故障隔离。
         var pipeline = CreatePipeline(
-            new TextExtractionStage(extractor),
+            WithText("登录 password=Sup3rSecret! 联系人 test@example.com 手机 13800138000"),
             new DelegateStage("fail", TimeSpan.FromMilliseconds(200), (_, _) => throw new InvalidOperationException("boom")),
             new DelegateStage("slow", TimeSpan.FromMilliseconds(20), async (_, ct) =>
             {
@@ -46,24 +46,6 @@ public sealed class ProcessingPipelineTests
         Assert.Equal(1, metrics.Runs);
         Assert.Equal(1, metrics.StageTimeouts);
         Assert.Equal(2, metrics.StageFailures);
-    }
-
-    [Fact]
-    public async Task DeduplicationStage_SkipsExpensiveExtractionForNearDuplicateFrame()
-    {
-        var extractor = new FakeTextExtractor("first frame text");
-        var pipeline = CreatePipeline(
-            new PerceptualDeduplicationStage(TimeSpan.FromSeconds(10)),
-            new TextExtractionStage(extractor));
-        var first = CreateEvent("frame-1", "Rider", "Main.cs") with { PerceptualHash = 0b1010_0000UL };
-        var second = CreateEvent("frame-2", "Rider", "Main.cs") with { PerceptualHash = 0b1010_0001UL };
-
-        var firstResult = await pipeline.EnrichAsync(new EventProcessingRequest(first, NativeWindowHandle: 1), CancellationToken.None);
-        var secondResult = await pipeline.EnrichAsync(new EventProcessingRequest(second, NativeWindowHandle: 1), CancellationToken.None);
-
-        Assert.Equal(1, extractor.CallCount);
-        Assert.Equal("first frame text", firstResult.ExtractedText);
-        Assert.Null(secondResult.ExtractedText);
     }
 
     [Fact]
@@ -161,6 +143,11 @@ public sealed class ProcessingPipelineTests
             return Task.FromResult(new ExtractedTextResult(text, TextExtractionMethod.AccessibilityTree, 0.95));
         }
     }
+
+    /// <summary>Stands in for the extraction that now happens in the capture coordinator.</summary>
+    private static DelegateStage WithText(string text) =>
+        new("text", TimeSpan.FromSeconds(1), (input, _) =>
+            Task.FromResult<ProcessingEnvelope?>(input with { Text = text }));
 
     private sealed class DelegateStage(
         string name,

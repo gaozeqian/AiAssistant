@@ -26,7 +26,6 @@ public sealed record ProcessingEnvelope(
     string? Transcript,
     double AsrConfidence,
     string? AsrModelVersion,
-    bool IsDuplicate,
     IReadOnlyList<SpeakerTurn> Speakers,
     IReadOnlyDictionary<string, string> Metadata,
     IReadOnlyList<ProcessingStageOutcome> Outcomes)
@@ -44,7 +43,6 @@ public sealed record ProcessingEnvelope(
             null,
             0,
             null,
-            false,
             [],
             new Dictionary<string, string>(request.Event.Metadata, StringComparer.Ordinal),
             []);

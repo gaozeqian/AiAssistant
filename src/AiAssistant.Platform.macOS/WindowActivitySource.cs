@@ -105,6 +105,9 @@ public sealed class WindowActivitySource(
                     ct);
                 if (frames.Count > 0)
                 {
+                    // All displays of one capture call share a round id so the coordinator can cap
+                    // the round's total text-extraction cost.
+                    var roundId = Guid.NewGuid().ToString("N");
                     foreach (var frame in frames)
                     {
                         yield return current with
@@ -114,7 +117,8 @@ public sealed class WindowActivitySource(
                             RawMediaBytes = frame.EncodedPngBytes,
                             MediaKind = ContentKind.ScreenshotPng,
                             PerceptualHash = frame.PerceptualHash,
-                            Metadata = ScreenCaptureMetadata.FromDisplay(frame)
+                            Metadata = ScreenCaptureMetadata.FromDisplay(frame),
+                            CaptureRoundId = roundId
                         };
                     }
 

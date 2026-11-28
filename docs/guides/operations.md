@@ -75,6 +75,7 @@ AiAssistant --mcp-token
 
 - GUI「本地诊断」：平台能力矩阵、模型端点、MCP 状态、最近任务与脱敏结构化日志。诊断导出位于页面末尾卡片：先生成脱敏预览（仅元数据，不含正文、密钥与完整路径），再选择 Markdown / SVG / PNG / PDF / JSON 保存；JSON 写盘内容即用户确认的预览，其他格式由同一预览生成。最近任务默认展示 5 条，最近脱敏日志默认展示最近 10 条（卡片标题下给出总数），完整记录见脱敏导出。
 - 日志只记录元数据，不含正文、密钥或完整路径；空 `catch` 均经 `SuppressedExceptionLog` 记录。
+- 文本提取：每块屏各自去重（同一显示器 + 同一窗口才比较感知哈希），一次采集的所有显示器共享 6 秒提取预算（`CapturePipelineOptions.CaptureRoundTextBudget`）；预算用尽后剩余显示器只保存截图、不写正文，下一轮重新计时。单块屏仍有 2 秒上限，超时记一条 `Text extraction timed out …; saving raw event.` 警告并照常落库。
 - 日志与导出默认位于数据目录；E2E 截图/报告位于 `artifacts/test-results/e2e/`。
 
 ## 7. 升级、回滚与卸载

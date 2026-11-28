@@ -1,6 +1,5 @@
 using System.Globalization;
 using AiAssistant.Application.Ports;
-using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
 namespace AiAssistant.Processing;
@@ -18,80 +17,9 @@ public abstract class ProcessingStageBase(
     public abstract Task<ProcessingEnvelope> ProcessAsync(ProcessingEnvelope input, CancellationToken ct);
 }
 
-/// <summary>Marks near-duplicate frames so expensive OCR/ASR stages can skip them without dropping the raw event.</summary>
-public sealed class PerceptualDeduplicationStage(TimeSpan? window = null)
-    : ProcessingStageBase("dedupe", TimeSpan.FromMilliseconds(100), "cpu")
-{
-    private readonly TimeSpan _window = window ?? TimeSpan.FromSeconds(10);
-    private readonly Lock _sync = new();
-    private readonly Dictionary<string, (ulong Hash, DateTimeOffset SeenAtUtc)> _recent = new(StringComparer.Ordinal);
-
-    public override Task<ProcessingEnvelope> ProcessAsync(ProcessingEnvelope input, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (input.Event.PerceptualHash is not { } hash)
-        {
-            return Task.FromResult(input);
-        }
-
-        var key = $"{input.Event.AppName}\u001F{input.Event.WindowTitle}";
-        var now = input.Event.Timestamp.OccurredAtUtc;
-        var duplicate = false;
-        lock (_sync)
-        {
-            if (_recent.TryGetValue(key, out var previous) &&
-                now - previous.SeenAtUtc <= _window &&
-                PerceptualHash.IsNearDuplicate(hash, previous.Hash))
-            {
-                duplicate = true;
-            }
-
-            if (_recent.Count >= 256 && !_recent.ContainsKey(key))
-            {
-                _recent.Remove(_recent.Keys.First());
-            }
-
-            _recent[key] = (hash, now);
-        }
-
-        return Task.FromResult(input with { IsDuplicate = duplicate });
-    }
-}
-
-/// <summary>Accessibility-first text extraction with platform OCR fallback through the unified port.</summary>
-public sealed class TextExtractionStage(ITextExtractor extractor)
-    : ProcessingStageBase("text-extraction", TimeSpan.FromSeconds(2), "accessibility", "ocr")
-{
-    public override async Task<ProcessingEnvelope> ProcessAsync(ProcessingEnvelope input, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (input.IsDuplicate ||
-            !string.IsNullOrWhiteSpace(input.Text) ||
-            (input.Request.NativeWindowHandle == 0 && input.ScreenshotPng is not { Length: > 0 }))
-        {
-            return input;
-        }
-
-        var result = await extractor.ExtractAsync(
-            new TextExtractionRequest(
-                input.Request.NativeWindowHandle,
-                input.Event.AppName,
-                input.Event.WindowTitle,
-                input.ScreenshotPng),
-            ct);
-
-        if (result.Method == TextExtractionMethod.None || string.IsNullOrWhiteSpace(result.Text))
-        {
-            return input.WithMetadata("processing.text_method", "none");
-        }
-
-        var method = result.Method == TextExtractionMethod.AccessibilityTree ? "accessibility" : "ocr";
-        return (input with { Text = result.Text })
-            .WithMetadata("processing.text_method", method)
-            .WithMetadata("processing.text_confidence", result.Confidence.ToString("F2", CultureInfo.InvariantCulture));
-    }
-}
-
+// 文本提取与感知去重都只在采集侧做（CaptureSampleProcessor）：只有那里同时知道显示器与本次采集轮次，
+// 去重基线和每轮预算都需要这两个信息。此前管线里各放一份，等于把同一份 OCR 成本烧两遍，
+// 多屏交替时去重还永不命中。
 /// <summary>Always-on local redaction stage. It never depends on a model or network availability.</summary>
 public sealed class RedactionStage(SensitiveDataRedactor? redactor = null)
     : ProcessingStageBase("redaction", TimeSpan.FromMilliseconds(300), "cpu")

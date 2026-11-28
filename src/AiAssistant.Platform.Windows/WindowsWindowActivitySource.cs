@@ -100,7 +100,10 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
                 if (frames.Count > 0)
                 {
                     // One record per display: the monitor hosting the foreground window keeps the
-                    // window context, the other monitors are stored as desktop snapshots.
+                    // window context, the other monitors are stored as desktop snapshots. Every
+                    // display of this capture call shares one round id, so the coordinator can cap
+                    // the text-extraction cost of the whole round instead of per display.
+                    var roundId = Guid.NewGuid().ToString("N");
                     foreach (var frame in frames)
                     {
                         var metadata = ScreenCaptureMetadata.FromDisplay(frame);
@@ -113,7 +116,8 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
                                 RawMediaBytes = frame.EncodedPngBytes,
                                 MediaKind = ContentKind.ScreenshotPng,
                                 PerceptualHash = frame.PerceptualHash,
-                                Metadata = metadata
+                                Metadata = metadata,
+                                CaptureRoundId = roundId
                             };
                         }
                         else
@@ -126,7 +130,8 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
                                 RawMediaBytes: frame.EncodedPngBytes,
                                 MediaKind: ContentKind.ScreenshotPng,
                                 PerceptualHash: frame.PerceptualHash,
-                                Metadata: metadata);
+                                Metadata: metadata,
+                                CaptureRoundId: roundId);
                         }
                     }
 

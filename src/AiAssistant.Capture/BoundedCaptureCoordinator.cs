@@ -14,6 +14,14 @@ public sealed class CapturePipelineOptions
     public TimeSpan PeriodicFallbackInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan DuplicateCoalesceWindow { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan TextExtractionTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Total text-extraction time one capture round may spend across all displays. RapidOCR needs
+    /// 3–9 s per text-heavy 1080p frame, so a per-display-only budget let a 3-monitor round run past
+    /// the 10 s capture interval and back the queue up. Remaining displays keep their screenshot and
+    /// are stored without text; the next round starts with a fresh budget.
+    /// </summary>
+    public TimeSpan CaptureRoundTextBudget { get; init; } = TimeSpan.FromSeconds(6);
 }
 
 /// <summary>
@@ -243,6 +251,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
             if (frames.Count > 0)
             {
                 // Manual snapshots follow the same per-display rule as continuous capture.
+                var roundId = Guid.NewGuid().ToString("N");
                 foreach (var frame in frames)
                 {
                     var metadata = ScreenCaptureMetadata.FromDisplay(frame);
@@ -254,7 +263,8 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                             RawMediaBytes = frame.EncodedPngBytes,
                             MediaKind = ContentKind.ScreenshotPng,
                             PerceptualHash = frame.PerceptualHash,
-                            Metadata = metadata
+                            Metadata = metadata,
+                            CaptureRoundId = roundId
                         }
                         : new CapturedSample(
                             frame.Timestamp,
@@ -264,7 +274,8 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                             RawMediaBytes: frame.EncodedPngBytes,
                             MediaKind: ContentKind.ScreenshotPng,
                             PerceptualHash: frame.PerceptualHash,
-                            Metadata: metadata);
+                            Metadata: metadata,
+                            CaptureRoundId: roundId);
                     await SubmitSampleAsync(item, ct);
                 }
 

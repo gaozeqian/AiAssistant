@@ -13,4 +13,8 @@ public sealed record CapturedSample(
     ContentKind? MediaKind = null,
     ulong? PerceptualHash = null,
     nint NativeWindowHandle = 0,
-    IReadOnlyDictionary<string, string>? Metadata = null);
+    IReadOnlyDictionary<string, string>? Metadata = null,
+    // Identifies one capture fan-out (a single capture call across every display). Samples that share
+    // it also share the coordinator's per-round text-extraction budget; null means the sample is
+    // processed on its own and only the per-sample timeout applies.
+    string? CaptureRoundId = null);

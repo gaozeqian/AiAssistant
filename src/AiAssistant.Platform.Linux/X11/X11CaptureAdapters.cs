@@ -433,6 +433,8 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
                     ct);
                 if (frames.Count > 0)
                 {
+                    // 同一次采集的所有显示器共用一个轮次标识，协调器据此限制整轮文本提取的总耗时。
+                    var roundId = Guid.NewGuid().ToString("N");
                     foreach (var frame in frames)
                     {
                         yield return current with
@@ -442,7 +444,8 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
                             RawMediaBytes = frame.EncodedPngBytes,
                             MediaKind = ContentKind.ScreenshotPng,
                             PerceptualHash = frame.PerceptualHash,
-                            Metadata = ScreenCaptureMetadata.FromDisplay(frame)
+                            Metadata = ScreenCaptureMetadata.FromDisplay(frame),
+                            CaptureRoundId = roundId
                         };
                     }
 

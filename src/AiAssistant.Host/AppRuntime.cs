@@ -206,8 +206,6 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<ISpeakerDiarizationEngine, SherpaOnnxDiarizationEngine>();
         services.AddSingleton<IEventEnrichmentPipeline>(provider => new ProcessingPipeline(
             [
-                new PerceptualDeduplicationStage(),
-                new TextExtractionStage(provider.GetRequiredService<ITextExtractor>()),
                 new RedactionStage(),
                 new AudioTranscriptionStage(provider.GetRequiredService<IAsrEngine>()),
                 new SpeakerDiarizationStage(provider.GetRequiredService<ISpeakerDiarizationEngine>())

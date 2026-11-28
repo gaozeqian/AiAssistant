@@ -1,3 +1,4 @@
+using System.Globalization;
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
@@ -16,8 +17,9 @@ internal enum CaptureSampleOutcome
 }
 
 /// <summary>
-/// Single-sample processing: resume cutoff, privacy blacklist, pHash/window deduplication,
-/// best-effort text extraction/enrichment, then encrypted persistence.
+/// Single-sample processing: resume cutoff, privacy blacklist, per-display pHash deduplication,
+/// best-effort text extraction within the round budget, enrichment, then encrypted persistence.
+/// Text extraction lives here only — the enrichment pipeline no longer repeats it.
 /// </summary>
 internal sealed class CaptureSampleProcessor(
     ITextExtractor textExtractor,
@@ -27,9 +29,12 @@ internal sealed class CaptureSampleProcessor(
     ILogger<BoundedCaptureCoordinator> logger,
     IEventEnrichmentPipeline? enrichmentPipeline)
 {
-    private ulong? _lastPersistedPhash;
-    private string? _lastPersistedWindowKey;
-    private DateTimeOffset _lastPersistedAtUtc = DateTimeOffset.MinValue;
+    /// <summary>Displays × window titles in flight; far above any real desktop, so eviction is rare.</summary>
+    private const int MaxTrackedDisplayKeys = 128;
+
+    private readonly Dictionary<string, (ulong Hash, DateTimeOffset AtUtc)> _recentByDisplay = new(StringComparer.Ordinal);
+    private string? _roundId;
+    private TimeSpan _roundSpent;
 
     public async Task<CaptureSampleOutcome> ProcessAsync(
         CapturedSample sample,
@@ -47,34 +52,16 @@ internal sealed class CaptureSampleProcessor(
             return CaptureSampleOutcome.SkippedBlacklist;
         }
 
-        var windowKey = $"{sample.AppName}\u001F{sample.WindowTitle}";
+        var dedupeKey = BuildDedupeKey(sample);
         if (sample.PerceptualHash.HasValue &&
-            _lastPersistedPhash.HasValue &&
-            string.Equals(windowKey, _lastPersistedWindowKey, StringComparison.Ordinal) &&
-            (sample.Timestamp.OccurredAtUtc - _lastPersistedAtUtc) < options.DuplicateCoalesceWindow &&
-            PerceptualHash.IsNearDuplicate(sample.PerceptualHash.Value, _lastPersistedPhash.Value))
+            _recentByDisplay.TryGetValue(dedupeKey, out var previous) &&
+            (sample.Timestamp.OccurredAtUtc - previous.AtUtc) < options.DuplicateCoalesceWindow &&
+            PerceptualHash.IsNearDuplicate(sample.PerceptualHash.Value, previous.Hash))
         {
             return CaptureSampleOutcome.CoalescedDuplicate;
         }
 
-        var extractedText = sample.ExtractedText;
-        if (string.IsNullOrWhiteSpace(extractedText) && sample.Source is SourceKind.WindowActivity or SourceKind.ScreenFrame)
-        {
-            try
-            {
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(options.TextExtractionTimeout);
-                var result = await textExtractor.ExtractAsync(
-                    new TextExtractionRequest(sample.NativeWindowHandle, sample.AppName, sample.WindowTitle, sample.RawMediaBytes),
-                    timeoutCts.Token);
-                extractedText = result.Text;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                // Preprocessing/OCR failure must never block raw event persistence.
-                logger.LogDebug("Text extraction degraded with {ExceptionType}; saving raw event.", ex.GetType().Name);
-            }
-        }
+        var (extractedText, textMetadata) = await ExtractTextAsync(sample, ct);
 
         var domainEvent = new ActivityEvent(
             StableId.NewEventId(sample.Timestamp.OccurredAtUtc),
@@ -84,7 +71,7 @@ internal sealed class CaptureSampleProcessor(
             sample.WindowTitle,
             extractedText: extractedText,
             perceptualHash: sample.PerceptualHash,
-            metadata: sample.Metadata);
+            metadata: MergeMetadata(sample.Metadata, textMetadata));
 
         if (enrichmentPipeline is not null)
         {
@@ -118,9 +105,7 @@ internal sealed class CaptureSampleProcessor(
                 new EventWithMediaWrite(domainEvent, sample.RawMediaBytes, sample.MediaKind)
             ], ct);
 
-            _lastPersistedPhash = sample.PerceptualHash;
-            _lastPersistedWindowKey = windowKey;
-            _lastPersistedAtUtc = sample.Timestamp.OccurredAtUtc;
+            TrackFingerprint(dedupeKey, sample);
             return CaptureSampleOutcome.Persisted;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -131,5 +116,159 @@ internal sealed class CaptureSampleProcessor(
                 ex.GetType().Name);
             return CaptureSampleOutcome.Failed;
         }
+    }
+
+    /// <summary>
+    /// Keyed by display and window so interleaved multi-monitor samples keep separate baselines.
+    /// A single shared baseline meant the next display overwrote the previous one, so cross-display
+    /// comparison never matched and an unchanged secondary monitor was OCR'd again every round.
+    /// </summary>
+    private static string BuildDedupeKey(CapturedSample sample)
+    {
+        var displayId = sample.Metadata is not null &&
+                        sample.Metadata.TryGetValue(ScreenCaptureMetadata.DisplayId, out var id) &&
+                        !string.IsNullOrWhiteSpace(id)
+            ? id
+            : "-";
+        return $"{displayId}\u001F{sample.AppName}\u001F{sample.WindowTitle}";
+    }
+
+    private void TrackFingerprint(string dedupeKey, CapturedSample sample)
+    {
+        if (!sample.PerceptualHash.HasValue)
+        {
+            return;
+        }
+
+        if (!_recentByDisplay.ContainsKey(dedupeKey) && _recentByDisplay.Count >= MaxTrackedDisplayKeys)
+        {
+            var oldest = _recentByDisplay.MinBy(pair => pair.Value.AtUtc).Key;
+            _recentByDisplay.Remove(oldest);
+        }
+
+        _recentByDisplay[dedupeKey] = (sample.PerceptualHash.Value, sample.Timestamp.OccurredAtUtc);
+    }
+
+    private async Task<(string? Text, IReadOnlyDictionary<string, string>? Metadata)> ExtractTextAsync(
+        CapturedSample sample,
+        CancellationToken ct)
+    {
+        var supplied = sample.ExtractedText;
+        if (!string.IsNullOrWhiteSpace(supplied) || sample.Source is not (SourceKind.WindowActivity or SourceKind.ScreenFrame))
+        {
+            return (supplied, null);
+        }
+
+        var timeout = ResolveExtractionTimeout(sample.CaptureRoundId);
+        if (timeout <= TimeSpan.Zero)
+        {
+            // Round budget exhausted: keep the screenshot, skip text for the remaining displays.
+            return (null, null);
+        }
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeout);
+            var result = await textExtractor.ExtractAsync(
+                new TextExtractionRequest(sample.NativeWindowHandle, sample.AppName, sample.WindowTitle, sample.RawMediaBytes),
+                timeoutCts.Token);
+
+            var method = result.Method switch
+            {
+                TextExtractionMethod.AccessibilityTree => "accessibility",
+                TextExtractionMethod.SystemOcr => "ocr",
+                _ => null
+            };
+            if (method is null)
+            {
+                return (result.Text, null);
+            }
+
+            return (result.Text, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["processing.text_method"] = method,
+                ["processing.text_confidence"] = result.Confidence.ToString("F2", CultureInfo.InvariantCulture)
+            });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Per-sample timeout or round budget exhausted mid-flight; the raw event is still saved.
+            logger.LogWarning(
+                "Text extraction timed out after {TimeoutMs} ms; saving raw event.",
+                (int)timeout.TotalMilliseconds);
+            return (null, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Preprocessing/OCR failure must never block raw event persistence.
+            logger.LogDebug("Text extraction degraded with {ExceptionType}; saving raw event.", ex.GetType().Name);
+            return (null, null);
+        }
+        finally
+        {
+            stopwatch.Stop();
+            ChargeRoundBudget(sample.CaptureRoundId, stopwatch.Elapsed);
+        }
+    }
+
+    /// <summary>
+    /// Caps the attempt at both the per-sample timeout and whatever is left of the current round's
+    /// total budget. A new round resets the spend; a null round id keeps the per-sample timeout only.
+    /// </summary>
+    private TimeSpan ResolveExtractionTimeout(string? roundId)
+    {
+        if (roundId is null)
+        {
+            return options.TextExtractionTimeout;
+        }
+
+        if (!string.Equals(roundId, _roundId, StringComparison.Ordinal))
+        {
+            _roundId = roundId;
+            _roundSpent = TimeSpan.Zero;
+        }
+
+        var remaining = options.CaptureRoundTextBudget - _roundSpent;
+        if (remaining <= TimeSpan.Zero)
+        {
+            logger.LogDebug(
+                "Text extraction skipped for capture round {RoundId}: {SpentMs} ms of {BudgetMs} ms already spent.",
+                roundId,
+                (int)_roundSpent.TotalMilliseconds,
+                (int)options.CaptureRoundTextBudget.TotalMilliseconds);
+            return TimeSpan.Zero;
+        }
+
+        return remaining < options.TextExtractionTimeout ? remaining : options.TextExtractionTimeout;
+    }
+
+    private void ChargeRoundBudget(string? roundId, TimeSpan elapsed)
+    {
+        if (roundId is not null && string.Equals(roundId, _roundId, StringComparison.Ordinal))
+        {
+            _roundSpent += elapsed;
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string>? MergeMetadata(
+        IReadOnlyDictionary<string, string>? source,
+        IReadOnlyDictionary<string, string>? extra)
+    {
+        if (extra is null)
+        {
+            return source;
+        }
+
+        var merged = source is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(source, StringComparer.Ordinal);
+        foreach (var pair in extra)
+        {
+            merged[pair.Key] = pair.Value;
+        }
+
+        return merged;
     }
 }

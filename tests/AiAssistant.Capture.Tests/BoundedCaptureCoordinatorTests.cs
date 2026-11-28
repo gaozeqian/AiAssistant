@@ -2,6 +2,7 @@ using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AiAssistant.Capture.Tests;
@@ -74,6 +75,63 @@ public sealed class BoundedCaptureCoordinatorTests
 
         public Task<ExtractedTextResult> ExtractAsync(TextExtractionRequest request, CancellationToken ct) =>
             Task.FromResult(new ExtractedTextResult($"Extracted:{request.WindowTitle}", TextExtractionMethod.AccessibilityTree, 0.99));
+    }
+
+    /// <summary>Always slower than the configured timeout, so every attempt is cancelled mid-flight.</summary>
+    private sealed class SlowTextExtractor(TimeSpan delay) : ITextExtractor
+    {
+        private int _callCount;
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public CapabilityState AccessibilityCapability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "slow");
+
+        public CapabilityState OcrCapability => CapabilityState.Supported(CapabilityKind.Ocr, "slow");
+
+        public async Task<ExtractedTextResult> ExtractAsync(TextExtractionRequest request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _callCount);
+            await Task.Delay(delay, ct);
+            return new ExtractedTextResult("slow text", TextExtractionMethod.SystemOcr, 0.50);
+        }
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        private readonly List<string> _warnings = [];
+
+        public IReadOnlyList<string> Warnings
+        {
+            get
+            {
+                lock (_warnings)
+                {
+                    return _warnings.ToArray();
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel != LogLevel.Warning)
+            {
+                return;
+            }
+
+            lock (_warnings)
+            {
+                _warnings.Add(formatter(state, exception));
+            }
+        }
     }
 
     [Fact]
@@ -235,6 +293,98 @@ public sealed class BoundedCaptureCoordinatorTests
         public Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct) =>
             throw new InvalidOperationException("preprocessing unavailable");
     }
+
+    [Fact]
+    public async Task Deduplication_KeepsAPerDisplayBaseline_SoInterleavedMonitorsDoNotOverwriteEachOther()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 4, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 8, DuplicateCoalesceWindow = TimeSpan.FromSeconds(10) },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        await coordinator.StartAsync(CancellationToken.None);
+
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY1", "显示器 A", 0b1010_0000UL), CancellationToken.None);
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY2", "显示器 B", 0b1100_0000UL), CancellationToken.None);
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(2);
+        // 与显示器 A 的上一帧仅差 1 bit：必须和 A 自己的基线比较，而不是被 B 覆盖后的那一刻。
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY1", "显示器 A", 0b1010_0001UL), CancellationToken.None);
+
+        await WaitUntilAsync(() =>
+        {
+            var metrics = coordinator.GetMetricsSnapshot();
+            return metrics.PersistedEvents >= 2 && metrics.CoalescedDuplicateFrames >= 1;
+        });
+
+        var titles = repo.Snapshot().Select(evt => evt.WindowTitle).ToArray();
+        Assert.Equal(1, titles.Count(title => title == "显示器 A"));
+        Assert.Equal(1, titles.Count(title => title == "显示器 B"));
+    }
+
+    [Fact]
+    public async Task TextExtraction_StopsForTheRestOfTheRound_WhenTheRoundBudgetIsSpent()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        var extractor = new SlowTextExtractor(TimeSpan.FromMilliseconds(500));
+        var logger = new CapturingLogger<BoundedCaptureCoordinator>();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            extractor,
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions
+            {
+                BoundedQueueCapacity = 8,
+                TextExtractionTimeout = TimeSpan.FromSeconds(2),
+                CaptureRoundTextBudget = TimeSpan.FromMilliseconds(200)
+            },
+            logger);
+
+        await coordinator.StartAsync(CancellationToken.None);
+
+        // 一轮三块屏：第一块就吃满 200ms 的轮次预算，剩下两块只存图不提取。
+        var roundA = Guid.NewGuid().ToString("N");
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY1", "显示器 A", 1UL, roundA), CancellationToken.None);
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY2", "显示器 B", 2UL, roundA), CancellationToken.None);
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY3", "显示器 C", 3UL, roundA), CancellationToken.None);
+
+        await WaitUntilAsync(() => repo.Snapshot().Count == 3);
+        Assert.Equal(1, extractor.CallCount);
+        Assert.All(repo.Snapshot(), evt => Assert.Null(evt.ExtractedText));
+
+        // 新一轮预算重新计时：新轮次的第一块屏仍会尝试提取。
+        var roundB = Guid.NewGuid().ToString("N");
+        await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY4", "显示器 D", 4UL, roundB), CancellationToken.None);
+        await WaitUntilAsync(() => repo.Snapshot().Count == 4);
+        Assert.Equal(2, extractor.CallCount);
+
+        // 超时仍然可见，但一轮只有一次，不再是每帧两条路径各刷一遍。
+        Assert.Equal(2, logger.Warnings.Count(message => message.Contains("Text extraction timed out", StringComparison.Ordinal)));
+    }
+
+    private static CapturedSample DisplaySample(
+        FakeClock clock,
+        string displayId,
+        string title,
+        ulong hash,
+        string? roundId = null) =>
+        new(
+            ((IClock)clock).Now(),
+            SourceKind.ScreenFrame,
+            "Desktop",
+            title,
+            PerceptualHash: hash,
+            Metadata: new Dictionary<string, string> { [ScreenCaptureMetadata.DisplayId] = displayId },
+            CaptureRoundId: roundId);
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 5000)
     {
