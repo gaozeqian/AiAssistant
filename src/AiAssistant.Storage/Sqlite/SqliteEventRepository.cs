@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.Exceptions;
+using AiAssistant.Core.Text;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Storage.Media;
 using Microsoft.Data.Sqlite;
@@ -13,7 +15,7 @@ namespace AiAssistant.Storage.Sqlite;
 /// <summary>
 /// Transactional SQLite3MC event repository ensuring events and AES-GCM media blobs become visible atomically.
 /// </summary>
-public sealed class SqliteEventRepository : IEventRepository
+public sealed class SqliteEventRepository : IEventRepository, ISearchIndexMaintenance
 {
     private readonly EncryptedSqliteConnectionFactory _connectionFactory;
     private readonly AesGcmMediaStore _mediaStore;
@@ -192,7 +194,7 @@ public sealed class SqliteEventRepository : IEventRepository
             reader.IsDBNull(2) ? null : reader.GetString(2));
     }
 
-    private static async IAsyncEnumerable<ActivityEvent> QueryEventsAsync(
+    private async IAsyncEnumerable<ActivityEvent> QueryEventsAsync(
         SqliteConnection conn,
         SqliteTransaction? transaction,
         EventQuery query,
@@ -240,8 +242,17 @@ public sealed class SqliteEventRepository : IEventRepository
 
         if (!string.IsNullOrWhiteSpace(query.SearchKeyword))
         {
-            clauses.Add("(e.app_name LIKE $kw OR e.window_title LIKE $kw OR e.extracted_text LIKE $kw OR e.summary LIKE $kw)");
-            cmd.Parameters.AddWithValue("$kw", $"%{query.SearchKeyword.Trim()}%");
+            var matchExpression = CjkSegmenter.ToMatchExpression(query.SearchKeyword);
+            if (matchExpression.Length > 0 && await IsSearchIndexAvailableAsync(conn, transaction, ct))
+            {
+                clauses.Add("e.rowid IN (SELECT rowid FROM events_fts WHERE events_fts MATCH $fts)");
+                cmd.Parameters.AddWithValue("$fts", matchExpression);
+            }
+            else
+            {
+                clauses.Add("(e.app_name LIKE $kw OR e.window_title LIKE $kw OR e.extracted_text LIKE $kw OR e.summary LIKE $kw)");
+                cmd.Parameters.AddWithValue("$kw", $"%{query.SearchKeyword.Trim()}%");
+            }
         }
 
         // 只读取严格早于游标的行；跨页数据一致性由调用方持有的读事务保证。
@@ -367,12 +378,13 @@ public sealed class SqliteEventRepository : IEventRepository
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
 
+        long rowid;
         string? contentId;
         DateOnly localDate;
         await using (var findCmd = conn.CreateCommand())
         {
             findCmd.Transaction = tx;
-            findCmd.CommandText = "SELECT content_id, local_date FROM events WHERE id = $id;";
+            findCmd.CommandText = "SELECT rowid, content_id, local_date FROM events WHERE id = $id;";
             findCmd.Parameters.AddWithValue("$id", eventId);
             await using var reader = await findCmd.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct))
@@ -380,8 +392,9 @@ public sealed class SqliteEventRepository : IEventRepository
                 return false;
             }
 
-            contentId = reader.IsDBNull(0) ? null : reader.GetString(0);
-            localDate = DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            rowid = reader.GetInt64(0);
+            contentId = reader.IsDBNull(1) ? null : reader.GetString(1);
+            localDate = DateOnly.ParseExact(reader.GetString(2), "yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
 
         await using (var delCmd = conn.CreateCommand())
@@ -390,6 +403,14 @@ public sealed class SqliteEventRepository : IEventRepository
             delCmd.CommandText = "DELETE FROM events WHERE id = $id;";
             delCmd.Parameters.AddWithValue("$id", eventId);
             await delCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var ftsCmd = conn.CreateCommand())
+        {
+            ftsCmd.Transaction = tx;
+            ftsCmd.CommandText = "DELETE FROM events_fts WHERE rowid = $rowid;";
+            ftsCmd.Parameters.AddWithValue("$rowid", rowid);
+            await ftsCmd.ExecuteNonQueryAsync(ct);
         }
 
         string? releasedFile = null;
@@ -428,36 +449,66 @@ public sealed class SqliteEventRepository : IEventRepository
     {
         var dateStr = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var conn = tx.Connection!;
-        var contentIds = new List<string>();
-        await using (var findCmd = conn.CreateCommand())
+
+        // 一次集合更新代替「逐条 content_id 查引用计数再改」：删除一整天的数据原本是 N 次
+        // SELECT + N 次 UPDATE，全部压在一个写事务里，采集线程的落库会被一起阻塞。
+        // 必须在删除 events 之前执行，否则子查询统计不到即将消失的引用。
+        await using (var decrementCmd = conn.CreateCommand())
         {
-            findCmd.Transaction = tx;
-            findCmd.CommandText = "SELECT content_id FROM events WHERE local_date = $date AND content_id IS NOT NULL;";
-            findCmd.Parameters.AddWithValue("$date", dateStr);
-            await using var reader = await findCmd.ExecuteReaderAsync(ct);
+            decrementCmd.Transaction = tx;
+            decrementCmd.CommandText = """
+                UPDATE content_refs
+                SET ref_count = ref_count - (
+                    SELECT COUNT(*)
+                    FROM events
+                    WHERE events.local_date = $date AND events.content_id = content_refs.content_id)
+                WHERE content_id IN (
+                    SELECT content_id FROM events
+                    WHERE local_date = $date AND content_id IS NOT NULL);
+                """;
+            decrementCmd.Parameters.AddWithValue("$date", dateStr);
+            await decrementCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        // 归零的行在删除前先把物理路径收集出来，提交后再擦除文件。
+        var releasedFiles = new List<string>();
+        await using (var zeroCmd = conn.CreateCommand())
+        {
+            zeroCmd.Transaction = tx;
+            zeroCmd.CommandText = "SELECT relative_path FROM content_refs WHERE ref_count <= 0;";
+            await using var reader = await zeroCmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                contentIds.Add(reader.GetString(0));
+                releasedFiles.Add(Path.Combine(
+                    _connectionFactory.Options.MediaDirectory, reader.GetString(0)));
             }
+        }
+
+        // FTS 行按 events 的 rowid 定位，必须早于 events 的删除。
+        await using (var ftsCmd = conn.CreateCommand())
+        {
+            ftsCmd.Transaction = tx;
+            ftsCmd.CommandText = "DELETE FROM events_fts WHERE rowid IN (SELECT rowid FROM events WHERE local_date = $date);";
+            ftsCmd.Parameters.AddWithValue("$date", dateStr);
+            await ftsCmd.ExecuteNonQueryAsync(ct);
         }
 
         int deleted;
-        await using (var delCmd = conn.CreateCommand())
+        await using (var deleteCmd = conn.CreateCommand())
         {
-            delCmd.Transaction = tx;
-            delCmd.CommandText = "DELETE FROM events WHERE local_date = $date;";
-            delCmd.Parameters.AddWithValue("$date", dateStr);
-            deleted = await delCmd.ExecuteNonQueryAsync(ct);
+            deleteCmd.Transaction = tx;
+            deleteCmd.CommandText = "DELETE FROM events WHERE local_date = $date;";
+            deleteCmd.Parameters.AddWithValue("$date", dateStr);
+            deleted = await deleteCmd.ExecuteNonQueryAsync(ct);
         }
 
-        var releasedFiles = new List<string>();
-        foreach (var contentId in contentIds)
+        // content_refs 必须在 events 之后删：events.content_id 有外键指向它，
+        // 先删引用行会触发 FOREIGN KEY constraint failed。
+        await using (var dropRefsCmd = conn.CreateCommand())
         {
-            var (_, fullPath) = await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
-            if (fullPath is not null)
-            {
-                releasedFiles.Add(fullPath);
-            }
+            dropRefsCmd.Transaction = tx;
+            dropRefsCmd.CommandText = "DELETE FROM content_refs WHERE ref_count <= 0;";
+            await dropRefsCmd.ExecuteNonQueryAsync(ct);
         }
 
         return (deleted, releasedFiles);
@@ -482,13 +533,28 @@ public sealed class SqliteEventRepository : IEventRepository
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT OR REPLACE INTO events (
+            INSERT INTO events (
                 id, occurred_at_utc, ended_at_utc, local_date, time_zone_id, utc_offset_minutes,
                 source, app_name, window_title, extracted_text, summary, content_id, phash, privacy, metadata_json
             ) VALUES (
                 $id, $utc, $endedUtc, $localDate, $tzId, $offsetMin,
                 $source, $app, $title, $text, $summary, $contentId, $phash, $privacy, $meta
-            );
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                occurred_at_utc = excluded.occurred_at_utc,
+                ended_at_utc = excluded.ended_at_utc,
+                local_date = excluded.local_date,
+                time_zone_id = excluded.time_zone_id,
+                utc_offset_minutes = excluded.utc_offset_minutes,
+                source = excluded.source,
+                app_name = excluded.app_name,
+                window_title = excluded.window_title,
+                extracted_text = excluded.extracted_text,
+                summary = excluded.summary,
+                content_id = excluded.content_id,
+                phash = excluded.phash,
+                privacy = excluded.privacy,
+                metadata_json = excluded.metadata_json;
             """;
         cmd.Parameters.AddWithValue("$id", ev.Id);
         cmd.Parameters.AddWithValue("$utc", ev.Timestamp.OccurredAtUtc.ToString("O"));
@@ -507,8 +573,193 @@ public sealed class SqliteEventRepository : IEventRepository
             : DBNull.Value);
         cmd.Parameters.AddWithValue("$privacy", (int)ev.Privacy);
         cmd.Parameters.AddWithValue("$meta", JsonSerializer.Serialize(ev.Metadata));
+        // 原语句以分号结尾，必须先去掉再拼 RETURNING，否则是 "...; RETURNING rowid" 语法错误。
+        cmd.CommandText = cmd.CommandText.TrimEnd().TrimEnd(';') + " RETURNING rowid;";
 
-        await cmd.ExecuteNonQueryAsync(ct);
+        var rowid = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+        await SyncSearchIndexAsync(conn, tx, rowid, ev, ct);
+    }
+
+    /// <summary>
+    /// Mirrors one event into the FTS index. A contentless FTS5 table cannot UPDATE, so the row is
+    /// removed and re-inserted; the indexed body is capped so a long OCR transcript cannot bloat the
+    /// index. CJK runs are segmented per character — see <see cref="CjkSegmenter"/>.
+    /// </summary>
+    private static async Task SyncSearchIndexAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long rowid,
+        ActivityEvent ev,
+        CancellationToken ct)
+    {
+        await using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM events_fts WHERE rowid = $rowid;";
+            del.Parameters.AddWithValue("$rowid", rowid);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        var body = CjkSegmenter.Segment(BuildIndexBody(ev));
+        if (body.Length == 0)
+        {
+            return;
+        }
+
+        await using var ins = conn.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = "INSERT INTO events_fts(rowid, body) VALUES ($rowid, $body);";
+        ins.Parameters.AddWithValue("$rowid", rowid);
+        ins.Parameters.AddWithValue("$body", body);
+        await ins.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Indexed body cap: keeps the per-character CJK index bounded on long transcripts.</summary>
+    private const int MaxIndexedBodyChars = 4096;
+
+    private static string BuildIndexBody(ActivityEvent ev)
+    {
+        var builder = new StringBuilder(ev.AppName.Length + ev.WindowTitle.Length + 64);
+        builder.Append(ev.AppName).Append(' ').Append(ev.WindowTitle);
+        if (!string.IsNullOrEmpty(ev.ExtractedText))
+        {
+            builder.Append(' ').Append(ev.ExtractedText);
+        }
+
+        if (!string.IsNullOrEmpty(ev.Summary))
+        {
+            builder.Append(' ').Append(ev.Summary);
+        }
+
+        return builder.Length <= MaxIndexedBodyChars
+            ? builder.ToString()
+            : builder.ToString(0, MaxIndexedBodyChars);
+    }
+
+    /// <summary>
+    /// Fills the search index for events that predate it. Batched (500 rows per transaction) so a large
+    /// history does not hold a write lock for the whole rebuild; a no-op when the index is already
+    /// complete.
+    /// </summary>
+    public async Task<int> RebuildSearchIndexAsync(CancellationToken ct)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+
+        long events;
+        long indexed;
+        await using (var countCmd = conn.CreateCommand())
+        {
+            countCmd.CommandText = "SELECT (SELECT COUNT(*) FROM events), (SELECT COUNT(*) FROM events_fts);";
+            await using var reader = await countCmd.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+            {
+                return 0;
+            }
+
+            events = reader.GetInt64(0);
+            indexed = reader.GetInt64(1);
+        }
+
+        if (indexed >= events)
+        {
+            return 0;
+        }
+
+        await using (var clearCmd = conn.CreateCommand())
+        {
+            clearCmd.CommandText = "DELETE FROM events_fts;";
+            await clearCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        var total = 0;
+        long lastRowid = 0;
+        while (true)
+        {
+            var batch = new List<(long Rowid, string Body)>(500);
+            await using (var readCmd = conn.CreateCommand())
+            {
+                readCmd.CommandText = """
+                    SELECT rowid, app_name, window_title, COALESCE(extracted_text, ''), COALESCE(summary, '')
+                    FROM events
+                    WHERE rowid > $last
+                    ORDER BY rowid
+                    LIMIT 500;
+                    """;
+                readCmd.Parameters.AddWithValue("$last", lastRowid);
+                await using var reader = await readCmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    lastRowid = reader.GetInt64(0);
+                    var body = CjkSegmenter.Segment(
+                        $"{reader.GetString(1)} {reader.GetString(2)} {reader.GetString(3)} {reader.GetString(4)}");
+                    batch.Add((lastRowid, body));
+                }
+            }
+
+            if (batch.Count == 0)
+            {
+                break;
+            }
+
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+            foreach (var (rowid, body) in batch)
+            {
+                if (body.Length == 0)
+                {
+                    continue;
+                }
+
+                await using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = "INSERT INTO events_fts(rowid, body) VALUES ($rowid, $body);";
+                ins.Parameters.AddWithValue("$rowid", rowid);
+                ins.Parameters.AddWithValue(
+                    "$body",
+                    body.Length <= MaxIndexedBodyChars ? body : body[..MaxIndexedBodyChars]);
+                await ins.ExecuteNonQueryAsync(ct);
+                total++;
+            }
+
+            await tx.CommitAsync(ct);
+        }
+
+        // Force the next query to re-evaluate coverage now that the index is complete.
+        _searchIndexProbed = false;
+        return total;
+    }
+
+    private bool _searchIndexProbed;
+    private bool _searchIndexAvailable;
+
+    /// <summary>
+    /// The FTS index is used only when it covers every event row. A database upgraded from an older
+    /// schema starts with an empty index, and silently returning fewer results is worse than the
+    /// slower LIKE scan, so the count parity is checked once per repository instance.
+    /// </summary>
+    private async Task<bool> IsSearchIndexAvailableAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        CancellationToken ct)
+    {
+        if (_searchIndexProbed)
+        {
+            return _searchIndexAvailable;
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            SELECT CASE
+                WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events_fts')
+                THEN (SELECT COUNT(*) FROM events_fts) >= (SELECT COUNT(*) FROM events)
+                ELSE 0
+            END;
+            """;
+        var value = await cmd.ExecuteScalarAsync(ct);
+        _searchIndexAvailable = value is not null and not DBNull &&
+                                Convert.ToInt64(value, CultureInfo.InvariantCulture) != 0;
+        _searchIndexProbed = true;
+        return _searchIndexAvailable;
     }
 
     private static ActivityEvent ReadEvent(SqliteDataReader reader)

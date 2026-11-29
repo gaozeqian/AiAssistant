@@ -152,6 +152,19 @@ internal static class SchemaMigrator
             CREATE INDEX ix_report_evidence_deletions_generation ON report_evidence_deletions(generation);
             INSERT INTO report_evidence_deletions (local_date, generation) VALUES ('', 0);
             """)
+        ,
+        new(
+            new SchemaVersion(7, "S12_EventSearchIndex"),
+            """
+            -- contentless：只存倒排索引，不重复保存正文。contentless_delete=1 让 rowid 删除可用，
+            -- 更新走 DELETE + INSERT（contentless 表不支持 UPDATE）。
+            CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+                body,
+                content='',
+                contentless_delete=1,
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            """)
     ];
 
     public static async Task<SchemaVersion> MigrateAsync(SqliteConnection connection, CancellationToken ct = default)
@@ -170,18 +183,24 @@ internal static class SchemaMigrator
             await bootCmd.ExecuteNonQueryAsync(ct);
         }
 
-        var current = await GetCurrentVersionAsync(connection, ct);
+        // IMMEDIATE：读版本、应用迁移、记录版本必须在一个写事务里。用 DEFERRED 时两个进程
+        // （例如 GUI 与 --doctor 同时启动）会都读到旧版本，后者升级写锁后执行 ALTER TABLE
+        // 会因列已存在而失败，把一次正常的排障命令变成启动错误。
+        await using var tx = connection.BeginTransaction(deferred: false);
+        var current = await ReadVersionAsync(connection, tx, ct);
         if (current > SchemaVersion.Current)
         {
+            await tx.RollbackAsync(ct);
             throw new SchemaMigrationException(
                 $"Database schema version ({current.Number}: {current.Name}) is newer than application supported version ({SchemaVersion.Current.Number}). Refusing to write with older application version.");
         }
 
-        foreach (var step in Migrations.Where(m => m.Version.Number > current.Number).OrderBy(m => m.Version.Number))
+        SchemaVersion? failedStep = null;
+        try
         {
-            await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-            try
+            foreach (var step in Migrations.Where(m => m.Version.Number > current.Number).OrderBy(m => m.Version.Number))
             {
+                failedStep = step.Version;
                 await using (var stepCmd = connection.CreateCommand())
                 {
                     stepCmd.Transaction = tx;
@@ -201,24 +220,41 @@ internal static class SchemaMigrator
                     await recordCmd.ExecuteNonQueryAsync(ct);
                 }
 
-                await tx.CommitAsync(ct);
                 current = step.Version;
+                failedStep = null;
             }
-            catch (Exception ex)
-            {
-                await tx.RollbackAsync(ct);
-                throw new SchemaMigrationException(
-                    $"Failed applying migration {step.Version.Number} ({step.Version.Name}). Database rolled back cleanly.",
-                    ex);
-            }
-        }
 
-        return current;
+            await tx.CommitAsync(ct);
+            return current;
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+
+            // 另一个进程可能已经把库推进到同一版本（并发迁移撞车）：复查后视为成功，
+            // 让"并发启动"收敛而不是让其中一个失败。
+            var recheck = await ReadVersionAsync(connection, null, ct);
+            if (failedStep is { } failed && recheck.Number >= failed.Number)
+            {
+                return recheck;
+            }
+
+            throw new SchemaMigrationException(
+                $"Failed applying migration {failedStep?.Number} ({failedStep?.Name}). Database rolled back cleanly.",
+                ex);
+        }
     }
 
-    public static async Task<SchemaVersion> GetCurrentVersionAsync(SqliteConnection connection, CancellationToken ct = default)
+    public static Task<SchemaVersion> GetCurrentVersionAsync(SqliteConnection connection, CancellationToken ct = default) =>
+        ReadVersionAsync(connection, null, ct);
+
+    private static async Task<SchemaVersion> ReadVersionAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        CancellationToken ct)
     {
         await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = """
             SELECT version, name
             FROM schema_migrations

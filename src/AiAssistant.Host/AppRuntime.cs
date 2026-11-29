@@ -38,6 +38,36 @@ namespace AiAssistant.Host;
 
 public sealed class AppRuntime : IAsyncDisposable
 {
+    /// <summary>
+    /// Best-effort model capability probe. Runs off the startup path; failures are logged and the
+    /// report pipeline retries on demand, so nothing depends on this completing.
+    /// </summary>
+    private async Task ProbeModelsAsync(CancellationToken ct)
+    {
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var model = _services.GetRequiredService<IModelGateway>();
+            _ = await model.ProbeAsync(probeCts.Token);
+            var prober = _services.GetService<IModelCapabilityProber>();
+            if (prober is not null)
+            {
+                _ = await prober.ProbeAllAsync(forceRefresh: false, probeCts.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _services.GetRequiredService<ILogger<AppRuntime>>().LogInformation(
+                "Local model probe timed out; report jobs will retry on demand.");
+        }
+        catch (Exception ex)
+        {
+            _services.GetRequiredService<ILogger<AppRuntime>>().LogWarning(
+                "Model probe failed with {ExceptionType}.", ex.GetType().Name);
+        }
+    }
+
     private readonly ServiceProvider _services;
     private readonly string _dataDirectory;
     private readonly Lazy<RuntimeServices> _runtimeServices;
@@ -94,14 +124,33 @@ public sealed class AppRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Default data root. macOS uses <c>~/Library/Application Support</c> — the location users, Time
+    /// Machine and uninstallers expect — while Windows/Linux keep <c>LocalApplicationData</c> (XDG
+    /// <c>~/.local/share</c> on Linux). Earlier builds wrote to <c>~/.local/share</c> on macOS too;
+    /// when that directory already holds data and the new one does not, it is kept so an upgrade does
+    /// not look like "all my history disappeared".
+    /// </summary>
+    internal static string ResolveDefaultDataDirectory()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!OperatingSystem.IsMacOS())
+        {
+            return Path.Combine(localAppData, "AiAssistant");
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var preferred = Path.Combine(home, "Library", "Application Support", "AiAssistant");
+        var legacy = Path.Combine(localAppData, "AiAssistant");
+        return Directory.Exists(legacy) && !Directory.Exists(preferred) ? legacy : preferred;
+    }
+
     public static async Task<AppRuntime> CreateAsync(CancellationToken ct = default)
     {
         var dataDirectory = Environment.GetEnvironmentVariable(EnvironmentNames.DataDirectory);
         if (string.IsNullOrWhiteSpace(dataDirectory))
         {
-            dataDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AiAssistant");
+            dataDirectory = ResolveDefaultDataDirectory();
         }
 
         dataDirectory = Path.GetFullPath(dataDirectory);
@@ -110,7 +159,7 @@ public sealed class AppRuntime : IAsyncDisposable
         var whitelist = (Environment.GetEnvironmentVariable(EnvironmentNames.CaptureDirectories) ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PlatformPaths.Comparer)
             .ToArray();
 
         var options = new StorageOptions { DataDirectory = dataDirectory };
@@ -356,6 +405,12 @@ public sealed class AppRuntime : IAsyncDisposable
         }
 
         await maintenance.InitializeAsync(ct);
+        // 老库升级后 FTS 索引是空的：后台补建，不阻塞启动；补建完成前检索自动回退 LIKE。
+        if (_services.GetService<IEventRepository>() is ISearchIndexMaintenance searchIndex)
+        {
+            _ = Task.Run(() => searchIndex.RebuildSearchIndexAsync(ct), CancellationToken.None);
+        }
+
         RecoveredJobCount = await _services.GetRequiredService<IReportJobQueue>().RecoverInterruptedJobsAsync(ct);
         await _services.GetRequiredService<IRetentionService>().StartAsync(ct);
 
@@ -365,25 +420,9 @@ public sealed class AppRuntime : IAsyncDisposable
             await macSupervisor.StartAsync(ct);
         }
 
-        using (var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            probeCts.CancelAfter(TimeSpan.FromSeconds(3));
-            try
-            {
-                var model = _services.GetRequiredService<IModelGateway>();
-                _ = await model.ProbeAsync(probeCts.Token);
-                var prober = _services.GetService<IModelCapabilityProber>();
-                if (prober is not null)
-                {
-                    _ = await prober.ProbeAllAsync(forceRefresh: false, probeCts.Token);
-                }
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                _services.GetRequiredService<ILogger<AppRuntime>>().LogInformation(
-                    "Local model probe timed out; report jobs will retry on demand.");
-            }
-        }
+        // 模型探测是网络 IO：模型未启动时必然吃满 3 秒超时，放在主窗口出现之前就是稳定白屏。
+        // 改为后台执行，探测结果由能力快照服务持有，界面稍后自然读到。
+        _ = Task.Run(() => ProbeModelsAsync(ct), CancellationToken.None);
 
         await _services.GetRequiredService<ReportJobWorker>().StartAsync(ct);
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
