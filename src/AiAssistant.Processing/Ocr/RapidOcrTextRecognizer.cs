@@ -105,8 +105,9 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
             var dimensions = output.Dimensions;
             var mapHeight = dimensions[^2];
             var mapWidth = dimensions[^1];
+            var probabilityMap = ReadOutputValues(output, mapWidth * mapHeight);
             boxes = RapidOcrDetPostProcessor.DetectBoxes(
-                output.ToArray(),
+                probabilityMap,
                 mapWidth,
                 mapHeight,
                 _options.PixelThreshold,
@@ -116,6 +117,8 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
                 image.Width,
                 image.Height,
                 _options.UnclipRatio);
+            // The span is a byref into the tensor's storage; keep the owner reachable until decoding ends.
+            GC.KeepAlive(output);
         }
 
         if (boxes.Count == 0)
@@ -146,10 +149,11 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
             }
 
             var (text, _) = RapidOcrCtcDecoder.GreedyDecode(
-                logits.ToArray(),
+                ReadOutputValues(logits, dimensions[^2] * dimensions[^1]),
                 dimensions[^2],
                 dimensions[^1],
                 dictionary);
+            GC.KeepAlive(logits);
             if (!string.IsNullOrWhiteSpace(text))
             {
                 lines.Add(text.Trim());
@@ -163,6 +167,30 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
     private InferenceSession GetDetectionSession() => _detection ??= CreateSession(_options.DetModelPath);
 
     private InferenceSession GetRecognitionSession() => _recognition ??= CreateSession(_options.RecModelPath);
+
+    /// <summary>
+    /// Reads the first <paramref name="requiredLength"/> output values without copying. ORT returns a
+    /// dense tensor whose <c>Buffer</c> is the storage itself; <c>ToArray()</c> used to duplicate the
+    /// whole detection map (~2 MB per 1080p frame) and every recognition logits block per text box.
+    /// The span stays valid because the owning result set is disposed only after decoding.
+    /// </summary>
+    private static ReadOnlySpan<float> ReadOutputValues(Tensor<float> tensor, int requiredLength)
+    {
+        if (requiredLength <= 0)
+        {
+            return ReadOnlySpan<float>.Empty;
+        }
+
+        if (tensor is DenseTensor<float> dense && dense.Buffer.Length >= requiredLength)
+        {
+            return dense.Buffer.Span[..requiredLength];
+        }
+
+        // Non-dense or unexpectedly small output: fall back to a copy and let the decoders apply
+        // their own length validation.
+        var copy = tensor.ToArray();
+        return copy.Length >= requiredLength ? copy.AsSpan(0, requiredLength) : copy;
+    }
 
     private IReadOnlyList<string> GetDictionary()
     {
