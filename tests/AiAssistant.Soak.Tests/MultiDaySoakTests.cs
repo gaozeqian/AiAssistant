@@ -339,6 +339,9 @@ public sealed class MultiDaySoakTests : IDisposable
             }
 
             await DrainQueueAsync(coordinator, TimeSpan.FromSeconds(15));
+            // 停掉协调器并排空缺口写入：缺口标记由后台每 2 秒刷新一次，不停机就会在下面的
+            // 控制事件计数与保留期前后计数之间插入新行，让断言随机失败。
+            await coordinator.DisposeAsync();
             var finalMetrics = coordinator.GetMetricsSnapshot();
             var health = await maintenance.CheckHealthAsync(ct);
 
@@ -348,7 +351,10 @@ public sealed class MultiDaySoakTests : IDisposable
                 allEvents.Add(item);
             }
 
-            var controlEvents = allEvents.Count(item => item.Source == SourceKind.SystemControl);
+            // 只比对暂停/恢复控制命令；采集缺口标记（CaptureGap）是诊断记录，数量取决于负载，
+            // 不属于「控制命令不丢失」这条断言。
+            var controlEvents = allEvents.Count(item => item.Source == SourceKind.SystemControl &&
+                item.WindowTitle is "CapturePaused" or "CaptureResumed");
             var expectedControlCommands = expectedControlEvents + 1;
             var pauseCount = allEvents.Count(item => item.Source == SourceKind.SystemControl && item.WindowTitle == "CapturePaused");
             var resumeCount = allEvents.Count(item => item.Source == SourceKind.SystemControl && item.WindowTitle == "CaptureResumed");
