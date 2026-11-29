@@ -15,6 +15,23 @@ public sealed class ReportGenerationOptions
     public int MaxEventsPerSegment { get; init; } = 80;
     public TimeSpan InactivityGap { get; init; } = TimeSpan.FromMinutes(12);
     public ModelEndpointTier DefaultTier { get; init; } = ModelEndpointTier.LocalOffline;
+
+    /// <summary>
+    /// 单个批次送入模型的证据字符上限。必须小于端点的单请求上下文窗口（还要留出系统提示与输出），
+    /// 否则网关会静默截断批次尾部。
+    /// </summary>
+    public int ModelBatchBudgetChars { get; init; } = 7_000;
+
+    /// <summary>
+    /// 一次报告允许送入模型的证据字符总量，按可接受的单次耗时配置，不是上下文窗口。
+    /// 批次数由它与 <see cref="ModelBatchBudgetChars"/> 推导，避免调用方各自硬编码。
+    /// 默认值与旧的日报上限一致（24 批 × 7000 字符），周报因此获得与日报相同的证据覆盖。
+    /// </summary>
+    public int ModelEvidenceBudgetChars { get; init; } = 168_000;
+
+    /// <summary>Derived batch cap: total budget divided by the per-request budget, bounded by <see cref="MaxSegments"/>.</summary>
+    public int ModelBatchLimit =>
+        Math.Clamp(ModelEvidenceBudgetChars / Math.Max(1_000, ModelBatchBudgetChars), 1, Math.Max(1, MaxSegments));
 }
 
 /// <summary>
@@ -75,43 +92,53 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             }
 
             var events = snapshot.Events;
-            if (events.Count == 0 && existing is null)
+            if (events.Count == 0)
             {
-                return new ReportGenerationOutcome(null, false, "该日期没有可生成日报的活动记录；无法判断是否有实际活动。");
+                // 空快照一律不落库：existing 可能是删除提交前读到的陈旧值，此时写入会产生
+                // 用户刚删除的日期又长出一份空报告的竞态。
+                return existing is null
+                    ? new ReportGenerationOutcome(null, false, "该日期没有可生成日报的活动记录；无法判断是否有实际活动。")
+                    : new ReportGenerationOutcome(existing, SkippedExisting: true, FailureReason: null);
             }
 
             var daily = ReportActivityStatistics.Build(events, request.TargetDate, request.TargetDate)[0];
             var segments = _segmenter.Segment(events);
             var batches = segments.SelectMany(segment => segment.Events)
                 .GroupBy(item => (item.Timestamp.ToCapturedLocalTime().Hour, item.Timestamp.UtcOffsetMinutes))
-                .SelectMany(ReportCoverage.BuildBatches).ToArray();
+                .SelectMany(group => ReportCoverage.BuildBatches(group, _options.ModelBatchBudgetChars)).ToArray();
             // Bound all model work on a single job. Unsent batches still have a deterministic time index.
-            var selected = ReportCoverage.EvenlySpaced(batches, Math.Clamp(_options.MaxSegments, 1, 24)).ToArray();
+            var selected = ReportCoverage.EvenlySpaced(batches, _options.ModelBatchLimit).ToArray();
             var mapped = new List<string>(selected.Length);
             var uncovered = new List<string>();
             var submitted = 0;
             var summarized = 0;
+            var failed = 0;
+            var skipped = 0;
             var mapRedacted = false;
             var circuitOpen = selected.Length == 0 || !await ReportCoverage.CanSummarizeAsync(_model, ct);
             foreach (var batch in selected)
             {
                 ct.ThrowIfCancellationRequested();
                 var label = $"{ReportCoverage.Label(batch.Events[0])}—{ReportCoverage.Label(batch.Events[^1])}";
+                if (circuitOpen)
+                {
+                    skipped++;
+                    uncovered.Add(label);
+                    continue;
+                }
+
+                submitted += batch.Events.Length;
                 try
                 {
-                    if (!circuitOpen)
+                    var response = await _model.CompleteAsync(
+                        new ModelCompletionRequest(BuildMapSystemPrompt(), batch.Text,
+                            Tier: _options.DefaultTier, Purpose: "report-map", Temperature: 0.2, MaxOutputTokens: 1200), ct);
+                    if (!string.IsNullOrWhiteSpace(response.Text))
                     {
-                        submitted += batch.Events.Length;
-                        var response = await _model.CompleteAsync(
-                            new ModelCompletionRequest(BuildMapSystemPrompt(), batch.Text,
-                                Tier: _options.DefaultTier, Purpose: "report-map", Temperature: 0.2, MaxOutputTokens: 1200), ct);
-                        if (!string.IsNullOrWhiteSpace(response.Text))
-                        {
-                            mapped.Add($"{label}：{ReportCoverage.SingleLine(response.Text, 420)}");
-                            summarized += batch.Events.Length;
-                            mapRedacted |= response.RedactionApplied;
-                            continue;
-                        }
+                        mapped.Add($"{label}：{ReportCoverage.SingleLine(response.Text, 420)}");
+                        summarized += batch.Events.Length;
+                        mapRedacted |= response.RedactionApplied;
+                        continue;
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or TimeoutException)
@@ -125,18 +152,22 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                     _logger.LogWarning("Report map stage failed with {ExceptionType}.", ex.GetType().Name);
                 }
 
+                failed++;
                 uncovered.Add(label);
             }
 
-            var input = ReportCoverage.Measure(events, submitted, summarized, uncovered.Count);
-            var stats = new DailyReportStats(request.TargetDate, daily.EventCount, segments.Count, daily.ActiveMinutes,
-                daily.AppCounts, new ReportStandup(), "extractive", _options.DefaultTier.ToString(), mapRedacted,
-                evidence, new DailySummaryCoverage(selected.Length, mapped.Count, batches.Length - selected.Length, uncovered),
+            var input = ReportCoverage.Measure(events, submitted, summarized, failed, skipped);
+            var stats = new DailyReportStats(request.TargetDate, daily.EventCount, daily.SystemEventCount, segments.Count,
+                daily.ActiveMinutes, daily.AppCounts, new ReportStandup(), "extractive", _options.DefaultTier.ToString(),
+                mapRedacted, evidence,
+                new DailySummaryCoverage(selected.Length, mapped.Count, batches.Length - selected.Length, uncovered),
                 input, ReportSummaryStatus.NoEvidence);
-            var (document, reduceResult) = mapped.Count > 0 && !circuitOpen
+            // 部分批次成功时仍然尝试 reduce：丢掉已拿到的分段摘要只会让报告无谓退化。
+            var (document, reduceResult) = mapped.Count > 0
                 ? await ReduceWithRetryAsync(request.TargetDate, mapped, stats, ct)
                 : (null, null);
-            var previousStatus = existing is not null && ReportEvidenceStamp.FromDailyStats(existing.StatsJson) == evidence && !request.ForceOverwrite
+            // 降级重试次数必须跨证据版本累计，否则迟到数据每次都把 attempts 重置为 1。
+            var previousStatus = existing is not null && !request.ForceOverwrite
                 ? ReportSummaryStatus.FromDailyStats(existing.StatsJson) : null;
             stats = stats with
             {
@@ -298,6 +329,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 internal sealed record DailyReportStats(
     DateOnly LocalDate,
     int EventCount,
+    int SystemEventCount,
     int SegmentCount,
     int ActiveMinutes,
     IReadOnlyDictionary<string, int> AppCounts,
@@ -350,8 +382,11 @@ internal static class ReportMarkdownBuilder
         ReportCoverage.AppendTimeIndex(builder, events, samplesPerHour: 2);
         builder.AppendLine();
         builder.AppendLine("---");
+        var systemNote = stats.SystemEventCount == 0
+            ? string.Empty
+            : $"（另有 {stats.SystemEventCount} 条系统控制记录未计入）";
         builder.AppendLine(CultureInfo.InvariantCulture,
-            $"统计：{stats.EventCount} 条事件 · {stats.SegmentCount} 个片段 · 估算活跃 {stats.ActiveMinutes} 分钟 · 模型 `{stats.ModelId}` · 档位 {stats.EndpointTier} · 脱敏 {(stats.RedactionApplied ? "已应用" : "未触发")}");
+            $"统计：{stats.EventCount} 条活动{systemNote} · {stats.SegmentCount} 个片段 · 估算活跃 {stats.ActiveMinutes} 分钟 · 模型 `{stats.ModelId}` · 档位 {stats.EndpointTier} · 脱敏 {(stats.RedactionApplied ? "已应用" : "未触发")}");
         return builder.ToString();
     }
 

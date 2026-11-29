@@ -562,7 +562,7 @@ public sealed class EncryptedStorageTests : IDisposable
 
         await repository.AppendBatchAsync([existing], CancellationToken.None);
         var initial = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
-        Assert.Matches("^v1:[0-9a-f]{64}$", initial.Fingerprint);
+        Assert.Matches("^v2:[0-9a-f]{64}$", initial.Fingerprint);
 
         await repository.AppendBatchAsync([late], CancellationToken.None);
         var afterInsert = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
@@ -578,6 +578,43 @@ public sealed class EncryptedStorageTests : IDisposable
         var afterUpdate = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
         Assert.Equal(longText + "B", Assert.Single(afterUpdate.Events).ExtractedText);
         Assert.NotEqual(initial.Fingerprint, afterUpdate.Fingerprint);
+
+        // 采集缺口的原因/条数只存在于元数据里，必须参与指纹，否则同 ID 的缺口更新不会触发新版本。
+        await repository.AppendBatchAsync(
+            [existing with { ExtractedText = longText + "B", Metadata = new Dictionary<string, string> { ["capture.gap.reason"] = "overload" } }],
+            CancellationToken.None);
+        var afterMetadata = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
+        Assert.Equal("overload", Assert.Single(afterMetadata.Events).Metadata["capture.gap.reason"]);
+        Assert.NotEqual(afterUpdate.Fingerprint, afterMetadata.Fingerprint);
+    }
+
+    [Fact]
+    public async Task ChangeToken_IsStableUntilEventsChange()
+    {
+        var repository = await CreateSnapshotRepositoryAsync();
+        var start = new DateTimeOffset(2026, 11, 22, 8, 0, 0, TimeSpan.Zero);
+        var timestamp = OccurredTimestamp.FromInstant(start, TimeZoneInfo.Utc);
+        var date = timestamp.LocalDate;
+        var first = new ActivityEvent("a", timestamp, SourceKind.WindowActivity, "App", "Title");
+        var second = new ActivityEvent("b", OccurredTimestamp.FromInstant(start.AddMinutes(5), TimeZoneInfo.Utc),
+            SourceKind.WindowActivity, "App", "Title");
+
+        await repository.AppendBatchAsync([first], CancellationToken.None);
+        var initial = await repository.ReadChangeTokenAsync(date, date, CancellationToken.None);
+        Assert.NotNull(initial);
+        Assert.Equal(1, initial!.EventCount);
+
+        // 探针必须廉价且稳定：同样的数据两次读取结果一致，补查才能跳过全量快照。
+        Assert.Equal(initial, await repository.ReadChangeTokenAsync(date, date, CancellationToken.None));
+
+        await repository.AppendBatchAsync([second], CancellationToken.None);
+        var afterInsert = await repository.ReadChangeTokenAsync(date, date, CancellationToken.None);
+        Assert.NotEqual(initial, afterInsert);
+
+        Assert.True(await repository.DeleteEventAsync(second.Id, CancellationToken.None));
+        var afterDelete = await repository.ReadChangeTokenAsync(date, date, CancellationToken.None);
+        Assert.NotEqual(afterInsert, afterDelete);
+        Assert.Equal(initial, afterDelete);
     }
 
     private async Task<IEventRepository> CreateSnapshotRepositoryAsync()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -153,6 +154,78 @@ public sealed class ReportGenerationTests
         Assert.Contains("摘要缺口", report.Markdown, StringComparison.Ordinal);
         Assert.Contains("工作事项-27", report.Markdown, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Generator_RendersCaptureGapMarkers_AggregatedByReason()
+    {
+        var items = new List<ActivityEvent>
+        {
+            Event("e1", BaseUtc, "Rider", "工作"),
+            GapEvent("gap1", BaseUtc.AddMinutes(1), "overload", 12, BaseUtc, BaseUtc.AddMinutes(1)),
+            GapEvent("gap2", BaseUtc.AddMinutes(30), "overload", 8, BaseUtc.AddMinutes(29), BaseUtc.AddMinutes(30)),
+            GapEvent("gap3", BaseUtc.AddMinutes(40), "shutdown", 1, BaseUtc.AddMinutes(40), BaseUtc.AddMinutes(40))
+        };
+        var runner = CreateRunner(new InMemoryEventRepository(items), new ScriptedModelGateway(), new InMemoryReportRepository());
+
+        var report = (await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None)).Report!;
+
+        // 缺口标记写在 WindowTitle 里；判定必须命中，否则「缺口呈现在报告中」永远不成立。
+        Assert.Equal(1, CountOccurrences(report.Markdown, "采集诊断（overload）"));
+        Assert.Contains("影响样本 20 条", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("采集诊断（shutdown）", report.Markdown, StringComparison.Ordinal);
+        // 系统控制记录不计入活动事件数，但必须在统计行里单独交代。
+        Assert.Contains("1 条活动（另有 3 条系统控制记录未计入）", report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Generator_DoesNotAppendEmptyVersion_WhenEvidenceVanishedAfterDelete()
+    {
+        var items = new List<ActivityEvent> { Event("e1", BaseUtc, "Rider", "工作") };
+        var reports = new InMemoryReportRepository();
+        var runner = CreateRunner(new InMemoryEventRepository(items), new ScriptedModelGateway(), reports);
+        var request = new ReportJobRequest(Date, ReportTriggerSource.Manual);
+
+        var first = await runner.GenerateAsync(request, CancellationToken.None);
+        Assert.NotNull(first.Report);
+
+        // 删除竞态：existing 是删除提交前读到的陈旧值，而快照已经为空。
+        items.Clear();
+        var second = await runner.GenerateAsync(request, CancellationToken.None);
+
+        Assert.True(second.SkippedExisting);
+        Assert.Equal(first.Report!.Id, second.Report!.Id);
+        Assert.Single(await reports.ListVersionsAsync(Date, CancellationToken.None));
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        for (var index = text.IndexOf(value, StringComparison.Ordinal);
+             index >= 0;
+             index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    private static ActivityEvent GapEvent(
+        string id, DateTimeOffset at, string reason, int count, DateTimeOffset first, DateTimeOffset last) =>
+        new(
+            id,
+            OccurredTimestamp.FromInstant(at, TimeZoneInfo.Utc),
+            SourceKind.SystemControl,
+            "AiAssistant",
+            CaptureGapMetadata.Title,
+            privacy: PrivacyLevel.LocalOnly,
+            metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [CaptureGapMetadata.Reason] = reason,
+                [CaptureGapMetadata.Count] = count.ToString(CultureInfo.InvariantCulture),
+                [CaptureGapMetadata.FirstUtc] = first.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+                [CaptureGapMetadata.LastUtc] = last.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+            });
 
     private sealed class MutableReportClock(DateTimeOffset initial) : IClock
     {
@@ -539,19 +612,74 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
-    public async Task Worker_QueuesRefresh_WhenAllPreviousDayEvidenceWasRemoved()
+    public async Task Worker_CoalescesLateEvidence_UntilQuietPeriodElapses()
     {
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
-        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning, Event("removed", LocalMorning.AddDays(-1)))]);
-        await using var worker = CreateWorker(queue, runner, reports, new FakeEventRepository([]), new FixedClock(LocalMorning));
+        var original = Event("e1", new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero));
+        var late = Event("late", new DateTimeOffset(2026, 11, 19, 7, 0, 0, TimeSpan.Zero));
+        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning, original)]);
+        var events = new FakeEventRepository([original, late])
+        {
+            ChangeToken = new EventChangeToken(2, 2, "2026-11-19T08:00:00.0000000+00:00")
+        };
+        var clock = new FixedClock(LocalMorning);
+        await using var worker = CreateWorker(queue, runner, reports, events, clock);
 
         await worker.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => queue.Jobs.Count != 0);
+        await WaitUntilAsync(() => events.SnapshotReads > 0);
+        await Task.Delay(150);
+
+        // 证据刚发生变化：先等一个静默期，避免迟到数据每 5 分钟长出一个新版本。
+        Assert.Empty(queue.Jobs);
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await WaitUntilAsync(() => queue.Jobs.Count > 0);
 
         var job = Assert.Single(queue.Jobs);
         Assert.Equal(TargetDate, job.TargetDate);
         Assert.False(job.ForceOverwrite);
+    }
+
+    [Fact]
+    public async Task Worker_QueuesImmediately_WhenLatestVersionIsStale()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var original = Event("e1", new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero));
+        var late = Event("late", new DateTimeOffset(2026, 11, 19, 7, 0, 0, TimeSpan.Zero));
+        // 上一个版本是隔夜生成的：启动补查不能被静默期拖后。
+        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning.AddHours(-15), original)]);
+        var events = new FakeEventRepository([original, late])
+        {
+            ChangeToken = new EventChangeToken(2, 2, "2026-11-19T08:00:00.0000000+00:00")
+        };
+        await using var worker = CreateWorker(queue, runner, reports, events, new FixedClock(LocalMorning));
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Count > 0);
+
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(TargetDate, job.TargetDate);
+        Assert.Equal(ReportTriggerSource.StartupCatchUp, job.TriggerSource);
+    }
+
+    [Fact]
+    public async Task Worker_DoesNotQueueEmptyVersion_WhenPreviousDayEvidenceIsGone()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning, Event("removed", LocalMorning.AddDays(-1)))]);
+        var events = new FakeEventRepository([]);
+        await using var worker = CreateWorker(queue, runner, reports, events, new FixedClock(LocalMorning));
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => events.SnapshotReads > 0);
+        await Task.Delay(150);
+
+        // 没有证据可写时不得入队：否则删除竞态或媒体清理会让已删日期重新长出一份空报告。
+        Assert.Empty(queue.Jobs);
+        Assert.Equal(0, runner.Calls);
     }
 
     [Fact]
@@ -884,7 +1012,7 @@ public sealed class ReportWorkerTests
         var repository = new InMemoryWeeklyRepository();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new SnapshotRangeReportService { BlockFirstUntil = release.Task };
-        using var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), repository, clock, events);
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), repository, clock, events);
 
         var manual = weekly.GenerateWithOutcomeAsync(weekStart, false, ReportTriggerSource.Manual);
         var scheduled = weekly.GenerateWithOutcomeAsync(weekStart, false, ReportTriggerSource.ScheduledWeekly);
@@ -1112,6 +1240,12 @@ public sealed class ReportWorkerTests
         public int SnapshotReads => _reads.Values.Sum();
         public Action<DateOnly, DateOnly>? BeforeSnapshot { get; set; }
         public Func<DateOnly, CancellationToken, Task>? WaitBeforeSnapshot { get; set; }
+
+        /// <summary>Null models a store without a cheap change probe; set it to exercise coalescing.</summary>
+        public EventChangeToken? ChangeToken { get; set; }
+
+        public Task<EventChangeToken?> ReadChangeTokenAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct) =>
+            Task.FromResult(ChangeToken);
 
         public int ReadsFor(DateOnly fromDate, DateOnly toDate) => _reads.GetValueOrDefault((fromDate, toDate));
 

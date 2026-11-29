@@ -17,33 +17,44 @@ public sealed class EventEmbeddingIndexer(
     private const string ModelVersion = "1.0";
     private const int MaxIndexTextLength = 800;
     private const int BatchSize = 24;
+    private const int PageSize = 10_000;
 
     public async Task<int> IndexDateAsync(DateOnly localDate, CancellationToken ct)
     {
-        var items = new List<ActivityEvent>();
-        await foreach (var item in events.QueryAsync(new EventQuery(LocalDate: localDate, Limit: 10_000), ct))
+        // 分页读取，避免单日超过一万条时被静默截断，也不把整天事件堆在内存里。
+        var indexed = 0;
+        await foreach (var page in ReadPagesAsync(localDate, localDate, ct))
         {
-            items.Add(item);
+            indexed += await IndexAsync(page, ct);
         }
 
-        return await IndexAsync(items, ct);
+        return indexed;
     }
 
     public async Task<int> RebuildAllAsync(CancellationToken ct)
     {
-        var all = new List<ActivityEvent>();
-        await foreach (var item in events.QueryAsync(new EventQuery(Limit: 10_000), ct))
+        var dates = await events.ListActiveDatesAsync(ct);
+        if (dates.Count == 0)
         {
-            all.Add(item);
+            return 0;
         }
 
-        if (all.Count == 0)
+        var (fromDate, toDate) = (dates.Min(), dates.Max());
+        ActivityEvent? sample = null;
+        await foreach (var item in events.QueryAsync(
+                           new EventQuery(FromLocalDate: fromDate, ToLocalDate: toDate, Limit: 1), ct))
+        {
+            sample = item;
+            break;
+        }
+
+        if (sample is null)
         {
             return 0;
         }
 
         var first = await model.EmbedAsync(
-            new ModelEmbeddingRequest([BuildText(all[0])], tier, Purpose: "event-index"),
+            new ModelEmbeddingRequest([BuildText(sample)], tier, Purpose: "event-index"),
             ct);
         if (first.Vectors.Count == 0 || first.Dimensions == 0)
         {
@@ -51,14 +62,49 @@ public sealed class EventEmbeddingIndexer(
         }
 
         var descriptor = new VectorModelDescriptor(model.EmbeddingModelId, IndexVersion, first.Dimensions);
+        var rebuilt = 0;
         await vectorIndex.RebuildAsync(
             descriptor,
-            token => GenerateBatchesAsync(all, descriptor, token),
+            token => GenerateBatchesAsync(fromDate, toDate, descriptor, () => rebuilt++, token),
             ct);
-        return all.Count;
+        return rebuilt;
     }
 
-    private async Task<int> IndexAsync(List<ActivityEvent> items, CancellationToken ct)
+    /// <summary>
+    /// Keyset 分页读取，顺序无关紧要（索引按批处理），因此统一按时间倒序翻页。
+    /// </summary>
+    private async IAsyncEnumerable<IReadOnlyList<ActivityEvent>> ReadPagesAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var query = new EventQuery(
+            FromLocalDate: fromDate, ToLocalDate: toDate, Limit: PageSize, Descending: true);
+        while (true)
+        {
+            var page = new List<ActivityEvent>(PageSize);
+            await foreach (var item in events.QueryAsync(query, ct))
+            {
+                page.Add(item);
+            }
+
+            if (page.Count == 0)
+            {
+                yield break;
+            }
+
+            yield return page;
+            if (page.Count < PageSize)
+            {
+                yield break;
+            }
+
+            var last = page[^1];
+            query = query with { Before = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id) };
+        }
+    }
+
+    private async Task<int> IndexAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct)
     {
         if (items.Count == 0)
         {
@@ -89,24 +135,30 @@ public sealed class EventEmbeddingIndexer(
     }
 
     private async IAsyncEnumerable<(string EventId, ReadOnlyMemory<float> Embedding)> GenerateBatchesAsync(
-        List<ActivityEvent> items,
+        DateOnly fromDate,
+        DateOnly toDate,
         VectorModelDescriptor descriptor,
+        Action onItem,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        foreach (var batch in items.Chunk(BatchSize))
+        await foreach (var page in ReadPagesAsync(fromDate, toDate, ct))
         {
-            ct.ThrowIfCancellationRequested();
-            var result = await model.EmbedAsync(
-                new ModelEmbeddingRequest(batch.Select(BuildText).ToArray(), tier, Purpose: "event-index-rebuild"),
-                ct);
-            if (result.Dimensions != descriptor.Dimensions)
+            foreach (var batch in page.Chunk(BatchSize))
             {
-                throw new InvalidOperationException("Embedding dimensions changed during rebuild.");
-            }
+                ct.ThrowIfCancellationRequested();
+                var result = await model.EmbedAsync(
+                    new ModelEmbeddingRequest(batch.Select(BuildText).ToArray(), tier, Purpose: "event-index-rebuild"),
+                    ct);
+                if (result.Dimensions != descriptor.Dimensions)
+                {
+                    throw new InvalidOperationException("Embedding dimensions changed during rebuild.");
+                }
 
-            for (var i = 0; i < batch.Length; i++)
-            {
-                yield return (batch[i].Id, result.Vectors[i]);
+                for (var i = 0; i < batch.Length; i++)
+                {
+                    onItem();
+                    yield return (batch[i].Id, result.Vectors[i]);
+                }
             }
         }
     }

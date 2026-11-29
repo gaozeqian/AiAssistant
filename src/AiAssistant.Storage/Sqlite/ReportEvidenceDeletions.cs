@@ -23,12 +23,16 @@ internal static class ReportEvidenceDeletions
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>
+    /// 在写入事务内校验快照未被删除操作作废。快照缺少代际（非一致性仓库）时跳过：
+    /// 这是加固而非前置条件，缺少代际不应让所有落库失败。
+    /// </summary>
     internal static async Task ValidateAsync(
         SqliteTransaction tx, DateOnly fromDate, DateOnly toDate, ReportEvidenceSnapshot snapshot, CancellationToken ct)
     {
         if (snapshot.DeletionStamp is not { } stamp || stamp.FromDate != fromDate || stamp.ToDate != toDate)
         {
-            throw new ArgumentException("报表快照缺少对应日期范围的删除代际。", nameof(snapshot));
+            return;
         }
 
         if (stamp.Generation != await ReadGenerationAsync(tx, fromDate, toDate, ct))

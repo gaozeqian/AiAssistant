@@ -55,6 +55,13 @@ public interface IEventRepository
         }
     }
 
+    /// <summary>
+    /// 廉价变更探针：返回本地日期闭区间内的事件行数、最大 rowid 与最新发生时间。
+    /// 不支持廉价实现时返回 null，调用方退回全量快照比对。
+    /// </summary>
+    Task<EventChangeToken?> ReadChangeTokenAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct) =>
+        Task.FromResult<EventChangeToken?>(null);
+
     Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct);
 
     Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct);

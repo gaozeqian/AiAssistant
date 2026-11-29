@@ -8,6 +8,10 @@ namespace AiAssistant.Summarization;
 /// <summary>Report-only, bounded textual evidence. Statistics never use these samples.</summary>
 internal static class ReportCoverage
 {
+    private const int MaxPauseMarkerLines = 12;
+    private const int MaxGapReasonLines = 8;
+    private const int MaxGapMarkerIds = 3;
+
     internal static IEnumerable<T> EvenlySpaced<T>(IReadOnlyList<T> source, int limit)
     {
         if (limit <= 0 || source.Count == 0)
@@ -36,9 +40,9 @@ internal static class ReportCoverage
 
     // Include all events whenever they fit. Batch by the full prompt budget (including margins
     // for context/counts) so the model gateway cannot silently drop the end of a batch.
-    internal static ReportInputBatch[] BuildBatches(IEnumerable<ActivityEvent> events)
+    internal static ReportInputBatch[] BuildBatches(IEnumerable<ActivityEvent> events, int batchBudgetChars)
     {
-        const int batchBudget = 7_000;
+        var batchBudget = Math.Max(1_000, batchBudgetChars);
         var result = new List<ReportInputBatch>();
         var items = new List<ActivityEvent>();
         var text = new StringBuilder();
@@ -64,13 +68,15 @@ internal static class ReportCoverage
         return result.ToArray();
     }
 
-    internal static ReportInputCoverage Measure(IReadOnlyList<ActivityEvent> events, int submitted, int summarized, int failed)
+    internal static ReportInputCoverage Measure(
+        IReadOnlyList<ActivityEvent> events, int submitted, int summarized, int failed, int skipped)
     {
         var activity = events.Where(item => item.Source != SourceKind.SystemControl).ToArray();
         return new ReportInputCoverage(activity.Length, submitted, summarized,
             activity.Count(item => string.IsNullOrWhiteSpace(item.Summary) && string.IsNullOrWhiteSpace(item.ExtractedText)),
             activity.Count(item => item.WindowTitle.Length > 120 ||
-                (string.IsNullOrWhiteSpace(item.Summary) ? item.ExtractedText?.Length : item.Summary.Length) > 230), failed);
+                (string.IsNullOrWhiteSpace(item.Summary) ? item.ExtractedText?.Length : item.Summary.Length) > 230),
+            failed, skipped);
     }
 
     internal static async Task<bool> CanSummarizeAsync(IModelGateway model, CancellationToken ct)
@@ -95,7 +101,7 @@ internal static class ReportCoverage
 
     internal static void AppendModelCoverage(StringBuilder builder, ReportInputCoverage coverage) =>
         builder.AppendLine(CultureInfo.InvariantCulture,
-            $"- 活动证据 {coverage.EvidenceEvents} 条；提交模型 {coverage.SubmittedEvents} 条，获得批次摘要 {coverage.SummarizedEvents} 条；无正文 {coverage.WithoutText} 条、来源标题/正文超出单条预算 {coverage.TruncatedText} 条、摘要失败批次 {coverage.FailedBatches} 个。批次成功不代表每条记录都出现在叙述里。");
+            $"- 活动证据 {coverage.EvidenceEvents} 条；提交模型 {coverage.SubmittedEvents} 条，获得批次摘要 {coverage.SummarizedEvents} 条；无正文 {coverage.WithoutText} 条、来源标题/正文超出单条预算 {coverage.TruncatedText} 条、摘要失败批次 {coverage.FailedBatches} 个、因端点不可用未提交批次 {coverage.SkippedBatches} 个。批次成功不代表每条记录都出现在叙述里。");
 
     internal static ActivityEvent[] Representatives(IReadOnlyList<ActivityEvent> ordered, int limit)
     {
@@ -135,20 +141,80 @@ internal static class ReportCoverage
             }
         }
 
-        foreach (var item in events.Where(item => item.Source == SourceKind.SystemControl &&
-                     (item.WindowTitle is "CapturePaused" or "CaptureResumed" ||
-                      item.Metadata.TryGetValue(CaptureGapMetadata.Title, out var title) && IsGapMarker(title))))
+        AppendControlMarkers(output, events);
+    }
+
+    // 控制记录逐条渲染会随采样频率线性膨胀：缺口标记按原因聚合成一行，暂停/恢复保留但设上限。
+    private static void AppendControlMarkers(StringBuilder output, IReadOnlyList<ActivityEvent> events)
+    {
+        var control = events.Where(item => item.Source == SourceKind.SystemControl).ToArray();
+        if (control.Length == 0)
         {
-            var label = item.WindowTitle switch
-            {
-                "CapturePaused" => "采集暂停",
-                "CaptureResumed" => "采集恢复",
-                _ => DescribeGap(item)
-            };
+            return;
+        }
+
+        var pauses = control.Where(item => item.WindowTitle is "CapturePaused" or "CaptureResumed").ToArray();
+        foreach (var item in pauses.Take(MaxPauseMarkerLines))
+        {
             output.AppendLine(CultureInfo.InvariantCulture,
-                $"- {Label(item)} **{label}**（记录 `{MarkdownText(item.Id, 80)}`）");
+                $"- {Label(item)} **{(item.WindowTitle == "CapturePaused" ? "采集暂停" : "采集恢复")}**（记录 `{MarkdownText(item.Id, 80)}`）");
+        }
+
+        if (pauses.Length > MaxPauseMarkerLines)
+        {
+            output.AppendLine(CultureInfo.InvariantCulture,
+                $"- 另有 {pauses.Length - MaxPauseMarkerLines} 条暂停/恢复记录未逐条列出。");
+        }
+
+        // 单个缺口标记已经聚合了同一原因同一日的多次失败，这里再按原因汇总，避免逐条输出。
+        var gaps = control.Where(IsGapMarker)
+            .Select(ToGapRow)
+            .GroupBy(row => row.Reason, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new
+            {
+                Reason = group.Key,
+                Count = group.Sum(row => row.Count),
+                First = group.Min(row => row.FirstUtc),
+                Last = group.Max(row => row.LastUtc),
+                OffsetMinutes = group.Min(row => row.OffsetMinutes),
+                Ids = group.OrderBy(row => row.FirstUtc).Take(MaxGapMarkerIds).Select(row => row.Id).ToArray()
+            })
+            .OrderByDescending(group => group.Count)
+            .ThenBy(group => group.Reason, StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var gap in gaps.Take(MaxGapReasonLines))
+        {
+            var offset = TimeSpan.FromMinutes(gap.OffsetMinutes);
+            var records = string.Join("、", gap.Ids.Select(id => $"`{MarkdownText(id, 80)}`"));
+            output.AppendLine(CultureInfo.InvariantCulture,
+                $"- 采集诊断（{MarkdownText(gap.Reason, 60)}）：影响样本 {gap.Count} 条，{FormatInstant(gap.First, offset)}—{FormatInstant(gap.Last, offset)}；记录 {records}");
+        }
+
+        if (gaps.Length > MaxGapReasonLines)
+        {
+            output.AppendLine(CultureInfo.InvariantCulture, $"- 另有 {gaps.Length - MaxGapReasonLines} 类采集诊断未列出。");
         }
     }
+
+    private static GapRow ToGapRow(ActivityEvent item) => new(
+        item.Metadata.GetValueOrDefault(CaptureGapMetadata.Reason) is { Length: > 0 } reason ? reason : "未知",
+        ReadGapCount(item),
+        item.Timestamp.OccurredAtUtc,
+        ReadGapInstant(item) ?? item.Timestamp.OccurredAtUtc,
+        item.Timestamp.UtcOffsetMinutes,
+        item.Id);
+
+    private static long ReadGapCount(ActivityEvent item) =>
+        long.TryParse(item.Metadata.GetValueOrDefault(CaptureGapMetadata.Count), NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out var count) && count > 0 ? count : 1;
+
+    private static DateTimeOffset? ReadGapInstant(ActivityEvent item) =>
+        DateTimeOffset.TryParse(item.Metadata.GetValueOrDefault(CaptureGapMetadata.LastUtc), CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind, out var last) ? last.ToUniversalTime() : null;
+
+    private static string FormatInstant(DateTimeOffset utc, TimeSpan offset) =>
+        utc.ToOffset(offset).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
 
     // Redact values before JSON serialization so neither its syntax nor the evidence hash is altered.
     internal static (IReadOnlyDictionary<string, int> Counts, int Redactions) RedactAppCounts(
@@ -172,20 +238,11 @@ internal static class ReportCoverage
         .Replace("]", "&#93;", StringComparison.Ordinal).Replace("`", "'", StringComparison.Ordinal)
         .Replace("|", "\\|", StringComparison.Ordinal);
 
-    private static bool IsGapMarker(string title) =>
-        string.Equals(title, CaptureGapMetadata.Title, StringComparison.OrdinalIgnoreCase);
-
-    private static string DescribeGap(ActivityEvent item)
-    {
-        var reason = item.Metadata.GetValueOrDefault(CaptureGapMetadata.Reason) ?? "未知";
-        var count = item.Metadata.GetValueOrDefault(CaptureGapMetadata.Count) ?? "?";
-        var first = item.Metadata.GetValueOrDefault(CaptureGapMetadata.FirstUtc);
-        var last = item.Metadata.GetValueOrDefault(CaptureGapMetadata.LastUtc);
-        var range = first is not null && last is not null
-            ? $"{Label(item)}（{MarkdownText(first, 40)} 至 {MarkdownText(last, 40)}）"
-            : Label(item);
-        return $"采集诊断：{MarkdownText(reason, 60)}，影响样本 {MarkdownText(count, 16)} 条；时段 {range}";
-    }
+    // 缺口标记由 CaptureControlAuditWriter 写入 WindowTitle，元数据里只有原因/条数/时段。
+    private static bool IsGapMarker(ActivityEvent item) =>
+        string.Equals(item.WindowTitle, CaptureGapMetadata.Title, StringComparison.OrdinalIgnoreCase);
 }
 
 internal sealed record ReportInputBatch(ActivityEvent[] Events, string Text);
+
+internal sealed record GapRow(string Reason, long Count, DateTimeOffset FirstUtc, DateTimeOffset LastUtc, int OffsetMinutes, string Id);

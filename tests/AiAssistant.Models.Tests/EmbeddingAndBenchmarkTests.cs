@@ -58,6 +58,20 @@ public sealed class EmbeddingAndBenchmarkTests
     }
 
     [Fact]
+    public async Task EmbeddingIndexer_PagesPastTenThousandEventsWithoutTruncation()
+    {
+        // 单页上限是 10000：多一条就必须翻页，否则索引会静默漏掉最后一条。
+        var items = Enumerable.Range(0, 10_001).Select(index => Event($"e{index:D5}", "Rider", "Main.cs")).ToArray();
+        var vectors = new FakeVectorIndex();
+        var indexer = new EventEmbeddingIndexer(new FakeEventRepository(items), vectors, new FakeEmbeddingModel());
+
+        var indexed = await indexer.IndexDateAsync(new DateOnly(2026, 11, 20), CancellationToken.None);
+
+        Assert.Equal(10_001, indexed);
+        Assert.Equal(10_001, vectors.Upserts.Count);
+    }
+
+    [Fact]
     public async Task BenchmarkRunner_UsesConfiguredTier()
     {
         var model = new BenchmarkModel();
@@ -99,7 +113,39 @@ public sealed class EmbeddingAndBenchmarkTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             await Task.Yield();
-            foreach (var item in events)
+            IEnumerable<ActivityEvent> matches = events;
+            if (query.LocalDate is { } localDate)
+            {
+                matches = matches.Where(item => item.Timestamp.LocalDate == localDate);
+            }
+
+            if (query.FromLocalDate is { } fromLocalDate)
+            {
+                matches = matches.Where(item => item.Timestamp.LocalDate >= fromLocalDate);
+            }
+
+            if (query.ToLocalDate is { } toLocalDate)
+            {
+                matches = matches.Where(item => item.Timestamp.LocalDate <= toLocalDate);
+            }
+
+            // 忠实模拟 keyset 分页：索引器按「倒序 + 严格早于游标」翻页，假仓库忽略游标会死循环。
+            matches = query.Descending
+                ? matches.OrderByDescending(item => item.Timestamp.OccurredAtUtc)
+                    .ThenByDescending(item => item.Id, StringComparer.Ordinal)
+                : matches.OrderBy(item => item.Timestamp.OccurredAtUtc).ThenBy(item => item.Id, StringComparer.Ordinal);
+            if (query.Before is { } cursor)
+            {
+                matches = query.Descending
+                    ? matches.Where(item => item.Timestamp.OccurredAtUtc < cursor.OccurredAtUtc ||
+                                            (item.Timestamp.OccurredAtUtc == cursor.OccurredAtUtc &&
+                                             string.CompareOrdinal(item.Id, cursor.EventId) < 0))
+                    : matches.Where(item => item.Timestamp.OccurredAtUtc > cursor.OccurredAtUtc ||
+                                            (item.Timestamp.OccurredAtUtc == cursor.OccurredAtUtc &&
+                                             string.CompareOrdinal(item.Id, cursor.EventId) > 0));
+            }
+
+            foreach (var item in matches.Take(query.Limit))
             {
                 yield return item;
             }

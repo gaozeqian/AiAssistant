@@ -28,6 +28,18 @@ public sealed class ReportJobWorker : IAsyncDisposable
     private static readonly TimeSpan OlderEvidenceRecheckInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan MaxEvidenceRetryDelay = TimeSpan.FromMinutes(15);
 
+    /// <summary>迟到数据合并窗口：证据需稳定这么久才生成新版本，避免同一天版本抖动。</summary>
+    private static readonly TimeSpan EvidenceQuietPeriod = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// 上一个版本超过这么久，才允许「首次观察即生成」。版本还新鲜时必须等静默期，
+    /// 否则持续流入的迟到数据会每 5 分钟长出一个版本。
+    /// </summary>
+    private static readonly TimeSpan StaleVersionThreshold = TimeSpan.FromHours(1);
+
+    /// <summary>入队后这么久报告仍未落地（生成失败）才允许再次入队，避免失败重试把队列打满。</summary>
+    private static readonly TimeSpan EvidenceRetryAfterEnqueue = TimeSpan.FromMinutes(30);
+
     private readonly IReportJobQueue _queue;
     private readonly IReportGenerationRunner _runner;
     private readonly IReportRepository _reports;
@@ -90,11 +102,12 @@ public sealed class ReportJobWorker : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _shutdown.CancelAsync();
-        if (_workerTask is not null && _freshnessTask is not null)
+        var running = new[] { _workerTask, _freshnessTask }.OfType<Task>().ToArray();
+        if (running.Length > 0)
         {
             try
             {
-                await Task.WhenAll(_workerTask, _freshnessTask);
+                await Task.WhenAll(running);
             }
             catch (OperationCanceledException ex)
             {
@@ -244,8 +257,9 @@ public sealed class ReportJobWorker : IAsyncDisposable
                     if (_options.EnableStartupCatchUp || due >= startDate)
                     {
                         var newest = RangeReportUseCase.WeekContaining(due).From.AddDays(-7);
-                        var count = _options.EnableStartupCatchUp ? WeeklyLookbackWeeks
-                            : Math.Min(WeeklyLookbackWeeks, 1 + (due.DayNumber - startDate.DayNumber) / 7);
+                        var count = _options.EnableStartupCatchUp
+                            ? WeeklyLookbackWeeks
+                            : Math.Clamp(1 + (due.DayNumber - startDate.DayNumber) / 7, 1, WeeklyLookbackWeeks);
                         await CheckWindowAsync(weekly, newest.AddDays(-7 * (count - 1)), newest, startupTargets.Value.Weekly, now, ct);
                     }
                 }
@@ -286,10 +300,21 @@ public sealed class ReportJobWorker : IAsyncDisposable
                 window.Attempts.Remove(expired);
             }
 
+            foreach (var expired in window.States.Keys.Where(target => target < oldest || target > newest).ToArray())
+            {
+                window.States.Remove(expired);
+            }
+
+            foreach (var expired in window.Pending.Keys.Where(target => target < oldest || target > newest).ToArray())
+            {
+                window.Pending.Remove(expired);
+            }
+
             (window.Oldest, window.Newest) = (oldest, newest);
         }
 
-        await CheckTargetIfDueAsync(window, newest, startupTarget, now, EvidenceRecheckInterval, ct);
+        // 只有最新目标需要合并迟到数据；较早周期按小时轮转，直接生成即可。
+        await CheckTargetIfDueAsync(window, newest, startupTarget, now, EvidenceRecheckInterval, coalesce: true, ct);
 
         // 各类型每分钟最多补查一个较早周期；到期失败优先，其余按最久未查轮转。
         if (!window.OlderBatchIsDue(now))
@@ -314,13 +339,13 @@ public sealed class ReportJobWorker : IAsyncDisposable
         if (candidate is { } older)
         {
             window.LastOlderBatch = now;
-            await CheckTargetIfDueAsync(window, older, startupTarget, now, OlderEvidenceRecheckInterval, ct);
+            await CheckTargetIfDueAsync(window, older, startupTarget, now, OlderEvidenceRecheckInterval, coalesce: false, ct);
         }
     }
 
     private async Task CheckTargetIfDueAsync(
         FreshnessWindow window, DateOnly target, DateOnly? startupTarget, DateTimeOffset now,
-        TimeSpan recheckInterval, CancellationToken ct)
+        TimeSpan recheckInterval, bool coalesce, CancellationToken ct)
     {
         var attempt = window.Attempts.GetValueOrDefault(target);
         if (!attempt.IsDue(now, recheckInterval))
@@ -329,22 +354,21 @@ public sealed class ReportJobWorker : IAsyncDisposable
         }
 
         var kind = window.Kind;
-        var trigger = !attempt.HasSucceeded && target <= startupTarget
-            ? ReportTriggerSource.StartupCatchUp
-            : kind == ReportJobKind.Daily ? ReportTriggerSource.ScheduledDaily : ReportTriggerSource.ScheduledWeekly;
+        var to = kind == ReportJobKind.Daily ? target : target.AddDays(6);
         try
         {
             ct.ThrowIfCancellationRequested();
-            var to = kind == ReportJobKind.Daily ? target : target.AddDays(6);
             ReportEvidenceStamp? existingEvidence;
             bool exists;
             bool summaryRetryDue;
+            DateTimeOffset? latestGeneratedAt;
             if (kind == ReportJobKind.Daily)
             {
                 var latest = await _reports.GetLatestAsync(target, ct);
                 exists = latest is not null;
                 existingEvidence = latest is null ? null : ReportEvidenceStamp.FromDailyStats(latest.StatsJson);
                 summaryRetryDue = latest is not null && _runner.CanRetrySummary(latest, now);
+                latestGeneratedAt = latest?.GeneratedAtUtc;
             }
             else
             {
@@ -352,30 +376,83 @@ public sealed class ReportJobWorker : IAsyncDisposable
                 exists = latest is not null;
                 existingEvidence = latest is null ? null : WeeklyReportUseCase.ToRangeReport(latest)?.Evidence;
                 summaryRetryDue = latest is not null && _weeklyReports.CanRetrySummary(latest, now);
+                latestGeneratedAt = latest?.GeneratedAtUtc;
             }
+
+            // 启动补查只针对「启动时待处理的那一个周期」的首次检查；较早周期的轮转与后续补查都算定时检查。
+            var trigger = startupTarget is { } startup && target == startup && !attempt.Verified
+                ? ReportTriggerSource.StartupCatchUp
+                : kind == ReportJobKind.Daily ? ReportTriggerSource.ScheduledDaily : ReportTriggerSource.ScheduledWeekly;
 
             // 已降级但模型已恢复：无需重读全量快照，直接入队补摘要。
             if (summaryRetryDue)
             {
                 await EnqueueAutomaticAsync(target, trigger, kind, ct);
-            }
-            else
-            {
-                var snapshot = await _events.ReadReportSnapshotAsync(target, to, ct);
-                var evidence = ReportEvidenceStamp.From(snapshot, to, DateOnly.FromDateTime(now.DateTime));
-                if (exists ? existingEvidence != evidence : snapshot.Events.Count != 0)
-                {
-                    await EnqueueAutomaticAsync(target, trigger, kind, ct);
-                }
+                window.States[target] = new TargetState(null, now, Enqueued: true);
+                window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
+                return;
             }
 
-            window.Attempts[target] = new CheckAttempt(now, HasSucceeded: true, RetryDelay: TimeSpan.Zero);
+            // 廉价探针：行数、最大 rowid、最新时间都没变时，证据指纹不可能变化，跳过全量读取与哈希。
+            // 正在合并迟到数据时必须继续检查，否则静默期永远无法确认。
+            var token = await _events.ReadChangeTokenAsync(target, to, ct);
+            if (exists && token is not null && window.States.TryGetValue(target, out var state) && state.Token == token &&
+                !window.Pending.ContainsKey(target) &&
+                (!state.Enqueued || now - state.At < EvidenceRetryAfterEnqueue))
+            {
+                window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
+                return;
+            }
+
+            var snapshot = await _events.ReadReportSnapshotAsync(target, to, ct);
+            if (snapshot.Events.Count == 0)
+            {
+                // 没有证据可写：既不生成空报告，也不在下一轮重复入队。
+                _logger.LogInformation(
+                    "{Kind} report for {Date} has no evidence left; skipping generation (existing version: {HasExisting}).",
+                    kind, target, exists);
+                window.States[target] = new TargetState(token, now, Enqueued: false);
+                window.Pending.Remove(target);
+                window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
+                return;
+            }
+
+            var evidence = ReportEvidenceStamp.From(snapshot, to, DateOnly.FromDateTime(now.DateTime));
+            if (exists && existingEvidence == evidence)
+            {
+                window.States[target] = new TargetState(token, now, Enqueued: false);
+                window.Pending.Remove(target);
+                window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
+                return;
+            }
+
+            if (exists && coalesce && token is not null)
+            {
+                // 版本已经过期（例如隔夜启动补查）时立即生成；版本还新鲜时必须等证据稳定一个静默期，
+                // 否则持续流入的迟到数据会每 5 分钟长出一个新版本。
+                var stale = latestGeneratedAt is { } generatedAt && now - generatedAt >= StaleVersionThreshold;
+                var stableSince = window.Pending.TryGetValue(target, out var pending) && pending.Token == token
+                    ? pending.Since
+                    : (DateTimeOffset?)null;
+                if (!stale && (stableSince is null || now - stableSince.Value < EvidenceQuietPeriod))
+                {
+                    window.Pending[target] = new PendingChange(token, stableSince ?? now);
+                    window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
+                    return;
+                }
+
+                window.Pending.Remove(target);
+            }
+
+            await EnqueueAutomaticAsync(target, trigger, kind, ct);
+            window.States[target] = new TargetState(token, now, Enqueued: true);
+            window.Attempts[target] = new CheckAttempt(now, Verified: true, TimeSpan.Zero);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             var retryDelay = attempt.RetryDelay == TimeSpan.Zero ? TimeSpan.FromMinutes(1)
                 : TimeSpan.FromTicks(Math.Min(attempt.RetryDelay.Ticks * 2, MaxEvidenceRetryDelay.Ticks));
-            window.Attempts[target] = new CheckAttempt(now, attempt.HasSucceeded, retryDelay);
+            window.Attempts[target] = new CheckAttempt(now, attempt.Verified, retryDelay);
             _logger.LogWarning(
                 "{Kind} report evidence check for {Date} failed with {ExceptionType}; retry in {RetryDelay}.",
                 kind, target, ex.GetType().Name, retryDelay);
@@ -386,6 +463,8 @@ public sealed class ReportJobWorker : IAsyncDisposable
     {
         public ReportJobKind Kind { get; } = kind;
         public Dictionary<DateOnly, CheckAttempt> Attempts { get; } = [];
+        public Dictionary<DateOnly, TargetState> States { get; } = [];
+        public Dictionary<DateOnly, PendingChange> Pending { get; } = [];
         public DateOnly? Oldest { get; set; }
         public DateOnly? Newest { get; set; }
         public DateTimeOffset LastOlderBatch { get; set; } = startedAt;
@@ -393,7 +472,11 @@ public sealed class ReportJobWorker : IAsyncDisposable
             now < LastOlderBatch || now - LastOlderBatch >= TimeSpan.FromMinutes(1);
     }
 
-    private readonly record struct CheckAttempt(DateTimeOffset At, bool HasSucceeded, TimeSpan RetryDelay)
+    private sealed record TargetState(EventChangeToken? Token, DateTimeOffset At, bool Enqueued);
+
+    private sealed record PendingChange(EventChangeToken Token, DateTimeOffset Since);
+
+    private readonly record struct CheckAttempt(DateTimeOffset At, bool Verified, TimeSpan RetryDelay)
     {
         public bool IsDue(DateTimeOffset now, TimeSpan recheckInterval) =>
             At == default || now < At || now - At >= (RetryDelay == TimeSpan.Zero ? recheckInterval : RetryDelay);

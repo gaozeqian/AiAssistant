@@ -256,7 +256,8 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<ITextRedactor>(),
             provider.GetRequiredService<ILogger<ActivityRangeReportService>>(),
             configuration.Policy.DefaultTier,
-            provider.GetRequiredService<IClock>()));
+            provider.GetRequiredService<IClock>(),
+            provider.GetRequiredService<ReportGenerationOptions>()));
         services.AddSingleton<IReportRasterizer, SkiaReportRasterizer>();
         services.AddSingleton<IReportDocumentRenderer, SkiaReportDocumentRenderer>();
         services.AddSingleton<RangeReportUseCase>();

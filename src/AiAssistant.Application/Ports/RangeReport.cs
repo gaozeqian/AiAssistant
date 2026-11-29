@@ -64,7 +64,7 @@ public sealed record ReportSummaryStatus(string State, DateTimeOffset? RetryNotB
 
 /// <summary>Counts delivery to model batches, not whether the model retained every fact in prose.</summary>
 public sealed record ReportInputCoverage(int EvidenceEvents, int SubmittedEvents, int SummarizedEvents,
-    int WithoutText, int TruncatedText, int FailedBatches);
+    int WithoutText, int TruncatedText, int FailedBatches, int SkippedBatches = 0);
 
 /// <summary>The exact evidence and period state used to create this version, not its write time.</summary>
 public sealed record ReportEvidenceStamp(string Fingerprint, bool IsPreview)

@@ -587,7 +587,6 @@ public sealed partial class DesktopViewModelTests
         public void Dispose()
         {
             Shell.Dispose();
-            _weeklyUseCase.Dispose();
         }
     }
 

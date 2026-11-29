@@ -160,6 +160,34 @@ public sealed class SqliteEventRepository : IEventRepository
         return ReportEvidenceSnapshot.Create(events, ct) with { DeletionStamp = (fromDate, toDate, generation) };
     }
 
+    public async Task<EventChangeToken?> ReadChangeTokenAsync(
+        DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        // rowid 随每次插入递增；删除会改变行数，替换（INSERT OR REPLACE）会换掉 rowid，
+        // 因此三者任一变化都意味着证据集合发生了变化。事件内容列不会被原地更新，
+        // 唯一的 UPDATE 只清空 content_id，而它不在报告指纹里。
+        cmd.CommandText = """
+            SELECT COUNT(*), COALESCE(MAX(rowid), 0), MAX(occurred_at_utc)
+            FROM events
+            WHERE local_date >= $from AND local_date <= $to;
+            """;
+        cmd.Parameters.AddWithValue("$from", fromDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$to", toDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new EventChangeToken(
+            reader.GetInt64(0),
+            reader.GetInt64(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2));
+    }
+
     private static async IAsyncEnumerable<ActivityEvent> QueryEventsAsync(
         SqliteConnection conn,
         SqliteTransaction? transaction,

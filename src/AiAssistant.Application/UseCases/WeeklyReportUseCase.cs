@@ -13,10 +13,11 @@ public sealed class WeeklyReportUseCase(
     RangeReportUseCase range,
     IWeeklyReportRepository repository,
     IClock clock,
-    IEventRepository? events = null) : IDisposable
+    IEventRepository? events = null)
 {
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
-    private readonly SemaphoreSlim _generationGate = new(1, 1);
+    private readonly Lock _gate = new();
+    private Task _gateTail = Task.CompletedTask;
 
     /// <summary>生成指定日期所在周的报告。未要求强制生成时，只复用证据和周期状态均未变化的版本。</summary>
     public async Task<WeeklyReport> GenerateAsync(
@@ -38,14 +39,33 @@ public sealed class WeeklyReportUseCase(
     {
         // The desktop invokes this directly while the scheduler uses the queue. Serialize both so
         // a slower preview cannot become the latest version after a newer snapshot is saved.
-        await _generationGate.WaitAsync(ct);
+        // 手写链式门闩：SemaphoreSlim 是 IDisposable，单例被容器释放时会与在飞请求竞态。
+        Task previous;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            previous = _gateTail;
+            _gateTail = completion.Task;
+        }
+
+        try
+        {
+            await previous.WaitAsync(ct);
+        }
+        catch
+        {
+            // 等待被取消时也要推进队列，否则后续调用会永久挂在一个不会完成的节点上。
+            completion.TrySetResult();
+            throw;
+        }
+
         try
         {
             return await GenerateCoreAsync(anyDateInWeek, forceOverwrite, triggerSource, ct);
         }
         finally
         {
-            _generationGate.Release();
+            completion.TrySetResult();
         }
     }
 
@@ -79,10 +99,11 @@ public sealed class WeeklyReportUseCase(
             report = await range.GenerateAsync(from, to, snapshot, evidence, ct);
             if (report.SummaryStatus is { } status)
             {
+                // 重试次数必须跨证据版本累计：迟到数据改变指纹时不能把 attempts 重置为 1。
                 var previous = existing is null ? null : ToRangeReport(existing);
                 report = report with
                 {
-                    SummaryStatus = status.AfterPreviousFailure(previous?.Evidence == evidence ? previous.SummaryStatus : null, clock.UtcNow)
+                    SummaryStatus = status.AfterPreviousFailure(previous?.SummaryStatus, clock.UtcNow)
                 };
             }
         }
@@ -96,8 +117,6 @@ public sealed class WeeklyReportUseCase(
 
     public bool CanRetrySummary(WeeklyReport report, DateTimeOffset now) =>
         range.CanAttemptSummary && ToRangeReport(report)?.SummaryStatus?.CanRetry(now) == true;
-
-    public void Dispose() => _generationGate.Dispose();
 
     public Task<WeeklyReport?> GetLatestAsync(DateOnly anyDateInWeek, CancellationToken ct = default) =>
         repository.GetLatestAsync(RangeReportUseCase.WeekContaining(anyDateInWeek).From, ct);

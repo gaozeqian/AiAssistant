@@ -35,10 +35,17 @@ public sealed record ReportEvidenceSnapshot(IReadOnlyList<ActivityEvent> Events,
             writer.Write(item.WindowTitle);
             WriteOptionalText(writer, item.ExtractedText);
             WriteOptionalText(writer, item.Summary);
+            // 采集缺口的 reason/count 只存在于元数据里，必须纳入指纹，否则同 ID 的缺口更新不会触发新版本。
+            writer.Write(item.Metadata.Count);
+            foreach (var pair in item.Metadata.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+            {
+                writer.Write(pair.Key);
+                writer.Write(pair.Value);
+            }
         }
 
         stream.FlushFinalBlock();
-        return new ReportEvidenceSnapshot(orderedEvents, $"v1:{Convert.ToHexStringLower(sha256.Hash!)}");
+        return new ReportEvidenceSnapshot(orderedEvents, $"v2:{Convert.ToHexStringLower(sha256.Hash!)}");
     }
 
     private static void WriteOptionalText(BinaryWriter writer, string? text)

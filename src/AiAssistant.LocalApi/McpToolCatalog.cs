@@ -172,9 +172,11 @@ public sealed class McpToolCatalog
             day.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             day.EventCount,
             day.AppCounts.Take(5).Select(item => new AppStat(item.Key, item.Value)).ToArray(),
-            day.ActiveMinutes)).ToArray();
+            day.ActiveMinutes,
+            day.SystemEventCount)).ToArray();
         return McpToolResult.Ok(JsonSerializer.Serialize(
-            new ActivityStatsPayload(from, to, stats.Sum(day => day.EventCount), days),
+            new ActivityStatsPayload(from, to, stats.Sum(day => day.EventCount),
+                stats.Sum(day => day.SystemEventCount), days),
             JsonOptions));
     }
 
@@ -303,9 +305,23 @@ public sealed class McpToolCatalog
 
     private sealed record AppStat(string App, int Count);
 
-    private sealed record DayStat(string Date, int EventCount, IReadOnlyList<AppStat> TopApps, int ActiveMinutes);
+    private sealed record DayStat(
+        string Date,
+        int EventCount,
+        IReadOnlyList<AppStat> TopApps,
+        int ActiveMinutes,
+        int SystemEventCount = 0);
 
-    private sealed record ActivityStatsPayload(DateOnly From, DateOnly To, int TotalEvents, IReadOnlyList<DayStat> Days);
+    /// <summary>
+    /// <paramref name="TotalEvents"/> counts activity events only; <paramref name="TotalSystemEvents"/>
+    /// carries the control records (pause/resume/capture gaps) so totals can be reconciled with the raw store.
+    /// </summary>
+    private sealed record ActivityStatsPayload(
+        DateOnly From,
+        DateOnly To,
+        int TotalEvents,
+        int TotalSystemEvents,
+        IReadOnlyList<DayStat> Days);
 
     private sealed record ReportMetadata(
         int Version,

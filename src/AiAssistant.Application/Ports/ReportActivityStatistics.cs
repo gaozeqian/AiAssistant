@@ -13,12 +13,14 @@ public static class ReportActivityStatistics
         for (var day = from.DayNumber; day <= to.DayNumber; day++)
         {
             var date = DateOnly.FromDayNumber(day);
-            var items = byDay[date].Where(item => item.Source != SourceKind.SystemControl).ToArray();
+            var dayEvents = byDay[date].ToArray();
+            var items = dayEvents.Where(item => item.Source != SourceKind.SystemControl).ToArray();
             var counts = items.GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
                 .OrderByDescending(group => group.Count())
                 .ThenBy(group => group.Key, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-            result.Add(new DailyActivityStat(date, items.Length, EstimateActiveMinutes(items), counts));
+            result.Add(new DailyActivityStat(date, items.Length, EstimateActiveMinutes(items), counts,
+                dayEvents.Length - items.Length));
         }
 
         return result;
