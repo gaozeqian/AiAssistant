@@ -38,8 +38,7 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
         var title = copied > 0 ? new string(titleBuffer, 0, copied).Trim() : string.Empty;
 
         _ = Win32Native.GetWindowThreadProcessId(hwnd, out var pid);
-        var appName = TryResolveProcessName(pid) ?? "Unknown";
-        if (string.IsNullOrWhiteSpace(title) && string.Equals(appName, "Unknown", StringComparison.Ordinal))
+        if (WindowSampleRules.Resolve(title, TryResolveProcessName(pid)) is not { } resolved)
         {
             return Task.FromResult<CapturedSample?>(null);
         }
@@ -47,8 +46,8 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
         var sample = new CapturedSample(
             clock.Now(),
             SourceKind.WindowActivity,
-            appName,
-            string.IsNullOrWhiteSpace(title) ? appName : title,
+            resolved.AppName,
+            resolved.Title,
             NativeWindowHandle: hwnd);
 
         return Task.FromResult<CapturedSample?>(sample);

@@ -123,13 +123,6 @@ public sealed class WindowsScreenCapture(IClock clock, PrivacyBlacklistPolicy bl
             HasForegroundWindow: handle == foregroundMonitor || foregroundMonitor == 0);
     }
 
-    /// <summary>"\\.\DISPLAY2" becomes "2" so the timeline reads 「显示器 2」 instead of the raw device path.</summary>
-    private static string FriendlyDisplayName(string deviceName)
-    {
-        var digits = new string(deviceName.Where(char.IsDigit).ToArray());
-        return string.IsNullOrEmpty(digits) ? deviceName : digits;
-    }
-
     private ScreenCaptureFrame? CaptureMonitor(MonitorTarget monitor, CancellationToken ct, out bool privacyBlocked)
     {
         privacyBlocked = false;
@@ -209,7 +202,7 @@ public sealed class WindowsScreenCapture(IClock clock, PrivacyBlacklistPolicy bl
             var pngBytes = PngEncoder.EncodeBgra32(rawPixels, targetWidth, targetHeight, stride);
             var display = new DisplayInfo(
                 monitor.DeviceName,
-                FriendlyDisplayName(monitor.DeviceName),
+                DisplayNaming.FriendlyName(monitor.DeviceName),
                 monitor.Bounds.Left,
                 monitor.Bounds.Top,
                 srcWidth,
