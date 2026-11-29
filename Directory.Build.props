@@ -28,6 +28,14 @@
     <Product>AiAssistant</Product>
     <Copyright>Copyright © 2026 Zeqian GAO. All rights reserved.</Copyright>
     <VersionPrefix>0.1.8</VersionPrefix>
+    <!--
+      全局压制项及理由（新增项必须在此登记理由与复审条件）：
+      CA1848/CA1873：日志改用 LoggerMessage 源生成器可消除每次调用的参数数组分配，
+        但当前 59 处日志调用全为结构化模板、且日志量已由采集侧降噪；改造成本与收益不成比例。
+        复审条件：日志成为热路径瓶颈时（见审查项 F-08）一并改造。
+      CA1711：类型名后缀（如 ...Collection/...Handler）是本仓库既有的领域命名，不涉及 BCL 类型语义。
+      CA1716：标识符与 VB 关键字冲突只影响 VB 互操作，本项目无 VB 消费方。
+    -->
     <NoWarn>$(NoWarn);CA1848;CA1873;CA1711;CA1716</NoWarn>
   </PropertyGroup>
 </Project>

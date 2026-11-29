@@ -38,7 +38,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --smoke-che
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-range --from 2026-11-16 --to 2026-11-22
 ```
 
-前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。本机模型需先安装 Ollama 并拉取默认模型，或用 `models.json` 指向内网端点。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
+前置：.NET SDK 10.0.x（`global.json` 锁定，允许 10.0.4xx 前滚，不跨大版本）。本机模型需先安装 Ollama 并拉取默认模型，或用 `models.json` 指向内网端点。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
 
 ## 目录导览
 
@@ -73,7 +73,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 
 ## 当前状态
 
-版本 `0.1.8`。三平台构建、测试、打包与文档体系已收口；当前测试 345 例（340 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
+版本 `0.1.8`。三平台构建、测试、打包与文档体系已收口，当前测试全绿、0 失败（用例规模与跳过明细见[测试与评测](docs/development/testing-and-benchmarks.md)，该文档与 CI 结果是唯一事实源）。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
 
 ## 隐私与许可
 

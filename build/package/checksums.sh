@@ -13,6 +13,10 @@ usage() {
 EOF
 }
 
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+
 [[ $# -eq 2 ]] || { usage >&2; exit 2; }
 DIST_DIR="$1"
 VERSION="${2#v}"

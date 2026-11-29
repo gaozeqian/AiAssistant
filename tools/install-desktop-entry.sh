@@ -29,10 +29,11 @@ EOF
 }
 
 BINARY=""
-DRY_RUN=0
+DRY_RUN=1
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --apply) DRY_RUN=0 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *)

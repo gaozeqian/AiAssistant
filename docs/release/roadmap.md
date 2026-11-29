@@ -43,6 +43,10 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 
 ### P1（质量与可用性）
 
+- [ ] 补齐测试里的 `CancellationToken` 传递并删除 `.editorconfig` 的 `xUnit1051` 暂缓小节。
+      剩余工作量以「把该规则临时提为 warning 后 `dotnet build --warnaserror` 的告警数」为准，
+      建议按工程推进（先 `Architecture.Tests`、`Core.Tests` 这类无异步的）。
+
 - [ ] Linux 真实 portal E2E 纳入受控 CI（需要可交互会话或模拟 portal）。
 - [ ] macOS Intel/universal 包与签名评估。
 - [ ] 扩大 ASR/KWS/OCR 黄金集与真实语料，建立跨版本回归基线。

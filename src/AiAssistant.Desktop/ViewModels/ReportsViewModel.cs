@@ -1041,69 +1041,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// lowercase field names (yesterday/today/blockers) while older hand-written fixtures use
     /// PascalCase, so every lookup is case-insensitive.
     /// </summary>
-    private static string FormatStandup(string statsJson)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(statsJson);
-            if (!TryGetProperty(document.RootElement, "Standup", out var standup))
-            {
-                return "该版本没有站会内容";
-            }
+    /// <summary>Standup display text; the JSON contract is owned by <see cref="ReportStatsPresenter"/>.</summary>
+    private static string FormatStandup(string statsJson) => ReportStatsPresenter.Format(statsJson);
 
-            static string ReadString(JsonElement element, string property) =>
-                TryGetProperty(element, property, out var value) && value.ValueKind == JsonValueKind.String
-                    ? value.GetString() ?? string.Empty
-                    : string.Empty;
-
-            var yesterday = ReadString(standup, "Yesterday");
-            var today = ReadString(standup, "Today");
-            var blockers = TryGetProperty(standup, "Blockers", out var blockerArray) &&
-                           blockerArray.ValueKind == JsonValueKind.Array
-                ? string.Join(
-                    "；",
-                    blockerArray.EnumerateArray()
-                        .Where(item => item.ValueKind == JsonValueKind.String)
-                        .Select(item => item.GetString())
-                        .Where(item => !string.IsNullOrWhiteSpace(item)))
-                : string.Empty;
-
-            if (string.IsNullOrWhiteSpace(yesterday) &&
-                string.IsNullOrWhiteSpace(today) &&
-                string.IsNullOrWhiteSpace(blockers))
-            {
-                return "该版本没有站会内容";
-            }
-
-            var builder = new StringBuilder();
-            builder.AppendLine(CultureInfo.InvariantCulture, $"昨天：{(string.IsNullOrWhiteSpace(yesterday) ? "未记录" : yesterday)}");
-            builder.AppendLine(CultureInfo.InvariantCulture, $"今天：{(string.IsNullOrWhiteSpace(today) ? "未记录" : today)}");
-            builder.Append(CultureInfo.InvariantCulture, $"阻塞：{(string.IsNullOrWhiteSpace(blockers) ? "未从记录确认" : blockers)}");
-            return builder.ToString();
-        }
-        catch (JsonException)
-        {
-            return "站会数据格式不可用";
-        }
-    }
-
-    private static bool TryGetProperty(JsonElement element, string name, out JsonElement value)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in element.EnumerateObject())
-            {
-                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = property.Value;
-                    return true;
-                }
-            }
-        }
-
-        value = default;
-        return false;
-    }
 
     public void Dispose() => _progressPulse.Dispose();
 }

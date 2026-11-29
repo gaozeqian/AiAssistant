@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-11-29 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -49,9 +49,11 @@ dotnet test --solution AiAssistant.sln -c Release --filter-trait "OS=Linux"
 CI 按 RID 运行完整测试并输出 Cobertura：
 
 ```bash
+# --coverage-output 的相对路径由测试宿主的当前目录解析（不是仓库根），
+# 用相对路径会把产物写到仓库之外。必须用绝对路径。
 dotnet test --solution AiAssistant.sln -c Release --no-build \
   --coverage --coverage-output-format cobertura \
-  --coverage-output artifacts/test-results/coverage/coverage.cobertura.xml
+  --coverage-output "$(git rev-parse --show-toplevel)/artifacts/test-results/coverage/coverage.cobertura.xml"
 ```
 
 报告随 CI 产物上传；`tests/testconfig.json` 的结果目录固定为 `artifacts/test-results`。

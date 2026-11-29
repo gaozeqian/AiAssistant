@@ -45,7 +45,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AiAssistant.Processing.Tests", "tests\AiAssistant.Processing.Tests\AiAssistant.Processing.Tests.csproj", "{584B9025-B2E0-4BB2-9986-7C0DF0A3F559}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AiAssistant.Report.Tests", "tests\AiAssistant.Report.Tests\AiAssistant.Report.Tests.csproj", "{610FB3F8-506E-47A5-ADD3-3332B156B00E}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AiAssistant.ReportPipeline.Tests", "tests\AiAssistant.ReportPipeline.Tests\AiAssistant.ReportPipeline.Tests.csproj", "{610FB3F8-506E-47A5-ADD3-3332B156B00E}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AiAssistant.Voice.Tests", "tests\AiAssistant.Voice.Tests\AiAssistant.Voice.Tests.csproj", "{AD34D185-4C93-4B24-A80E-D6B161A14EE7}"
 EndProject

@@ -6,7 +6,7 @@ AiAssistant 是**专有闭源**项目，本文件面向获得授权的内部开�
 
 | 依赖 | 版本 | 说明 |
 |---|---|---|
-| .NET SDK | 10.0.100+（`global.json` 锁定，`rollForward: latestMajor`） | 构建与测试 |
+| .NET SDK | 10.0.100+（`global.json` 锁定，`rollForward: latestFeature`） | 构建与测试 |
 | Git | 2.30+ | 提交前请执行 `git config core.quotepath false`，否则中文文件名会显示为八进制转义 |
 | Python | 3.10+ | 图标生成、SBOM 生成、`.deb` 打包 |
 | Swift | 6.0+ | 仅 macOS：`native/AiAssistant.MacHelper` |

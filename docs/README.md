@@ -17,17 +17,7 @@
 | 文档 | 说明 | 状态 |
 |---|---|---|
 | [architecture/overview.md](architecture/overview.md) | 模块化单体、六边形依赖、运行时组合、安全边界 | living |
-| [adr/README.md](adr/README.md) | 架构决策记录索引（0001–0010） | living |
-| [adr/0001-modular-monolith-and-hexagonal.md](adr/0001-modular-monolith-and-hexagonal.md) | 模块化单体 + 端口适配器 | accepted |
-| [adr/0002-application-host-boundaries.md](adr/0002-application-host-boundaries.md) | Application 与 Host 边界 | accepted |
-| [adr/0003-sqlite3mc-keystore-and-aesgcm-media.md](adr/0003-sqlite3mc-keystore-and-aesgcm-media.md) | SQLite3MC、系统密钥库与媒体 AES-GCM | accepted |
-| [adr/0004-sqlite-vec-isolation-and-fallback.md](adr/0004-sqlite-vec-isolation-and-fallback.md) | sqlite-vec 隔离与回退 | accepted |
-| [adr/0005-macos-swift-helper-ipc.md](adr/0005-macos-swift-helper-ipc.md) | macOS Swift Helper IPC | accepted |
-| [adr/0006-linux-wayland-default-and-degradation.md](adr/0006-linux-wayland-default-and-degradation.md) | Linux Wayland 默认与降级 | accepted |
-| [adr/0007-sherpa-onnx-and-single-audio-hub.md](adr/0007-sherpa-onnx-and-single-audio-hub.md) | sherpa-onnx 与单路 AudioHub | accepted |
-| [adr/0008-meai-gateway-and-tier-decorators.md](adr/0008-meai-gateway-and-tier-decorators.md) | M.E.AI 网关与三档策略装饰器 | accepted |
-| [adr/0009-utc-local-date-timezone-model.md](adr/0009-utc-local-date-timezone-model.md) | UTC + 本地日期 + 时区模型 | accepted |
-| [adr/0010-idempotent-jobs-and-report-versioning.md](adr/0010-idempotent-jobs-and-report-versioning.md) | 幂等任务与日报版本 | accepted |
+| [adr/README.md](adr/README.md) | 架构决策记录索引（含全部 ADR，唯一列表） | living |
 
 ## 开发规范
 

@@ -9,6 +9,13 @@
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
     <!-- 配置路径由 MSBuild 绝对化；结果目录写在 config 内并相对 config 文件解析。 -->
     <TestingPlatformCommandLineArguments>$(TestingPlatformCommandLineArguments) --config-file $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)testconfig.json'))</TestingPlatformCommandLineArguments>
+    <!--
+      测试侧压制项及理由：
+      CA1707：测试方法名使用 Method_Scenario_Expected 下划线命名，是 xunit 的通行约定。
+      CA1861：测试里直接传 new[]{...} 作为参数更易读，常量提升无收益。
+      CA1812：DI/反射实例化的内部类型分析器看不见，属误报。
+      CA1859：测试用接口类型便于替换 fake，收窄为具体类型反而降低可测性。
+    -->
     <NoWarn>$(NoWarn);CA1707;CA1861;CA1812;CA1859</NoWarn>
   </PropertyGroup>
 

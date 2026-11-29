@@ -54,7 +54,7 @@
 | `Microsoft.ML.OnnxRuntime.Managed` | 1.28.0 | MIT | 托管绑定 |
 | `xunit.v3` | 3.2.2 | MIT | 测试框架 |
 | `Microsoft.Testing.Extensions.CodeCoverage` | 17.14.2 | MIT | 覆盖率 |
-| `NetArchTest.Rules` | 1.3.2 | MIT | 架构测试 |
+| `NetArchTest.Rules` | 1.3.2 | MIT（nuspec 无 `license` 字段，按上游仓库 LICENSE 人工确认） | 架构测试 |
 
 Swift Helper 仅使用 Apple 系统框架（AppKit、AVFoundation、ScreenCaptureKit、Vision、CoreServices），无第三方 Swift 包。
 
