@@ -12,7 +12,11 @@ public sealed class StorageOptions
     public TimeSpan RetentionSweepInterval { get; init; } = TimeSpan.FromHours(1);
     public long MaxDiagnosticLogBytes { get; init; } = 512 * 1024;
 
-    /// <summary>Hard cap for the whole data directory; null means unlimited.</summary>
+    /// <summary>
+    /// Hard cap for the encrypted media directory; null means unlimited. The database, WAL and
+    /// keystore are deliberately excluded: they cannot be evicted, so counting them here would make
+    /// an over-cap database delete every media blob and still reject writes.
+    /// </summary>
     public long? MaxStorageQuotaBytes { get; set; }
     public Action? FaultBeforeEventTransactionCommit { get; set; }
 

@@ -4,6 +4,7 @@ using CopyResult = AiAssistant.Platform.Windows.WindowsScreenCapturePrivacyGuard
 
 namespace AiAssistant.Platform.Tests;
 
+[Trait("Category", "Unit")]
 public sealed class WindowsScreenCapturePrivacyGuardTests
 {
     [Theory]

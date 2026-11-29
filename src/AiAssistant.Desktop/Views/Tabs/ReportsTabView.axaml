@@ -197,15 +197,21 @@
         </StackPanel>
 
         <!-- 日报正文 -->
-        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
-          <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
+          <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}" Margin="0,0,0,8"
+                  IsVisible="{Binding HasSummaryHealthWarning}">
+            <TextBlock Text="{Binding SummaryHealthText}" Foreground="{DynamicResource DangerForegroundBrush}"
+                       TextWrapping="Wrap" />
+          </Border>
+          <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
                   Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12">
             <StackPanel Spacing="{DynamicResource SpacingSm}">
               <TextBlock Text="站会视图" FontWeight="SemiBold" />
               <TextBlock Text="{Binding StandupText}" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
-          <Grid Grid.Row="1">
+          <Grid Grid.Row="2">
             <!-- 阅读区限宽：1709px 下 Markdown 会铺满整屏。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
             <!-- 切换版本时不沿用上一次的滚动位置；正文铺满可用宽度。 -->
             <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
@@ -217,8 +223,14 @@
         </Grid>
 
         <!-- 周报正文：柱状统计 + 区间报告 -->
-        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding IsWeeklyView}">
-          <ItemsControl ItemsSource="{Binding WeeklyBars}"
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*" Margin="0,12,0,0" IsVisible="{Binding IsWeeklyView}">
+          <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}" Margin="0,0,0,8"
+                  IsVisible="{Binding HasWeeklySummaryHealthWarning}">
+            <TextBlock Text="{Binding WeeklySummaryHealthText}" Foreground="{DynamicResource DangerForegroundBrush}"
+                       TextWrapping="Wrap" />
+          </Border>
+          <ItemsControl Grid.Row="1" ItemsSource="{Binding WeeklyBars}"
                         automation:AutomationProperties.Name="本周每日分布">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DailyBarItem">
@@ -233,7 +245,7 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Grid Grid.Row="1" Margin="0,12,0,0">
+          <Grid Grid.Row="2" Margin="0,12,0,0">
             <md:MarkdownScrollViewer Markdown="{Binding WeeklyMarkdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有周报。先在左侧选择日期并点击「生成」。"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"

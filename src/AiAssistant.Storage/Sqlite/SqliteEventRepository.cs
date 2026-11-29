@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
+using AiAssistant.Core.Exceptions;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Storage.Media;
 using Microsoft.Data.Sqlite;
@@ -61,22 +62,25 @@ public sealed class SqliteEventRepository : IEventRepository
                         ev.Timestamp.OccurredAtUtc.Add(retention),
                         ev.PerceptualHash);
 
-                    staged = await _mediaStore.StageEncryptedBlobAsync(writeReq, ct);
-                    stagedBlobs.Add(staged);
-                    ev = ev with { MediaRef = staged.Reference };
+                    try
+                    {
+                        staged = await _mediaStore.StageEncryptedBlobAsync(writeReq, ct);
+                        stagedBlobs.Add(staged);
+                        ev = ev with { MediaRef = staged.Reference };
+                    }
+                    catch (StorageCapacityException)
+                    {
+                        // 媒体上限只该让这一帧"少存图"，不该连结构化记录一起丢：事件照常落库，
+                        // 只失去媒体引用，并留下原因供诊断与报告对账。
+                        ev = WithMediaSkipped(ev);
+                    }
                 }
 
                 finalEvents.Add((ev, staged));
             }
 
-            var isPureControlBatch = items.All(i =>
-                i.Event.Source == SourceKind.SystemControl &&
-                (i.RawMediaBytes is null || i.RawMediaBytes.Length == 0));
-
-            if (!isPureControlBatch)
-            {
-                _connectionFactory.EnsureQuotaAllowsWrite(items.Count * 1024L);
-            }
+            // 媒体配额已在 StageEncryptedBlobAsync 内逐条把关；这里不能再按整批拦一次，
+            // 否则媒体满额时连"无媒体的普通事件"也会被拒，等于用配额换数据丢失。
 
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
@@ -408,6 +412,16 @@ public sealed class SqliteEventRepository : IEventRepository
         }
 
         return (deleted, releasedFiles);
+    }
+
+    /// <summary>Marks an event whose media was skipped because the media cap was reached.</summary>
+    private static ActivityEvent WithMediaSkipped(ActivityEvent ev)
+    {
+        var metadata = new Dictionary<string, string>(ev.Metadata, StringComparer.Ordinal)
+        {
+            [MediaWriteMetadata.SkippedReason] = MediaWriteMetadata.SkippedStorageQuota
+        };
+        return ev with { Metadata = metadata };
     }
 
     private static async Task InsertEventRowAsync(

@@ -22,6 +22,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private ReportVersionItem? _selectedVersion;
     private string _markdown = string.Empty;
     private string _standupText = "尚无站会数据";
+    private string _summaryHealthText = string.Empty;
+    private string _weeklySummaryHealthText = string.Empty;
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
     private TimeSpan? _scheduleTime;
@@ -177,16 +179,21 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             {
                 WeeklyMarkdown = value?.Report.Markdown ?? string.Empty;
                 WeeklyBars.Clear();
-                if (value is not null &&
-                    WeeklyReportUseCase.ToRangeReport(value.Report) is { } payload)
+                RangeReport? payload = null;
+                if (value is not null)
                 {
-                    // 旧版本或损坏的 payload 可能缺 DailyStats：柱状图退化为空，不影响正文。
-                    foreach (var day in payload.DailyStats ?? [])
+                    payload = WeeklyReportUseCase.ToRangeReport(value.Report);
+                    if (payload is not null)
                     {
-                        WeeklyBars.Add(new DailyBarItem(day, payload.MaxDailyEvents));
+                        // 旧版本或损坏的 payload 可能缺 DailyStats：柱状图退化为空，不影响正文。
+                        foreach (var day in payload.DailyStats ?? [])
+                        {
+                            WeeklyBars.Add(new DailyBarItem(day, payload.MaxDailyEvents));
+                        }
                     }
                 }
 
+                WeeklySummaryHealthText = DescribeSummaryHealth(payload?.SummaryStatus);
                 OnPropertyChanged(nameof(HasWeeklyReport));
                 OnPropertyChanged(nameof(WeeklyVersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -396,6 +403,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             {
                 Markdown = value?.Report.Markdown ?? string.Empty;
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
+                SummaryHealthText = DescribeSummaryHealth(value);
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -422,6 +430,60 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     {
         get => _standupText;
         private set => SetProperty(ref _standupText, value);
+    }
+
+    /// <summary>
+    /// 模型摘要健康度。降级版本必须显式提示，否则"纯统计 + 时间索引"的正文会被当成模型日报。
+    /// </summary>
+    public string SummaryHealthText
+    {
+        get => _summaryHealthText;
+        private set
+        {
+            if (SetProperty(ref _summaryHealthText, value))
+            {
+                OnPropertyChanged(nameof(HasSummaryHealthWarning));
+            }
+        }
+    }
+
+    /// <summary>True only for a daily version whose model summary is missing or still waiting to be retried.</summary>
+    public bool HasSummaryHealthWarning => !string.IsNullOrEmpty(SummaryHealthText);
+
+    /// <summary>周报版本的模型摘要健康度，口径与日报一致。</summary>
+    public string WeeklySummaryHealthText
+    {
+        get => _weeklySummaryHealthText;
+        private set
+        {
+            if (SetProperty(ref _weeklySummaryHealthText, value))
+            {
+                OnPropertyChanged(nameof(HasWeeklySummaryHealthWarning));
+            }
+        }
+    }
+
+    /// <summary>True only for a weekly version whose model summary is missing or still waiting to be retried.</summary>
+    public bool HasWeeklySummaryHealthWarning => !string.IsNullOrEmpty(WeeklySummaryHealthText);
+
+    private static string DescribeSummaryHealth(ReportVersionItem? item) =>
+        item is null ? string.Empty : DescribeSummaryHealth(ReportSummaryStatus.FromDailyStats(item.Report.StatsJson));
+
+    private static string DescribeSummaryHealth(ReportSummaryStatus? status)
+    {
+        if (status is null)
+        {
+            return string.Empty;
+        }
+
+        return status.State switch
+        {
+            "degraded" => status.RetryNotBeforeUtc is { } due
+                ? $"模型摘要未生成：本版本仅含统计与时段证据，将于 {due.ToLocalTime():MM-dd HH:mm} 后自动重试。"
+                : "模型摘要未生成：本版本仅含统计与时段证据，自动重试次数已用尽。",
+            "no-evidence" => "本版本没有可提交给模型的活动证据，仅含统计口径说明。",
+            _ => string.Empty
+        };
     }
 
     public string StatusMessage

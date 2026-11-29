@@ -243,7 +243,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private void SelectSection(string? value)
     {
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) &&
-            index >= 0 && index <= 6)
+            index >= ShellSection.Timeline && index <= ShellSection.Diagnostics)
         {
             SelectedSectionIndex = index;
         }

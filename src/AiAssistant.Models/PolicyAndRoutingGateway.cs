@@ -113,6 +113,8 @@ public sealed class PolicyEnforcedModelGateway(
 
     public Task<ModelCapabilitySnapshot> ProbeAsync(CancellationToken ct)
     {
+        // RequirePublicCloudConsent 只可能由 schema 1/2 的旧策略块置为 true（schema 3 恒 false）；
+        // 这条分支保留是为了旧文件升级后行为不回退，不要在这里加新逻辑。
         if (policy.DefaultTier == ModelEndpointTier.PublicCloud &&
             (!policy.AllowPublicCloud || (policy.RequirePublicCloudConsent && !consent.IsGranted)))
         {

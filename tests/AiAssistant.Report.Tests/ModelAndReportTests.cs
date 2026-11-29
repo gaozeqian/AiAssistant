@@ -111,6 +111,8 @@ public sealed class ReportGenerationTests
         Assert.Equal("extractive", outcome.Report!.ModelId);
         Assert.Contains("模型摘要未能生成或验证", outcome.Report.Markdown, StringComparison.Ordinal);
         Assert.Contains("Main.cs", outcome.Report.Markdown, StringComparison.Ordinal);
+        // 降级状态必须落进 StatsJson，UI 与 MCP 都从这一处读，不能只靠正文文案。
+        Assert.Equal("degraded", ReportSummaryStatus.FromDailyStats(outcome.Report.StatsJson)!.State);
         Assert.Single(await reports.ListVersionsAsync(Date, CancellationToken.None));
     }
 

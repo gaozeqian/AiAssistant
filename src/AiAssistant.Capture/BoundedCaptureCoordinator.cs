@@ -14,10 +14,19 @@ public sealed class CapturePipelineOptions
     public IReadOnlyList<string> WhitelistedDirectories { get; init; } = [];
     public TimeSpan PeriodicFallbackInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan DuplicateCoalesceWindow { get; init; } = TimeSpan.FromSeconds(10);
-    public TimeSpan TextExtractionTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
-    // 多显示器共用一轮文字提取预算，预算用尽后仍保留已采样的截图。
-    public TimeSpan CaptureRoundTextBudget { get; init; } = TimeSpan.FromSeconds(6);
+    /// <summary>
+    /// 单帧文本提取上限。本机实测 RapidOCR 1080p 文本页热态约 3.5 秒、冷启约 9.3 秒；
+    /// 2 秒会让热态文本页必然超时，等于 OCR 兜底永远拿不到正文。冷启那一帧仍会超时，
+    /// 之后复用已加载的会话即可落在 4 秒内。
+    /// </summary>
+    public TimeSpan TextExtractionTimeout { get; init; } = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// 多显示器共用一轮文字提取预算，预算用尽后仍保留已采样的截图。必须小于
+    /// <see cref="PeriodicFallbackInterval"/>，否则一轮提取会跨过下一个采集周期、队列开始积压。
+    /// </summary>
+    public TimeSpan CaptureRoundTextBudget { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan ShutdownDrainTimeout { get; init; } = MaximumShutdownDrainTimeout;
 }
 

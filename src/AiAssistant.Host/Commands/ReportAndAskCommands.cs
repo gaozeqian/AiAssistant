@@ -21,7 +21,10 @@ internal sealed class ReportRangeCommand : ICliCommand
             $"model={report.ModelId} degraded={report.Degraded}");
         Console.WriteLine($"markdown={export.MarkdownPath}");
         Console.WriteLine($"svg={export.SvgPath}");
+        // `stats` is the pre-0.1.5 key and stays for scripts written against it; `json` names the
+        // same file by its actual format. Both are printed so neither consumer breaks.
         Console.WriteLine($"json={export.StatsPath}");
+        Console.WriteLine($"stats={export.StatsPath}");
         if (export.PngPath is not null)
         {
             Console.WriteLine($"png={export.PngPath}");

@@ -180,11 +180,13 @@ else
   fail "R4 文档头信息不全：$(printf '\n%s' "$no_header" | head -5)"
 fi
 
+# 上限随已评审的新增文档上调（voice-commands.md 为语音命令清单，独立成篇更易维护）。
+# 上调需要同时说明新增文档为何不能并入现有篇章，避免这条守卫退化成无意义的数字。
 doc_count="$(find docs -name '*.md' | wc -l | tr -d ' ')"
-if [[ "$doc_count" -le 26 ]]; then
-  pass "文档收敛为 $doc_count 篇（≤26）"
+if [[ "$doc_count" -le 27 ]]; then
+  pass "文档收敛为 $doc_count 篇（≤27）"
 else
-  fail "文档数量反弹：${doc_count}（应 ≤26）"
+  fail "文档数量反弹：${doc_count}（应 ≤27）"
 fi
 
 stale_doc_dirs="$(find docs -maxdepth 1 -type d \( -name 'archive' -o -name 'status' -o -name 'testing' -o -name 'compliance' \) 2>/dev/null || true)"

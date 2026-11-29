@@ -142,11 +142,12 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     {
         var inner = new RecordingGateway();
         var consent = new PublicCloudConsentGate();
+        // schema 1/2 的遗留策略：schema 3 不会再产生 RequirePublicCloudConsent=true，
+        // 但该分支仍必须拦住旧文件，所以单独构造策略来验证。
         var policy = new ModelPolicy(
             AllowIntranet: true,
             AllowPublicCloud: true,
             DefaultTier: ModelEndpointTier.LocalOffline,
-            AllowLocalFallback: true,
             RequirePublicCloudConsent: true);
         var gateway = new PolicyEnforcedModelGateway(inner, policy, consent);
 
@@ -195,7 +196,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     {
         var local = new RecordingGateway { FixedTier = ModelEndpointTier.LocalOffline };
         var intranet = new FailingGateway();
-        var policy = new ModelPolicy(true, true, ModelEndpointTier.CorporateIntranet, true, false);
+        var policy = new ModelPolicy(true, true, ModelEndpointTier.CorporateIntranet, RequirePublicCloudConsent: false);
         var router = new TierRoutingModelGateway(
             new Dictionary<ModelEndpointTier, IModelGateway>
             {

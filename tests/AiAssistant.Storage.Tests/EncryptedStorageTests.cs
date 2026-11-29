@@ -379,7 +379,7 @@ public sealed class EncryptedStorageTests : IDisposable
     }
 
     [Fact]
-    public async Task DiskFullQuotaFault_ThrowsStorageCapacityException_WithoutCorruptingDatabase()
+    public async Task MediaQuotaExceeded_KeepsEventWithoutMedia_WithoutCorruptingDatabase()
     {
         var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "case6-quota") };
         var keyStore = new StaticKeyStore(RandomNumberGenerator.GetBytes(32));
@@ -390,25 +390,30 @@ public sealed class EncryptedStorageTests : IDisposable
 
         await maintenance.InitializeAsync(CancellationToken.None);
 
-        // Simulate disk almost full (quota = 1 KB)
+        // 媒体上限只有 1 KB：这一帧的 64 KB 截图写不进去，但结构化事件必须照常落库。
         options.MaxStorageQuotaBytes = 1024;
         var ts = OccurredTimestamp.FromInstant(DateTimeOffset.UtcNow, TimeZoneInfo.Utc);
         var largePng = RandomNumberGenerator.GetBytes(64 * 1024);
+        var eventId = StableId.NewEventId(ts.OccurredAtUtc);
 
-        await Assert.ThrowsAsync<StorageCapacityException>(() =>
-            repo.AppendWithMediaBatchAsync(
+        await repo.AppendWithMediaBatchAsync(
             [
                 new EventWithMediaWrite(
-                    new ActivityEvent(StableId.NewEventId(ts.OccurredAtUtc), ts, SourceKind.ScreenFrame, "App", "Title"),
+                    new ActivityEvent(eventId, ts, SourceKind.ScreenFrame, "App", "Title"),
                     largePng,
                     ContentKind.ScreenshotPng)
-            ], CancellationToken.None));
+            ], CancellationToken.None);
+
+        var stored = await repo.GetByIdAsync(eventId, CancellationToken.None);
+        Assert.NotNull(stored);
+        Assert.Null(stored!.MediaRef);
+        Assert.Equal(MediaWriteMetadata.SkippedStorageQuota, stored.Metadata[MediaWriteMetadata.SkippedReason]);
 
         // Lift quota and verify database integrity was preserved
         options.MaxStorageQuotaBytes = null;
         var health = await maintenance.CheckHealthAsync(CancellationToken.None);
         Assert.True(health.IsHealthy);
-        Assert.Equal(0, health.EventCount);
+        Assert.Equal(1, health.EventCount);
     }
 
     [Fact]

@@ -117,8 +117,7 @@ public sealed class ModelConfigurationAdmin(
                                 embeddingTier == ModelEndpointTier.CorporateIntranet,
                 AllowPublicCloud = chatTier == ModelEndpointTier.PublicCloud ||
                                    embeddingTier == ModelEndpointTier.PublicCloud,
-                RequirePublicCloudConsent = false,
-                AllowLocalFallback = false
+                RequirePublicCloudConsent = false
             },
             chat,
             embedding);

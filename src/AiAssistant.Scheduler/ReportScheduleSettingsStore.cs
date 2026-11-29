@@ -9,6 +9,8 @@ namespace AiAssistant.Scheduler;
 /// Persists the daily-report schedule as a small JSON document in the user data directory.
 /// The UI is the primary editor; the environment variables remain a fallback for headless/CLI
 /// launches that have never saved settings through the UI.
+/// The file is the single source of truth: every <see cref="Load"/> re-reads it, so a CLI run and a
+/// desktop instance see each other's changes immediately instead of keeping two stale snapshots.
 /// </summary>
 public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
 {
@@ -31,10 +33,19 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
         _settings = LoadInitial();
     }
 
+    /// <summary>
+    /// 每次都读盘：文件只有几十字节，代价远低于"桌面与 CLI 各持一份快照"带来的不一致。
+    /// 读失败（被占用、正在替换、JSON 损坏）时保留上一次成功读到的值，不让设置突然回落到默认。
+    /// </summary>
     public ReportScheduleSettings Load()
     {
         lock (_sync)
         {
+            if (TryLoadPersisted(out var settings))
+            {
+                _settings = settings;
+            }
+
             return _settings;
         }
     }

@@ -364,6 +364,59 @@ public sealed partial class DesktopViewModelTests
     });
 
 
+    [Fact]
+    public Task ReportsPanel_DegradedVersionShowsSummaryHealthWarning() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var repository = new FakeReportRepository();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        // 模型全程不可用时落库的版本：只有统计与时段证据，SummaryStatus 为 degraded。
+        await repository.AppendAsync(
+            date,
+            "# 今日日报\n\n## 概览\n模型摘要未能生成或验证，以下保留已入库的统计和时段证据。",
+            """{"Standup":{"Yesterday":"","Today":"","Blockers":[]},"SummaryStatus":{"State":"degraded","RetryNotBeforeUtc":"2026-11-29T10:30:00+00:00","FailedAttempts":1}}""",
+            "extractive",
+            ModelEndpointTier.LocalOffline,
+            false,
+            ReportTriggerSource.ScheduledDaily,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock),
+            TempArtifactDirectory.CreatePath("reports-degraded"));
+
+        await viewModel.InitializeAsync();
+
+        Assert.True(viewModel.HasReport);
+        Assert.True(viewModel.HasSummaryHealthWarning);
+        Assert.Contains("模型摘要未生成", viewModel.SummaryHealthText, StringComparison.Ordinal);
+        Assert.Contains("自动重试", viewModel.SummaryHealthText, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task ReportsPanel_HealthyVersionHidesSummaryHealthWarning() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var repository = new FakeReportRepository();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        await repository.AppendAsync(
+            date,
+            "# 今日日报",
+            """{"Standup":{"Yesterday":"","Today":"","Blockers":[]},"SummaryStatus":{"State":"generated","RetryNotBeforeUtc":null,"FailedAttempts":0}}""",
+            "gemma4:12b",
+            ModelEndpointTier.LocalOffline,
+            false,
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock),
+            TempArtifactDirectory.CreatePath("reports-healthy"));
+
+        await viewModel.InitializeAsync();
+
+        Assert.False(viewModel.HasSummaryHealthWarning);
+        Assert.Equal(string.Empty, viewModel.SummaryHealthText);
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -487,6 +540,32 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task ReportsPanel_DegradedWeeklyVersionShowsSummaryHealthWarning() => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture();
+        await fixture.AddWeeklyAsync(
+            "# 周报\n\n模型摘要未能生成或验证。",
+            ReportSummaryStatus.Retryable(new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero)));
+        await fixture.Reports.InitializeAsync();
+
+        Assert.True(fixture.Reports.HasWeeklySummaryHealthWarning);
+        Assert.Contains("模型摘要未生成", fixture.Reports.WeeklySummaryHealthText, StringComparison.Ordinal);
+        // 周报的降级不能串到日报的提示上。
+        Assert.False(fixture.Reports.HasSummaryHealthWarning);
+    });
+
+    [Fact]
+    public Task ReportsPanel_HealthyWeeklyVersionHidesSummaryHealthWarning() => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture();
+        await fixture.AddWeeklyAsync("# 周报", ReportSummaryStatus.Complete);
+        await fixture.Reports.InitializeAsync();
+
+        Assert.False(fixture.Reports.HasWeeklySummaryHealthWarning);
+        Assert.Equal(string.Empty, fixture.Reports.WeeklySummaryHealthText);
+    });
+
+    [Fact]
     public Task ReportsPanel_ShellRefreshUsesCurrentModeAndKeepsOlderSelection() => RunInHeadlessSession(async () =>
     {
         using var fixture = new ReportPurgeFixture();
@@ -547,7 +626,8 @@ public sealed partial class DesktopViewModelTests
             var range = new RangeReportUseCase(new FakeRangeReportService(), _clock);
             _weeklyUseCase = new WeeklyReportUseCase(range, Weekly, _clock);
             Reports = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), Daily, _clock),
-                ExportDirectory, _clock, range: range, weekly: _weeklyUseCase) { SelectedDate = selectedDate };
+                ExportDirectory, _clock, range: range, weekly: _weeklyUseCase)
+            { SelectedDate = selectedDate };
             Data = new DataManagementViewModel(new FakeDataDeletionService(async date =>
             {
                 if (purgeGate is not null)
@@ -556,7 +636,8 @@ public sealed partial class DesktopViewModelTests
                 }
                 Daily.Purge(date);
                 Weekly.Purge(date);
-            }), _clock) { SelectedDate = selectedDate };
+            }), _clock)
+            { SelectedDate = selectedDate };
             var coordinator = new FakeCaptureCoordinator();
             Shell = new ShellViewModel(
                 new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), _clock)),
@@ -576,10 +657,13 @@ public sealed partial class DesktopViewModelTests
         public Task<DailyReport> AddDailyAsync(DateOnly date, string markdown) => Daily.AppendAsync(
             date, markdown, "{}", "none", ModelEndpointTier.LocalOffline, true, ReportTriggerSource.Manual, _clock.UtcNow, CancellationToken.None);
 
-        public Task<WeeklyReport> AddWeeklyAsync(string markdown)
+        public Task<WeeklyReport> AddWeeklyAsync(string markdown, ReportSummaryStatus? summaryStatus = null)
         {
             var (from, to) = RangeReportUseCase.WeekContaining(Date);
-            var payload = new RangeReport(from, to, markdown, "{}", [new DailyActivityStat(Date, 3, 2, new Dictionary<string, int>())], "none", false, null);
+            var payload = new RangeReport(from, to, markdown, "{}", [new DailyActivityStat(Date, 3, 2, new Dictionary<string, int>())], "none", false, null)
+            {
+                SummaryStatus = summaryStatus
+            };
             return Weekly.AppendAsync(from, to, markdown, JsonSerializer.Serialize(payload, JsonSerializerOptions.Web),
                 "none", ReportTriggerSource.Manual, _clock.UtcNow, CancellationToken.None);
         }

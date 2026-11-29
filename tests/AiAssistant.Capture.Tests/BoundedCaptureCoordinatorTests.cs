@@ -96,6 +96,43 @@ public sealed class BoundedCaptureCoordinatorTests
         }
     }
 
+    /// <summary>Records which windows were attempted; optionally ignores cancellation like a native OCR call.</summary>
+    private sealed class RecordingTextExtractor(TimeSpan delay, bool honorCancellation) : ITextExtractor
+    {
+        private readonly List<string> _titles = [];
+        private int _callCount;
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public IReadOnlyList<string> Titles
+        {
+            get
+            {
+                lock (_titles)
+                {
+                    return _titles.ToArray();
+                }
+            }
+        }
+
+        public CapabilityState AccessibilityCapability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "recording");
+
+        public CapabilityState OcrCapability => CapabilityState.Supported(CapabilityKind.Ocr, "recording");
+
+        public async Task<ExtractedTextResult> ExtractAsync(TextExtractionRequest request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _callCount);
+            lock (_titles)
+            {
+                _titles.Add(request.WindowTitle);
+            }
+
+            await Task.Delay(delay, honorCancellation ? ct : CancellationToken.None);
+            ct.ThrowIfCancellationRequested();
+            return new ExtractedTextResult($"text:{request.WindowTitle}", TextExtractionMethod.SystemOcr, 0.90);
+        }
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         private readonly List<string> _warnings = [];
@@ -461,6 +498,125 @@ public sealed class BoundedCaptureCoordinatorTests
 
         // 超时仍然可见，但一轮只有一次，不再是每帧两条路径各刷一遍。
         Assert.Equal(2, logger.Warnings.Count(message => message.Contains("Text extraction timed out", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task TextExtraction_RotatesTheStartingDisplay_WhenTheRoundCannotServeEveryDisplay()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        // 150ms 完成一次提取：单帧预算 200ms 够用，但一轮 400ms 只够服务两块屏。
+        var extractor = new RecordingTextExtractor(TimeSpan.FromMilliseconds(150), honorCancellation: true);
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            extractor,
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions
+            {
+                BoundedQueueCapacity = 8,
+                TextExtractionTimeout = TimeSpan.FromMilliseconds(200),
+                CaptureRoundTextBudget = TimeSpan.FromMilliseconds(400)
+            },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        await coordinator.StartAsync(CancellationToken.None);
+
+        var hash = 1UL;
+        await RunRoundAsync("round-1", "显示器 A", "显示器 B", "显示器 C");
+        await RunRoundAsync("round-2", "显示器 A", "显示器 B", "显示器 C");
+        await RunRoundAsync("round-3", "显示器 A", "显示器 B", "显示器 C");
+
+        // 一轮 400ms 只够服务两块屏。按到达顺序固定消费预算时，末尾的 C 永远轮不到；
+        // 轮转后三轮并集必须覆盖三块屏——这条断言就是原缺陷的回归守卫。
+        var attempted = extractor.Titles.Distinct().ToArray();
+        Assert.Contains("显示器 A", attempted);
+        Assert.Contains("显示器 B", attempted);
+        Assert.Contains("显示器 C", attempted);
+
+        async Task RunRoundAsync(string roundId, params string[] titles)
+        {
+            // 每轮推进时钟，避免与上一轮的同名帧被判为近似重复而合并。
+            clock.UtcNow = clock.UtcNow.AddSeconds(11);
+            var before = repo.Snapshot().Count(evt => evt.Source != SourceKind.SystemControl);
+            foreach (var title in titles)
+            {
+                await coordinator.SubmitSampleAsync(
+                    DisplaySample(clock, title, title, hash++, roundId), CancellationToken.None);
+            }
+
+            // 并行跑全量测试时线程池会被占满，等待窗口给足；这里只验证"是否尝试"，不验证耗时。
+            await WaitUntilAsync(
+                () => repo.Snapshot().Count(evt => evt.Source != SourceKind.SystemControl) == before + titles.Length,
+                timeoutMs: 20000);
+        }
+    }
+
+    /// <summary>
+    /// 评审项 [2] 的回归：OCR 适配器不响应取消时，后续帧仍必须各自获得一次尝试。
+    /// 采集侧曾经用单飞闸门拦住后续帧，导致一轮 5 帧只有 1 次尝试；原生模型本身由
+    /// RapidOcrTextRecognizer 的信号量串行，采集侧不该再丢正文。
+    /// </summary>
+    [Fact]
+    public async Task TextExtraction_UncancellableOcr_StillAttemptsEveryFrameInTheRound()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        // 400ms 才返回且不响应取消，模拟原生 OCR 调用。
+        var extractor = new RecordingTextExtractor(TimeSpan.FromMilliseconds(400), honorCancellation: false);
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            extractor,
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions
+            {
+                BoundedQueueCapacity = 8,
+                TextExtractionTimeout = TimeSpan.FromMilliseconds(200),
+                // 2 秒预算远大于 5 帧 × 200ms，慢机器上也不会因为计时抖动少尝试一帧。
+                CaptureRoundTextBudget = TimeSpan.FromSeconds(2)
+            },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        await coordinator.StartAsync(CancellationToken.None);
+
+        // 一轮 5 帧、3 块屏。
+        var frames = new[]
+        {
+            ("显示器 A", "A1"), ("显示器 B", "B1"), ("显示器 C", "C1"), ("显示器 A", "A2"), ("显示器 B", "B2")
+        };
+        ulong hash = 1;
+        foreach (var (display, title) in frames)
+        {
+            await coordinator.SubmitSampleAsync(
+                DisplaySample(clock, display, title, hash++, "round-slow"), CancellationToken.None);
+        }
+
+        await WaitUntilAsync(
+            () => repo.Snapshot().Count(evt => evt.Source != SourceKind.SystemControl) == frames.Length,
+            timeoutMs: 20000);
+
+        // 5 帧全部被尝试过；每帧都超出 200ms 预算，所以正文仍是 0/5（这是超时口径，不是闸门）。
+        Assert.Equal(5, extractor.CallCount);
+        Assert.Equal(0, repo.Snapshot().Count(evt =>
+            evt.Source != SourceKind.SystemControl && !string.IsNullOrWhiteSpace(evt.ExtractedText)));
+    }
+
+    [Fact]
+    public void DefaultTextExtractionBudget_CoversMeasuredOcrLatency_AndStaysInsideTheCaptureInterval()
+    {
+        var options = new CapturePipelineOptions();
+
+        // 热态 1080p 文本页实测约 3.5 秒；上限低于它等于 OCR 兜底永远拿不到正文。
+        Assert.True(
+            options.TextExtractionTimeout >= TimeSpan.FromSeconds(3.5),
+            $"单帧上限 {options.TextExtractionTimeout.TotalSeconds:F1}s 小于实测热态 OCR 延迟 3.5s");
+        // 轮次预算必须小于采集间隔，否则一轮提取会跨过下一个采集周期。
+        Assert.True(
+            options.CaptureRoundTextBudget < options.PeriodicFallbackInterval,
+            $"轮次预算 {options.CaptureRoundTextBudget.TotalSeconds:F1}s 不应超过采集间隔 {options.PeriodicFallbackInterval.TotalSeconds:F1}s");
     }
 
     [Theory]

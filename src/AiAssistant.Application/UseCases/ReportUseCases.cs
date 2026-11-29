@@ -216,7 +216,8 @@ public sealed class ReportUseCase(
             [stat],
             report.ModelId,
             false,
-            null) { Evidence = ReportEvidenceStamp.FromDailyStats(report.StatsJson) };
+            null)
+        { Evidence = ReportEvidenceStamp.FromDailyStats(report.StatsJson) };
     }
 
     private static DailyActivityStat ParseDailyStat(DailyReport report)

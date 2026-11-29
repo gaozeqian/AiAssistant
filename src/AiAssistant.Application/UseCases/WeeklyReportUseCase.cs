@@ -1,6 +1,8 @@
 using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AiAssistant.Application.UseCases;
 
@@ -13,9 +15,20 @@ public sealed class WeeklyReportUseCase(
     RangeReportUseCase range,
     IWeeklyReportRepository repository,
     IClock clock,
-    IEventRepository? events = null)
+    IEventRepository? events = null,
+    ILogger<WeeklyReportUseCase>? logger = null,
+    TimeSpan? gateWaitTimeout = null)
 {
+    /// <summary>
+    /// Upper bound on waiting for the previous generation. A single run that never returns (endpoint
+    /// accepts the request but never answers) must not block every later weekly report forever; the
+    /// caller gets a timeout it can report and retry instead of an infinite spinner.
+    /// </summary>
+    private static readonly TimeSpan DefaultGateWaitTimeout = TimeSpan.FromMinutes(10);
+
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
+    private readonly ILogger<WeeklyReportUseCase> _logger = logger ?? NullLogger<WeeklyReportUseCase>.Instance;
+    private readonly TimeSpan _gateWaitTimeout = gateWaitTimeout ?? DefaultGateWaitTimeout;
     private readonly Lock _gate = new();
     private Task _gateTail = Task.CompletedTask;
 
@@ -50,11 +63,23 @@ public sealed class WeeklyReportUseCase(
 
         try
         {
-            await previous.WaitAsync(ct);
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            waitCts.CancelAfter(_gateWaitTimeout);
+            await previous.WaitAsync(waitCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 等待被超时打断时也要推进队列，否则后续调用会永久挂在一个不会完成的节点上。
+            completion.TrySetResult();
+            _logger.LogWarning(
+                "Weekly report generation waited {TimeoutMinutes} minutes for the previous run and gave up.",
+                (int)_gateWaitTimeout.TotalMinutes);
+            throw new TimeoutException(
+                $"上一次周报生成超过 {(int)_gateWaitTimeout.TotalMinutes} 分钟仍未结束，已放弃本次等待。");
         }
         catch
         {
-            // 等待被取消时也要推进队列，否则后续调用会永久挂在一个不会完成的节点上。
+            // 调用方取消同样要推进队列。
             completion.TrySetResult();
             throw;
         }

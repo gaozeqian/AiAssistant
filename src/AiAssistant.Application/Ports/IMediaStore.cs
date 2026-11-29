@@ -17,3 +17,10 @@ public interface IMediaStore
     /// </summary>
     Task<int> PurgeOverQuotaAsync(long maxBytes, CancellationToken ct);
 }
+
+/// <summary>Metadata left on an event whose media was deliberately not written.</summary>
+public static class MediaWriteMetadata
+{
+    public const string SkippedReason = "media.skipped_reason";
+    public const string SkippedStorageQuota = "storage_quota";
+}

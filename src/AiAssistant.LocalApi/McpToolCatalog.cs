@@ -192,7 +192,9 @@ public sealed class McpToolCatalog
                 item.EndpointTier.ToString(),
                 item.TriggerSource.ToString(),
                 item.RedactionApplied,
-                item.GeneratedAtUtc.ToString("O", CultureInfo.InvariantCulture)))
+                item.GeneratedAtUtc.ToString("O", CultureInfo.InvariantCulture),
+                IsDegraded(item.StatsJson),
+                ReportSummaryStatus.FromDailyStats(item.StatsJson)?.State))
             .ToArray();
         return McpToolResult.Ok(JsonSerializer.Serialize(
             new ReportListPayload(date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), items.Length, items),
@@ -224,9 +226,15 @@ public sealed class McpToolCatalog
                 report.TriggerSource.ToString(),
                 report.RedactionApplied,
                 report.GeneratedAtUtc.ToString("O", CultureInfo.InvariantCulture),
-                report.Markdown),
+                report.Markdown,
+                IsDegraded(report.StatsJson),
+                ReportSummaryStatus.FromDailyStats(report.StatsJson)?.State),
             JsonOptions));
     }
+
+    /// <summary>True when the stored version has no verified model summary (degraded or no evidence).</summary>
+    private static bool IsDegraded(string statsJson) =>
+        ReportSummaryStatus.FromDailyStats(statsJson)?.State is not (null or "generated");
 
     private (DateOnly From, DateOnly To) ResolveRange(JsonElement arguments)
     {
@@ -329,7 +337,9 @@ public sealed class McpToolCatalog
         string EndpointTier,
         string TriggerSource,
         bool RedactionApplied,
-        string GeneratedAt);
+        string GeneratedAt,
+        bool Degraded = false,
+        string? SummaryStatus = null);
 
     private sealed record ReportListPayload(string Date, int Count, IReadOnlyList<ReportMetadata> Versions);
 
@@ -341,5 +351,7 @@ public sealed class McpToolCatalog
         string TriggerSource,
         bool RedactionApplied,
         string GeneratedAt,
-        string Markdown);
+        string Markdown,
+        bool Degraded = false,
+        string? SummaryStatus = null);
 }

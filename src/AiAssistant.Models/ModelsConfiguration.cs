@@ -63,7 +63,13 @@ internal sealed record ModelPolicyDocumentV1
     public bool AllowIntranet { get; init; } = true;
     public bool AllowPublicCloud { get; init; }
     public string DefaultTier { get; init; } = "LocalOffline";
+
+    /// <summary>
+    /// Schema 1/2 遗留键。仅为完整保留旧文件形状而解析，运行时不消费：本项目从未实现过本机兜底，
+    /// 保留该字段是为了让读代码的人看到"文件里有、但确实不起作用"。
+    /// </summary>
     public bool AllowLocalFallback { get; init; } = true;
+
     public bool RequirePublicCloudConsent { get; init; } = true;
 }
 
@@ -86,11 +92,18 @@ internal sealed record ModelEndpointDocumentV1
 }
 
 /// <summary>Where an endpoint sits relative to the machine; drives the outbound policy gates.</summary>
+/// <param name="AllowIntranet">Intranet endpoints may be called.</param>
+/// <param name="AllowPublicCloud">Public-cloud endpoints may be called.</param>
+/// <param name="DefaultTier">Tier the gateway routes to when a request names none.</param>
+/// <param name="RequirePublicCloudConsent">
+/// Legacy-only (schema 1/2 policy block). Schema 3 derives the gate from the configured tier, so this
+/// is always <see langword="false"/> there; the branch that reads it is kept so an old file cannot
+/// silently unlock cloud access. Do not add new behaviour behind it.
+/// </param>
 public sealed record ModelPolicy(
     bool AllowIntranet,
     bool AllowPublicCloud,
     ModelEndpointTier DefaultTier,
-    bool AllowLocalFallback,
     bool RequirePublicCloudConsent);
 
 public sealed record ModelEndpointSettings(
@@ -263,7 +276,7 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         // corresponding gate opens and public-cloud consent is satisfied by that choice.
         var intranet = chatTier == ModelEndpointTier.CorporateIntranet || embeddingTier == ModelEndpointTier.CorporateIntranet;
         var publicCloud = chatTier == ModelEndpointTier.PublicCloud || embeddingTier == ModelEndpointTier.PublicCloud;
-        return new ModelPolicy(intranet, publicCloud, chatTier, AllowLocalFallback: false, RequirePublicCloudConsent: false);
+        return new ModelPolicy(intranet, publicCloud, chatTier, RequirePublicCloudConsent: false);
     }
 
     private static ModelPolicy ParseLegacyPolicy(
@@ -285,12 +298,15 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
                           chatTier == ModelEndpointTier.PublicCloud ||
                           embeddingTier == ModelEndpointTier.PublicCloud;
 
+        // 旧文件里的 allowLocalFallback 一律忽略：该开关从 v0.1.0 起就只有写入、没有实现，
+        // 网关从不做本机兜底（见 docs/guides/models.md「失败不会自动回落到本机」）。
+        // requirePublicCloudConsent 仅对 schema 1/2 有效，且只在 publicCloud=false 时保留，
+        // 该组合下公网调用本来就被 AllowPublicCloud 拒绝，因此这条分支只是防御性遗留。
         return new ModelPolicy(
             intranet,
             publicCloud,
             chatTier,
-            document.AllowLocalFallback,
-            publicCloud ? false : document.RequirePublicCloudConsent);
+            RequirePublicCloudConsent: publicCloud ? false : document.RequirePublicCloudConsent);
     }
 
     private async Task<ModelEndpointSettings> ParseLegacyEmbeddingAsync(EmbeddingEndpointDocumentV1 document, CancellationToken ct)
@@ -515,7 +531,7 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         };
         return new ModelsConfiguration(
             SupportedSchemaVersion,
-            new ModelPolicy(true, false, ModelEndpointTier.LocalOffline, false, false),
+            new ModelPolicy(true, false, ModelEndpointTier.LocalOffline, RequirePublicCloudConsent: false),
             chat,
             embedding);
     }

@@ -93,6 +93,11 @@ public sealed class EncryptedSqliteConnectionFactory
         }
     }
 
+    /// <summary>
+    /// Rejects a media write that would push the encrypted media directory over the cap. Only media is
+    /// measured: the database and keystore cannot be evicted, so including them would delete every blob
+    /// and still reject writes once the database alone exceeded the cap.
+    /// </summary>
     public void EnsureQuotaAllowsWrite(long additionalBytes)
     {
         if (_options.MaxStorageQuotaBytes is not { } maxBytes)
@@ -100,13 +105,17 @@ public sealed class EncryptedSqliteConnectionFactory
             return;
         }
 
-        var usedBytes = CalculateDirectorySize(_options.DataDirectory);
+        var usedBytes = MediaBytesInUse();
         if (usedBytes + additionalBytes > maxBytes)
         {
             throw new StorageCapacityException(
-                $"Storage capacity limit exceeded ({usedBytes + additionalBytes} bytes > quota {maxBytes} bytes).");
+                $"Media storage limit exceeded ({usedBytes + additionalBytes} bytes > quota {maxBytes} bytes).");
         }
     }
+
+    /// <summary>Bytes currently occupied by encrypted media; zero when nothing has been written yet.</summary>
+    public long MediaBytesInUse() =>
+        Directory.Exists(_options.MediaDirectory) ? CalculateDirectorySize(_options.MediaDirectory) : 0;
 
     public static Exception TranslateSqliteException(Exception ex, string path)
     {

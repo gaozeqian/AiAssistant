@@ -199,9 +199,9 @@ public sealed class AesGcmMediaStore : IMediaStore
             return 0;
         }
 
-        // Measure the whole data directory, exactly like the write gate does, otherwise a large
-        // database would keep rejecting writes even after every media blob was evicted.
-        var usedBytes = CalculateDirectorySize(_connectionFactory.Options.DataDirectory);
+        // Measure exactly what the write gate measures — encrypted media only. Counting the database
+        // here would erase every blob on a large database and still leave the directory over the cap.
+        var usedBytes = _connectionFactory.MediaBytesInUse();
         if (usedBytes <= maxBytes)
         {
             return 0;
@@ -298,31 +298,6 @@ public sealed class AesGcmMediaStore : IMediaStore
             delCmd.Parameters.AddWithValue("$id", contentId);
             await delCmd.ExecuteNonQueryAsync(ct);
         }
-    }
-
-    private static long CalculateDirectorySize(string directory)
-    {
-        long total = 0;
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    total += new FileInfo(file).Length;
-                }
-                catch (IOException)
-                {
-                    // A blob removed by a concurrent sweep simply stops counting.
-                }
-            }
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return 0;
-        }
-
-        return total;
     }
 
     internal async Task<StagedEncryptedBlob> StageEncryptedBlobAsync(ContentWriteRequest request, CancellationToken ct)

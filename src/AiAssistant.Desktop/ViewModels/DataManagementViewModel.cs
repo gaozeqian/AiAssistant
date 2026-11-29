@@ -130,7 +130,19 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
     public DateTimeOffset? SelectedDate
     {
         get => _selectedDate;
-        set => SetProperty(ref _selectedDate, value);
+        set
+        {
+            if (!SetProperty(ref _selectedDate, value))
+            {
+                return;
+            }
+
+            // 确认文案里带具体日期：改日期后必须重算，否则横幅显示 A 日、实际删的是 B 日。
+            if (_pending == PendingAction.DeleteDate)
+            {
+                OnPropertyChanged(nameof(PendingText));
+            }
+        }
     }
 
     /// <summary>Progress text for the delete card only; backup and retention report in their own cards.</summary>
@@ -406,6 +418,7 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
     /// </summary>
     public string RetentionNotice { get; } =
         "结构化事件长期保留；加密媒体按「保留与清理」中的保留期自动安全擦除，超出存储上限时从最旧的媒体开始擦除。" +
+        "存储上限只计量加密媒体，不包含数据库与密钥库，因此不会因为事件库变大而清空可回看的截图。" +
         "删除后原始媒体无法恢复，问答与周报只会引用仍存在的结构化证据。";
 
     public string ExportNotice { get; } =
