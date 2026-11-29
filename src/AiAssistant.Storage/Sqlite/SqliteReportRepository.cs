@@ -47,7 +47,7 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         return reports;
     }
 
-    public async Task<DailyReport> AppendAsync(
+    public Task<DailyReport> AppendAsync(
         DateOnly localDate,
         string markdown,
         string statsJson,
@@ -56,6 +56,35 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         bool redactionApplied,
         ReportTriggerSource triggerSource,
         DateTimeOffset generatedAtUtc,
+        CancellationToken ct) =>
+        AppendCoreAsync(localDate, markdown, statsJson, modelId, endpointTier, redactionApplied, triggerSource, generatedAtUtc, null, ct);
+
+    public Task<DailyReport> AppendAsync(
+        DateOnly localDate,
+        string markdown,
+        string statsJson,
+        string modelId,
+        ModelEndpointTier endpointTier,
+        bool redactionApplied,
+        ReportTriggerSource triggerSource,
+        DateTimeOffset generatedAtUtc,
+        ReportEvidenceSnapshot snapshot,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return AppendCoreAsync(localDate, markdown, statsJson, modelId, endpointTier, redactionApplied, triggerSource, generatedAtUtc, snapshot, ct);
+    }
+
+    private async Task<DailyReport> AppendCoreAsync(
+        DateOnly localDate,
+        string markdown,
+        string statsJson,
+        string modelId,
+        ModelEndpointTier endpointTier,
+        bool redactionApplied,
+        ReportTriggerSource triggerSource,
+        DateTimeOffset generatedAtUtc,
+        ReportEvidenceSnapshot? snapshot,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(markdown);
@@ -63,7 +92,12 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
 
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        await using var tx = conn.BeginTransaction(deferred: false);
+        if (snapshot is not null)
+        {
+            await ReportEvidenceDeletions.ValidateAsync(tx, localDate, localDate, snapshot, ct);
+        }
 
         int nextVersion;
         await using (var versionCmd = conn.CreateCommand())

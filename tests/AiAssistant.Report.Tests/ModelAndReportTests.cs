@@ -417,11 +417,11 @@ public sealed class ReportWorkerTests
         await using var worker = CreateWorker(queue, runner, reports, events, clock);
 
         await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => events.SnapshotReads == 1);
         events.SetEvents([original, late]);
-        var polls = queue.ClaimCalls;
         clock.Advance(TimeSpan.FromMinutes(4));
-        await WaitUntilAsync(() => queue.ClaimCalls > polls + 1);
-        Assert.Equal(1, events.SnapshotReads);
+        await WaitUntilAsync(() => events.SnapshotReads == 2);
+        Assert.Equal(1, events.ReadsFor(TargetDate, TargetDate));
         Assert.Empty(queue.Jobs);
 
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -430,6 +430,112 @@ public sealed class ReportWorkerTests
         Assert.Equal(TargetDate, job.TargetDate);
         Assert.Equal(ReportTriggerSource.ScheduledDaily, job.TriggerSource);
         Assert.False(job.ForceOverwrite);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Worker_RetriesCheckAcrossMidnight_WhenReadOrEnqueueFails(bool failEnqueue, bool dueAtMidnight)
+    {
+        var beforeMidnight = new DateTimeOffset(2026, 11, 20, 23, 59, 0, TimeSpan.Zero);
+        var yesterday = Event("yesterday", beforeMidnight.AddDays(-1));
+        var today = Event("today", beforeMidnight.AddHours(-2));
+        var attempts = 0;
+        var queue = new FakeReportQueue { BeforeEnqueue = failEnqueue ? FailFirstAttempt : null };
+        var events = new FakeEventRepository([yesterday, today]);
+        if (!failEnqueue)
+        {
+            events.BeforeSnapshot = (from, _) => FailFirstAttempt(from);
+        }
+
+        var clock = new FixedClock(beforeMidnight);
+        var settings = new ReportScheduleSettings(dueAtMidnight ? TimeOnly.MinValue : new TimeOnly(0, 30), Enabled: true);
+        await using var worker = CreateWorker(queue, new FakeRunner(), new InMemoryReportRepository(), events, clock, settings: settings);
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => Volatile.Read(ref attempts) == 1);
+        Assert.Empty(queue.Jobs);
+
+        // 到零点时旧目标须重试，不论最新目标此时是否到期。
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => queue.Jobs.Count(job => job.Status == ReportJobStatus.Completed) == (dueAtMidnight ? 2 : 1));
+        var retry = Assert.Single(queue.Jobs, job => job.TargetDate == yesterday.Timestamp.LocalDate);
+        Assert.Equal(ReportTriggerSource.StartupCatchUp, retry.TriggerSource);
+        Assert.False(retry.ForceOverwrite);
+        Assert.Equal(dueAtMidnight ? 1 : 0, events.ReadsFor(today.Timestamp.LocalDate, today.Timestamp.LocalDate));
+
+        void FailFirstAttempt(DateOnly target)
+        {
+            if (target == yesterday.Timestamp.LocalDate && Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new IOException("测试用瞬时故障");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Worker_RefreshesTwoDayOldReport_WhenLateEvidenceArrivesAfterItsFirstCheck()
+    {
+        var original = Event("original", LocalMorning.AddDays(-2));
+        var late = Event("late", original.Timestamp.OccurredAtUtc.AddHours(-1));
+        var date = original.Timestamp.LocalDate;
+        var queue = new FakeReportQueue();
+        var events = new FakeEventRepository([original]);
+        var clock = new FixedClock(LocalMorning);
+        var reports = new InMemoryReportRepository([Report(date, LocalMorning, original)]);
+        await using var worker = CreateWorker(queue, new FakeRunner(), reports, events, clock);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => events.SnapshotReads == 1);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => events.ReadsFor(date, date) == 1);
+        Assert.Empty(queue.Jobs);
+        events.SetEvents([original, late]);
+
+        // 补查每次只读取一个早期周期；已成功检查的旧周期按小时复查。
+        for (var offset = 3; offset <= 7; offset++)
+        {
+            var older = DateOnly.FromDateTime(LocalMorning.DateTime).AddDays(-offset);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await WaitUntilAsync(() => events.ReadsFor(older, older) == 1);
+        }
+
+        Assert.Equal(1, events.ReadsFor(date, date));
+        Assert.Empty(queue.Jobs);
+        clock.Advance(TimeSpan.FromHours(1));
+        await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(date, job.TargetDate);
+        Assert.Equal(ReportTriggerSource.ScheduledDaily, job.TriggerSource);
+        Assert.False(job.ForceOverwrite);
+    }
+
+    [Fact]
+    public async Task Worker_StartupAndManualQueue_DoNotWaitForEvidenceRead()
+    {
+        var queue = new FakeReportQueue();
+        var events = new FakeEventRepository([]);
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        events.WaitBeforeSnapshot = (_, ct) =>
+        {
+            readStarted.TrySetResult();
+            return unblock.Task.WaitAsync(ct);
+        };
+        await using var worker = CreateWorker(
+            queue, new FakeRunner(), new InMemoryReportRepository(), events, new FixedClock(LocalMorning));
+        var startup = worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            await startup.WaitAsync(TimeSpan.FromSeconds(4));
+            await queue.EnqueueAsync(new ReportJobRequest(TargetDate, ReportTriggerSource.Manual, false), CancellationToken.None);
+            await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
+        }
+        finally
+        {
+            unblock.TrySetResult();
+        }
     }
 
     [Fact]
@@ -441,6 +547,7 @@ public sealed class ReportWorkerTests
         await using var worker = CreateWorker(queue, runner, reports, new FakeEventRepository([]), new FixedClock(LocalMorning));
 
         await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Count != 0);
 
         var job = Assert.Single(queue.Jobs);
         Assert.Equal(TargetDate, job.TargetDate);
@@ -539,6 +646,51 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
+    public async Task Worker_WeeklyOnly_RechecksRecentWeeksAfterConfiguredTime_WithoutScanningOlderHistory()
+    {
+        var monday = new DateTimeOffset(2026, 11, 30, 7, 59, 0, TimeSpan.Zero);
+        var weekStart = DateOnly.FromDateTime(monday.DateTime).AddDays(-7);
+        var priorWeek = weekStart.AddDays(-7);
+        var oldActivity = Event("outside-window", monday.AddDays(-29));
+        var queue = new FakeReportQueue();
+        var clock = new FixedClock(monday);
+        var events = new FakeEventRepository([oldActivity, Event("latest-week", monday.AddDays(-1))]);
+        var repository = new InMemoryWeeklyRepository();
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(new SnapshotRangeReportService(), clock), repository, clock, events);
+        var runner = new FakeRunner();
+        await using var worker = CreateWorker(queue, runner, new InMemoryReportRepository(), events, clock,
+            settings: new ReportScheduleSettings(new TimeOnly(0, 30), false, true, DayOfWeek.Monday, new TimeOnly(8, 0)),
+            weekly: weekly);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => events.ReadsFor(priorWeek, priorWeek.AddDays(6)) == 1);
+        Assert.Equal(0, events.ReadsFor(weekStart, weekStart.AddDays(6)));
+        Assert.Empty(queue.Jobs);
+
+        events.SetEvents([oldActivity, Event("latest-week", monday.AddDays(-1)), Event("late-prior-week", monday.AddDays(-8))]);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
+        Assert.Equal(weekStart, Assert.Single(queue.Jobs).TargetDate);
+        Assert.Equal(ReportTriggerSource.ScheduledWeekly, Assert.Single(queue.Jobs).TriggerSource);
+        await WaitUntilAsync(() => events.ReadsFor(weekStart.AddDays(-14), weekStart.AddDays(-8)) == 1);
+
+        // 上次到期周交接到历史窗口，旧证据仍会被检查；最老的窗口外活动不触发补建。
+        clock.Advance(TimeSpan.FromHours(1));
+        await WaitUntilAsync(() => events.ReadsFor(weekStart.AddDays(-21), weekStart.AddDays(-15)) > 0);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => queue.Jobs.Count(job => job.Status == ReportJobStatus.Completed) == 2);
+        Assert.Equal(priorWeek, queue.Jobs[1].TargetDate);
+        Assert.All(queue.Jobs, job =>
+        {
+            Assert.Equal(ReportJobKind.Weekly, job.Kind);
+            Assert.False(job.ForceOverwrite);
+        });
+        Assert.Equal(0, runner.Calls);
+        Assert.Equal(0, events.ReadsFor(weekStart.AddDays(-28), weekStart.AddDays(-22)));
+        Assert.Equal(0, events.ReadsFor(weekStart.AddDays(6), weekStart.AddDays(6)));
+    }
+
+    [Fact]
     public async Task Worker_StartupCatchUp_SkipsWeekThatAlreadyHasMatchingReport()
     {
         var queue = new FakeReportQueue();
@@ -603,7 +755,7 @@ public sealed class ReportWorkerTests
             settings: new ReportScheduleSettings(new TimeOnly(0, 30), false, true, DayOfWeek.Sunday, new TimeOnly(18, 0)),
             weekly: weekly);
         await worker.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => queue.ClaimCalls > 0);
+        await WaitUntilAsync(() => events.ReadsFor(weekStart.AddDays(-7), sunday.AddDays(-7)) > 0);
         Assert.Empty(queue.Jobs);
         Assert.Single(repository.Reports);
 
@@ -630,10 +782,9 @@ public sealed class ReportWorkerTests
             Assert.False(job.ForceOverwrite);
         });
 
-        var reads = events.SnapshotReads;
-        var polls = queue.ClaimCalls;
+        var reads = events.ReadsFor(weekStart, sunday);
         clock.Advance(TimeSpan.FromMinutes(5));
-        await WaitUntilAsync(() => events.SnapshotReads > reads && queue.ClaimCalls > polls + 1);
+        await WaitUntilAsync(() => events.ReadsFor(weekStart, sunday) > reads);
         Assert.Collection(queue.Jobs, AssertCompleted, AssertCompleted);
         Assert.Equal(3, service.Calls);
 
@@ -881,6 +1032,7 @@ public sealed class ReportWorkerTests
         private int _claimCalls;
 
         public int ClaimCalls => Volatile.Read(ref _claimCalls);
+        public Action<DateOnly>? BeforeEnqueue { get; init; }
 
         public IReadOnlyList<ReportJob> Jobs
         {
@@ -895,6 +1047,7 @@ public sealed class ReportWorkerTests
 
         public Task<EnqueueResult> EnqueueAsync(ReportJobRequest request, CancellationToken ct)
         {
+            BeforeEnqueue?.Invoke(request.TargetDate);
             lock (_sync)
             {
                 var existing = !request.ForceOverwrite
@@ -953,19 +1106,29 @@ public sealed class ReportWorkerTests
 
     private sealed class FakeEventRepository(IReadOnlyList<ActivityEvent> events) : IEventRepository
     {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(DateOnly From, DateOnly To), int> _reads = new();
         private IReadOnlyList<ActivityEvent> _events = events;
-        private int _snapshotReads;
 
-        public int SnapshotReads => Volatile.Read(ref _snapshotReads);
+        public int SnapshotReads => _reads.Values.Sum();
+        public Action<DateOnly, DateOnly>? BeforeSnapshot { get; set; }
+        public Func<DateOnly, CancellationToken, Task>? WaitBeforeSnapshot { get; set; }
+
+        public int ReadsFor(DateOnly fromDate, DateOnly toDate) => _reads.GetValueOrDefault((fromDate, toDate));
 
         public void SetEvents(IReadOnlyList<ActivityEvent> items) => Volatile.Write(ref _events, items);
 
-        public Task<ReportEvidenceSnapshot> ReadReportSnapshotAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+        public async Task<ReportEvidenceSnapshot> ReadReportSnapshotAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
         {
+            BeforeSnapshot?.Invoke(fromDate, toDate);
+            if (WaitBeforeSnapshot is { } wait)
+            {
+                await wait(fromDate, ct);
+            }
+
             var snapshot = ReportEvidenceSnapshot.Create(Volatile.Read(ref _events).Where(
                 item => item.Timestamp.LocalDate >= fromDate && item.Timestamp.LocalDate <= toDate), ct);
-            Interlocked.Increment(ref _snapshotReads);
-            return Task.FromResult(snapshot);
+            _reads.AddOrUpdate((fromDate, toDate), 1, static (_, reads) => reads + 1);
+            return snapshot;
         }
 
         public Task AppendBatchAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct) => Task.CompletedTask;

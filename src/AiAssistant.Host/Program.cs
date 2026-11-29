@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using AiAssistant.Application.Diagnostics;
+using AiAssistant.Capture;
 using AiAssistant.Core.Configuration;
 using AiAssistant.Host.Commands;
 using Avalonia;
@@ -90,11 +91,12 @@ public static class Program
             }
             finally
             {
-                // Platform adapters can block on teardown (native event loop, audio device, IPC).
-                // Bound it so closing the window always exits instead of leaving an orphan process.
+                // 为已接受的采集样本保留排空预算，并给其余服务留出清理时间。
+                // 把调用本身也放进时限内，避免原生适配器在返回任务前阻塞主线程。
                 try
                 {
-                    runtime.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                    var timeout = BoundedCaptureCoordinator.MaximumShutdownDuration + TimeSpan.FromSeconds(5);
+                    Task.Run(async () => await runtime.DisposeAsync()).WaitAsync(timeout).GetAwaiter().GetResult();
                 }
                 catch (TimeoutException ex)
                 {

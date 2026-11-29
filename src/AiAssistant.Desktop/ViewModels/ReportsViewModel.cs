@@ -30,7 +30,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private bool _isScheduleSaving;
     private bool _isBusy;
     private bool _isWeeklyView;
-    private WeeklyReport? _selectedWeekly;
     private WeeklyVersionItem? _selectedWeeklyVersion;
     private string _weeklyStatus = "尚未生成周报";
     private string _weeklyMarkdown = string.Empty;
@@ -42,6 +41,21 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _weeklyScheduleStatus = string.Empty;
     private double _progressPulseValue;
     private readonly ProgressPulseController _progressPulse;
+    private int _viewRevision;
+    private int _dailyReadRevision;
+    private int _weeklyReadRevision;
+    private bool _isRefreshingDaily;
+    private bool _isRefreshingWeekly;
+    private bool _isPurging;
+    private CancellationTokenSource? _generationCancellation;
+    private static readonly SaveFileType[] ExportTypes =
+    [
+        new("Markdown", "md"),
+        new("SVG 图表", "svg"),
+        new("PNG 图片", "png"),
+        new("PDF 文档", "pdf"),
+        new("JSON", "json")
+    ];
 
     public ReportsViewModel(
         ReportUseCase reports,
@@ -59,15 +73,15 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         _scheduleSettings = scheduleSettings;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         _selectedDate = _clock.LocalNow.Date;
-        RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        RefreshCommand = new AsyncRelayCommand(() => RefreshAsync());
         GenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: false));
         RegenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: true));
         ExportCommand = new AsyncRelayCommand(ExportAsync);
         SaveScheduleCommand = new AsyncRelayCommand(SaveScheduleAsync);
         WeeklyReportCommand = new AsyncRelayCommand(() => GenerateWeeklyAsync(force: false), () => _weekly is not null);
         WeeklyRegenerateCommand = new AsyncRelayCommand(() => GenerateWeeklyAsync(force: true), () => _weekly is not null);
-        WeeklyRefreshCommand = new AsyncRelayCommand(RefreshWeeklyAsync, () => _weekly is not null);
-        ExportWeeklyCommand = new AsyncRelayCommand(ExportWeeklyAsync, () => _selectedWeekly is not null);
+        WeeklyRefreshCommand = new AsyncRelayCommand(() => RefreshWeeklyAsync(), () => _weekly is not null);
+        ExportWeeklyCommand = new AsyncRelayCommand(ExportWeeklyAsync, () => HasWeeklyReport);
         SaveWeeklyScheduleCommand = new AsyncRelayCommand(SaveWeeklyScheduleAsync);
         // 左栏只放一行「生成 / 强制重生成 / 刷新 / 导出」，由当前视图决定落到日报还是周报。
         ActiveGenerateCommand = new AsyncRelayCommand(
@@ -154,9 +168,13 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         get => _selectedWeeklyVersion;
         set
         {
+            if (value is not null && (_isPurging || !WeeklyVersions.Contains(value)))
+            {
+                return;
+            }
+
             if (SetProperty(ref _selectedWeeklyVersion, value))
             {
-                _selectedWeekly = value?.Report;
                 WeeklyMarkdown = value?.Report.Markdown ?? string.Empty;
                 WeeklyBars.Clear();
                 if (value is not null &&
@@ -218,11 +236,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public bool HasWeeklyMarkdown => !string.IsNullOrEmpty(WeeklyMarkdown);
 
-    public bool HasWeeklyReport => _selectedWeekly is not null;
+    public bool HasWeeklyReport => SelectedWeeklyVersion is not null;
 
-    public string WeeklyVersionText => _selectedWeekly is null
-        ? string.Empty
-        : $"v{_selectedWeekly.Version} · {DescribePeriod(WeeklyReportUseCase.ToRangeReport(_selectedWeekly)?.Evidence)} · {_selectedWeekly.WeekStart:MM-dd}~{_selectedWeekly.WeekEnd:MM-dd} · {_selectedWeekly.ModelId} · {_selectedWeekly.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+    public string WeeklyVersionText => SelectedWeeklyVersion?.Report is { } report
+        ? $"v{report.Version}{(SelectedWeeklyVersion == WeeklyVersions.FirstOrDefault() ? "" : "（非最新）")} · {DescribePeriod(WeeklyReportUseCase.ToRangeReport(report)?.Evidence)} · {report.WeekStart:MM-dd}~{report.WeekEnd:MM-dd} · {report.ModelId} · {report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}"
+        : string.Empty;
 
     private static string DescribePeriod(ReportEvidenceStamp? evidence) => evidence switch
     {
@@ -354,8 +372,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         get => _selectedDate;
         set
         {
-            if (SetProperty(ref _selectedDate, value))
+            var previous = ReportDate;
+            if (SetProperty(ref _selectedDate, value) && ReportDate != previous)
             {
+                ResetReportView();
                 _ = RefreshAsync();
                 _ = RefreshWeeklyAsync();
             }
@@ -367,6 +387,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         get => _selectedVersion;
         set
         {
+            if (value is not null && (_isPurging || !Versions.Contains(value)))
+            {
+                return;
+            }
+
             if (SetProperty(ref _selectedVersion, value))
             {
                 Markdown = value?.Report.Markdown ?? string.Empty;
@@ -441,21 +466,20 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool HasReport => SelectedVersion is not null;
 
     /// <summary>当前视图是否有可导出的版本；没有时「导出」应禁用而不是静默无响应。</summary>
-    public bool CanExport => IsWeeklyView ? _selectedWeekly is not null : SelectedVersion is not null;
+    public bool CanExport => IsWeeklyView ? HasWeeklyReport : HasReport;
 
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
 
     public string VersionText => SelectedVersion is null
         ? string.Empty
-        : $"v{SelectedVersion.Report.Version} · {DescribePeriod(ReportEvidenceStamp.FromDailyStats(SelectedVersion.Report.StatsJson))} · {SelectedVersion.Report.ModelId} · {SelectedVersion.Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+        : $"v{SelectedVersion.Report.Version}{(SelectedVersion == Versions.FirstOrDefault() ? "" : "（非最新）")} · {DescribePeriod(ReportEvidenceStamp.FromDailyStats(SelectedVersion.Report.StatsJson))} · {SelectedVersion.Report.ModelId} · {SelectedVersion.Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
 
     public async Task InitializeAsync()
     {
         LoadScheduleSettings();
         LoadWeeklyScheduleSettings();
-        await RefreshAsync();
-        await RefreshWeeklyAsync();
+        await Task.WhenAll(RefreshAsync(), RefreshWeeklyAsync());
     }
 
     private void LoadScheduleSettings()
@@ -515,136 +539,212 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         IsWeeklyScheduleExpanded = false;
     }
 
-    private async Task RefreshAsync()
+    private DateOnly? ReportDate => SelectedDate is { } date ? DateOnly.FromDateTime(date.Date) : null;
+
+    internal void SetPurgeInProgress(bool isPurging)
     {
-        if (IsBusy || SelectedDate is null)
+        _isPurging = isPurging;
+        if (isPurging)
+        {
+            ResetReportView();
+            _generationCancellation?.Cancel();
+            return;
+        }
+
+        UpdateBusyState();
+        _ = RefreshAsync();
+        _ = RefreshWeeklyAsync();
+    }
+
+    // 先清空界面，再读库；删除或换日之前发出的读取、生成及导出结果都不得覆盖新界面。
+    private void ResetReportView()
+    {
+        _viewRevision++;
+        _isRefreshingDaily = _isRefreshingWeekly = false;
+        SelectedVersion = null;
+        SelectedWeeklyVersion = null;
+        Versions.Clear();
+        WeeklyVersions.Clear();
+        StatusMessage = "选择日期后可生成或查看日报";
+        WeeklyStatus = "尚未生成周报";
+        ErrorMessage = string.Empty;
+        UpdateBusyState();
+    }
+
+    private void UpdateBusyState() =>
+        IsBusy = _isPurging || _isRefreshingDaily || _isRefreshingWeekly || _generationCancellation is not null;
+
+    private async Task RefreshAsync(DailyReport? generated = null)
+    {
+        if (_isPurging || ReportDate is not { } date)
         {
             return;
         }
 
-        IsBusy = true;
+        var viewRevision = _viewRevision;
+        var readRevision = ++_dailyReadRevision;
+        _isRefreshingDaily = true;
+        UpdateBusyState();
         ErrorMessage = string.Empty;
         try
         {
-            var date = DateOnly.FromDateTime(SelectedDate.Value.Date);
-            await LoadVersionsAsync(date);
+            var versions = await _reports.ListVersionsAsync(date);
+            if (viewRevision != _viewRevision || readRevision != _dailyReadRevision)
+            {
+                return;
+            }
+
+            ApplyDailyVersions(versions, generated?.Id ?? SelectedVersion?.Report.Id);
             StatusMessage = Versions.Count == 0
                 ? $"{date:yyyy-MM-dd} 还没有日报"
-                : $"已加载 {Versions.Count} 个日报版本";
+                : generated is not null && generated.Id == SelectedVersion?.Report.Id
+                    ? $"日报 v{generated.Version} 已生成"
+                    : $"已加载 {Versions.Count} 个日报版本";
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
         {
-            ErrorMessage = "读取日报失败，请检查加密数据库状态。";
+            if (viewRevision == _viewRevision && readRevision == _dailyReadRevision)
+            {
+                ErrorMessage = "读取日报失败，请检查加密数据库状态。";
+            }
         }
         finally
         {
-            IsBusy = false;
+            if (viewRevision == _viewRevision && readRevision == _dailyReadRevision)
+            {
+                _isRefreshingDaily = false;
+                UpdateBusyState();
+            }
         }
     }
 
-    private async Task LoadVersionsAsync(DateOnly date)
+    private void ApplyDailyVersions(IReadOnlyList<DailyReport> versions, string? wantedId)
     {
-        var versions = await _reports.ListVersionsAsync(date);
+        SelectedVersion = null;
         Versions.Clear();
         foreach (var report in versions)
         {
             Versions.Add(new ReportVersionItem(report));
         }
 
-        SelectedVersion = Versions.FirstOrDefault();
+        SelectedVersion = Versions.FirstOrDefault(item => item.Report.Id == wantedId) ?? Versions.FirstOrDefault();
     }
 
     private async Task GenerateAsync(bool forceOverwrite)
     {
-        if (IsBusy || SelectedDate is null)
+        if (IsBusy || ReportDate is not { } date)
         {
             return;
         }
 
-        IsBusy = true;
+        var viewRevision = _viewRevision;
+        using var cancellation = new CancellationTokenSource();
+        _generationCancellation = cancellation;
+        UpdateBusyState();
         ErrorMessage = string.Empty;
         StatusMessage = forceOverwrite ? "正在强制重新生成日报…" : "正在生成日报…";
         try
         {
-            var date = DateOnly.FromDateTime(SelectedDate.Value.Date);
-            var report = await _reports.RequestAndWaitAsync(date, forceOverwrite);
+            var report = await _reports.RequestAndWaitAsync(date, forceOverwrite, cancellation.Token);
+            if (viewRevision != _viewRevision)
+            {
+                return;
+            }
+
             if (report is not null)
             {
-                await LoadVersionsAsync(date);
-                SelectedVersion = Versions.FirstOrDefault(item => item.Report.Id == report.Id) ?? Versions.FirstOrDefault();
-                StatusMessage = $"日报 v{report.Version} 已生成";
+                await RefreshAsync(report);
             }
             else
             {
                 StatusMessage = "任务已排队，稍后刷新查看结果";
             }
         }
-        catch (TimeoutException)
+        catch (TimeoutException) when (viewRevision == _viewRevision)
         {
             ErrorMessage = "日报任务仍在运行，请稍后刷新。";
         }
         catch (Exception ex)
         {
-            // Show the underlying reason (model endpoint, structured-output rejection, policy, ...).
-            ErrorMessage = $"日报生成失败：{ex.Message}（原始活动数据未被修改）";
+            if (viewRevision == _viewRevision)
+            {
+                ErrorMessage = $"日报生成失败：{ex.Message}（原始活动数据未被修改）";
+            }
         }
         finally
         {
-            IsBusy = false;
+            _generationCancellation = null;
+            UpdateBusyState();
         }
     }
 
     private async Task ExportAsync()
     {
-        if (SelectedVersion is null || IsBusy)
+        if (SelectedVersion?.Report is not { } selected || _isPurging)
         {
             return;
         }
 
+        var viewRevision = _viewRevision;
         try
         {
-            var report = SelectedVersion.Report;
-            string path;
-            string successMessage;
-            if (SaveFilePicker is not null)
+            SaveFileSelection? picked = null;
+            if (SaveFilePicker is { } picker)
             {
-                var types = new List<SaveFileType>
-                {
-                    new("Markdown", "md"),
-                    new("SVG 图表", "svg"),
-                    new("PNG 图片", "png"),
-                    new("PDF 文档", "pdf"),
-                    new("JSON", "json")
-                };
-                var picked = await SaveFilePicker.PickSaveFileAsync(
-                    $"AiAssistant-日报-{report.LocalDate:yyyyMMdd}-v{report.Version}.md",
-                    types);
-                if (picked is null)
+                picked = await picker.PickSaveFileAsync(
+                    $"AiAssistant-日报-{selected.LocalDate:yyyyMMdd}-v{selected.Version}.md", ExportTypes);
+                if (picked is null || viewRevision != _viewRevision)
                 {
                     return;
                 }
+            }
 
-                path = await _reports.ExportSingleAsync(
-                    report,
-                    ReportExportFormatExtensions.FromExtension(picked.Extension),
-                    picked.Path);
+            // 保存对话框打开期间版本可能已删除，不能用旧的列表项写文件。
+            var readRevision = _dailyReadRevision;
+            var versions = await _reports.ListVersionsAsync(selected.LocalDate);
+            if (viewRevision != _viewRevision)
+            {
+                return;
+            }
+
+            var report = versions.FirstOrDefault(item => item.Id == selected.Id);
+            if (report is null)
+            {
+                if (readRevision == _dailyReadRevision)
+                {
+                    ApplyDailyVersions(versions, SelectedVersion?.Report.Id);
+                }
+                ErrorMessage = "该日报版本已不存在，未导出。";
+                return;
+            }
+
+            string successMessage;
+            if (picked is not null)
+            {
+                var path = await _reports.ExportSingleAsync(
+                    report, ReportExportFormatExtensions.FromExtension(picked.Extension), picked.Path);
                 successMessage = $"已导出：{path}";
             }
             else
             {
                 var export = await _reports.ExportAsync(report, _exportDirectory);
-                path = export.MarkdownPath;
                 successMessage = export.PngPath is null
-                    ? $"已导出日报（Markdown / SVG / JSON）：{path}"
-                    : $"已导出日报（Markdown / SVG / PNG / PDF / JSON）：{path}";
+                    ? $"已导出日报（Markdown / SVG / JSON）：{export.MarkdownPath}"
+                    : $"已导出日报（Markdown / SVG / PNG / PDF / JSON）：{export.MarkdownPath}";
             }
 
-            StatusMessage = successMessage;
-            ErrorMessage = string.Empty;
+            if (viewRevision == _viewRevision)
+            {
+                StatusMessage = successMessage;
+                ErrorMessage = string.Empty;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
         {
-            ErrorMessage = "导出失败，请检查目标目录权限。";
+            if (viewRevision == _viewRevision)
+            {
+                ErrorMessage = "日报导出失败，请检查数据库和目标目录。";
+            }
         }
     }
 
@@ -654,124 +754,172 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// </summary>
     private async Task GenerateWeeklyAsync(bool force)
     {
-        if (_weekly is null || IsBusy || SelectedDate is null)
+        if (_weekly is null || IsBusy || ReportDate is not { } date)
         {
             return;
         }
 
-        IsBusy = true;
+        var viewRevision = _viewRevision;
+        using var cancellation = new CancellationTokenSource();
+        _generationCancellation = cancellation;
+        UpdateBusyState();
         ErrorMessage = string.Empty;
         WeeklyStatus = force ? "正在强制重新生成周报…" : "正在生成周报…";
         try
         {
-            var anchor = DateOnly.FromDateTime(SelectedDate.Value.Date);
-            var (report, created) = await _weekly.GenerateWithOutcomeAsync(anchor, force, ReportTriggerSource.Manual, CancellationToken.None);
-            await RefreshWeeklyAsync();
-            SelectedWeeklyVersion = WeeklyVersions.FirstOrDefault(item => item.Report.Id == report.Id)
-                ?? WeeklyVersions.FirstOrDefault();
-            WeeklyStatus = created ? $"周报 v{report.Version} 已生成" : $"周报 v{report.Version} 已是最新，无需重新生成";
-            IsWeeklyView = true;
+            var (report, created) = await _weekly.GenerateWithOutcomeAsync(date, force, ReportTriggerSource.Manual, cancellation.Token);
+            if (viewRevision == _viewRevision)
+            {
+                IsWeeklyView = true;
+                await RefreshWeeklyAsync(report, created);
+            }
         }
         catch (Exception ex)
         {
-            WeeklyStatus = "周报生成失败";
-            ErrorMessage = $"周报生成失败：{ex.Message}（原始活动数据未被修改）";
+            if (viewRevision == _viewRevision)
+            {
+                WeeklyStatus = "周报生成失败";
+                ErrorMessage = $"周报生成失败：{ex.Message}（原始活动数据未被修改）";
+            }
         }
         finally
         {
-            IsBusy = false;
+            _generationCancellation = null;
+            UpdateBusyState();
         }
     }
 
-    private async Task RefreshWeeklyAsync()
+    private async Task RefreshWeeklyAsync(WeeklyReport? generated = null, bool created = false)
     {
-        if (_weekly is null || SelectedDate is null)
+        if (_weekly is null || _isPurging || ReportDate is not { } date)
         {
             return;
         }
 
+        var viewRevision = _viewRevision;
+        var readRevision = ++_weeklyReadRevision;
+        _isRefreshingWeekly = true;
+        UpdateBusyState();
+        ErrorMessage = string.Empty;
         try
         {
-            var versions = await _weekly.ListVersionsAsync(
-                DateOnly.FromDateTime(SelectedDate.Value.Date),
-                CancellationToken.None);
-            var previous = SelectedWeeklyVersion?.Report.Id;
-            WeeklyVersions.Clear();
-            foreach (var report in versions)
+            var versions = await _weekly.ListVersionsAsync(date);
+            if (viewRevision != _viewRevision || readRevision != _weeklyReadRevision)
             {
-                WeeklyVersions.Add(new WeeklyVersionItem(report));
+                return;
             }
 
-            SelectedWeeklyVersion = WeeklyVersions.FirstOrDefault(item => item.Report.Id == previous)
-                ?? WeeklyVersions.FirstOrDefault();
+            ApplyWeeklyVersions(versions, generated?.Id ?? SelectedWeeklyVersion?.Report.Id);
             WeeklyStatus = WeeklyVersions.Count == 0
                 ? "本周还没有周报"
                 : $"本周 {WeeklyVersions.Count} 个周报版本";
+            if (generated is not null && generated.Id == SelectedWeeklyVersion?.Report.Id)
+            {
+                WeeklyStatus = created ? $"周报 v{generated.Version} 已生成" : $"已复用周报 v{generated.Version}";
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
         {
-            ErrorMessage = "读取周报失败，请检查加密数据库状态。";
+            if (viewRevision == _viewRevision && readRevision == _weeklyReadRevision)
+            {
+                ErrorMessage = "读取周报失败，请检查加密数据库状态。";
+            }
         }
+        finally
+        {
+            if (viewRevision == _viewRevision && readRevision == _weeklyReadRevision)
+            {
+                _isRefreshingWeekly = false;
+                UpdateBusyState();
+            }
+        }
+    }
+
+    private void ApplyWeeklyVersions(IReadOnlyList<WeeklyReport> versions, string? wantedId)
+    {
+        SelectedWeeklyVersion = null;
+        WeeklyVersions.Clear();
+        foreach (var report in versions)
+        {
+            WeeklyVersions.Add(new WeeklyVersionItem(report));
+        }
+
+        SelectedWeeklyVersion = WeeklyVersions.FirstOrDefault(item => item.Report.Id == wantedId)
+            ?? WeeklyVersions.FirstOrDefault();
     }
 
     private async Task ExportWeeklyAsync()
     {
-        if (_range is null || _selectedWeekly is null || IsBusy)
+        if (_range is null || _weekly is null || SelectedWeeklyVersion?.Report is not { } selected || _isPurging)
         {
             return;
         }
 
-        var report = WeeklyReportUseCase.ToRangeReport(_selectedWeekly);
-        if (report is null)
-        {
-            ErrorMessage = "周报内容无法解析，无法导出。";
-            return;
-        }
-
+        var viewRevision = _viewRevision;
         try
         {
-            string path;
-            string successMessage;
-            if (SaveFilePicker is not null)
+            SaveFileSelection? picked = null;
+            if (SaveFilePicker is { } picker)
             {
-                var types = new List<SaveFileType>
-                {
-                    new("Markdown", "md"),
-                    new("SVG 图表", "svg"),
-                    new("PNG 图片", "png"),
-                    new("PDF 文档", "pdf"),
-                    new("JSON", "json")
-                };
-                var picked = await SaveFilePicker.PickSaveFileAsync(
-                    $"AiAssistant-周报-{report.FromDate:yyyyMMdd}-{report.ToDate:yyyyMMdd}.md",
-                    types);
-                if (picked is null)
+                picked = await picker.PickSaveFileAsync(
+                    $"AiAssistant-周报-{selected.WeekStart:yyyyMMdd}-{selected.WeekEnd:yyyyMMdd}.md", ExportTypes);
+                if (picked is null || viewRevision != _viewRevision)
                 {
                     return;
                 }
+            }
 
-                path = await _range.ExportSingleAsync(
-                    report,
-                    ReportExportFormatExtensions.FromExtension(picked.Extension),
-                    picked.Path,
-                    CancellationToken.None);
+            var readRevision = _weeklyReadRevision;
+            var versions = await _weekly.ListVersionsAsync(selected.WeekStart);
+            if (viewRevision != _viewRevision)
+            {
+                return;
+            }
+
+            var stored = versions.FirstOrDefault(item => item.Id == selected.Id);
+            if (stored is null)
+            {
+                if (readRevision == _weeklyReadRevision)
+                {
+                    ApplyWeeklyVersions(versions, SelectedWeeklyVersion?.Report.Id);
+                }
+                ErrorMessage = "该周报版本已不存在，未导出。";
+                return;
+            }
+
+            if (WeeklyReportUseCase.ToRangeReport(stored) is not { } report)
+            {
+                ErrorMessage = "周报内容无法解析，无法导出。";
+                return;
+            }
+
+            string successMessage;
+            if (picked is not null)
+            {
+                var path = await _range.ExportSingleAsync(
+                    report, ReportExportFormatExtensions.FromExtension(picked.Extension), picked.Path);
                 successMessage = $"已导出周报：{path}";
             }
             else
             {
-                var export = await _range.ExportAsync(report, _exportDirectory, CancellationToken.None);
-                path = export.MarkdownPath;
+                var export = await _range.ExportAsync(report, _exportDirectory);
                 successMessage = export.PngPath is null
-                    ? $"已导出周报（Markdown / SVG / JSON）：{path}"
-                    : $"已导出周报（Markdown / SVG / PNG / PDF / JSON）：{path}";
+                    ? $"已导出周报（Markdown / SVG / JSON）：{export.MarkdownPath}"
+                    : $"已导出周报（Markdown / SVG / PNG / PDF / JSON）：{export.MarkdownPath}";
             }
 
-            WeeklyStatus = successMessage;
-            ErrorMessage = string.Empty;
+            if (viewRevision == _viewRevision)
+            {
+                WeeklyStatus = successMessage;
+                ErrorMessage = string.Empty;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
         {
-            ErrorMessage = "周报导出失败，请检查目标目录权限。";
+            if (viewRevision == _viewRevision)
+            {
+                ErrorMessage = "周报导出失败，请检查数据库和目标目录。";
+            }
         }
     }
 

@@ -7,6 +7,8 @@ public interface IRangeReportService
 {
     Task<RangeReport> GenerateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct);
 
+    bool CanAttemptSummary => false;
+
     async Task<RangeReport> GenerateAsync(
         DateOnly fromDate,
         DateOnly toDate,

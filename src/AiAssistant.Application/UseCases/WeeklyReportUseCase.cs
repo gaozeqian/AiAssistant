@@ -55,6 +55,7 @@ public sealed class WeeklyReportUseCase(
         var (from, to) = RangeReportUseCase.WeekContaining(anyDateInWeek);
         var existing = forceOverwrite ? null : await repository.GetLatestAsync(from, ct);
         RangeReport report;
+        ReportEvidenceSnapshot? snapshot = null;
         if (events is null)
         {
             if (existing is not null)
@@ -67,27 +68,34 @@ public sealed class WeeklyReportUseCase(
         else
         {
             var localToday = clock.Now().LocalDate;
-            var snapshot = await events.ReadReportSnapshotAsync(from, to, ct);
+            snapshot = await events.ReadReportSnapshotAsync(from, to, ct);
             var evidence = ReportEvidenceStamp.From(snapshot, to, localToday);
-            if (existing is not null && ToRangeReport(existing)?.Evidence == evidence)
+            if (existing is not null && ToRangeReport(existing) is { } saved && saved.Evidence == evidence &&
+                !(range.CanAttemptSummary && saved.SummaryStatus?.CanRetry(clock.UtcNow) == true))
             {
                 return (existing, false);
             }
 
             report = await range.GenerateAsync(from, to, snapshot, evidence, ct);
+            if (report.SummaryStatus is { } status)
+            {
+                var previous = existing is null ? null : ToRangeReport(existing);
+                report = report with
+                {
+                    SummaryStatus = status.AfterPreviousFailure(previous?.Evidence == evidence ? previous.SummaryStatus : null, clock.UtcNow)
+                };
+            }
         }
 
-        var stored = await repository.AppendAsync(
-            from,
-            to,
-            report.Markdown,
-            JsonSerializer.Serialize(report, PayloadOptions),
-            report.ModelId,
-            triggerSource,
-            clock.UtcNow,
-            ct);
+        var payload = JsonSerializer.Serialize(report, PayloadOptions);
+        var stored = snapshot is null
+            ? await repository.AppendAsync(from, to, report.Markdown, payload, report.ModelId, triggerSource, clock.UtcNow, ct)
+            : await repository.AppendAsync(from, to, report.Markdown, payload, report.ModelId, triggerSource, clock.UtcNow, snapshot, ct);
         return (stored, true);
     }
+
+    public bool CanRetrySummary(WeeklyReport report, DateTimeOffset now) =>
+        range.CanAttemptSummary && ToRangeReport(report)?.SummaryStatus?.CanRetry(now) == true;
 
     public void Dispose() => _generationGate.Dispose();
 

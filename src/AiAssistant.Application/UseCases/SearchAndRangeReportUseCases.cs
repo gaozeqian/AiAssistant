@@ -60,6 +60,8 @@ public sealed class RangeReportUseCase(
 {
     public DateOnly Today => clock.Now().LocalDate;
 
+    public bool CanAttemptSummary => service.CanAttemptSummary;
+
     /// <summary>Monday-based week containing <paramref name="date"/>.</summary>
     public static (DateOnly From, DateOnly To) WeekContaining(DateOnly date)
     {

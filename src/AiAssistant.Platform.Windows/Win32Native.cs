@@ -98,10 +98,21 @@ internal static partial class Win32Native
     public delegate bool EnumWindowsProc(nint hWnd, nint lParam);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int GetWindowTextW(nint hWnd, [Out] char[] lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    public static extern int InternalGetWindowText(nint hWnd, [Out] char[] lpString, int nMaxCount);
 
     [DllImport("user32.dll")]
     public static extern int GetWindowTextLengthW(nint hWnd);
@@ -157,6 +168,10 @@ internal static partial class Win32Native
     public static extern bool StretchBlt(
         nint hdcDest, int xDest, int yDest, int wDest, int hDest,
         nint hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GdiFlush();
 
     [DllImport("gdi32.dll")]
     public static extern int SetStretchBltMode(nint hdc, int mode);

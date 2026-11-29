@@ -141,6 +141,16 @@ internal static class SchemaMigrator
             new SchemaVersion(5, "S10_ReportJobKind"),
             """
             ALTER TABLE report_jobs ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+            """),
+        new(
+            new SchemaVersion(6, "S11_ReportEvidenceDeletions"),
+            """
+            CREATE TABLE report_evidence_deletions (
+                local_date TEXT PRIMARY KEY NOT NULL,
+                generation INTEGER NOT NULL
+            );
+            CREATE INDEX ix_report_evidence_deletions_generation ON report_evidence_deletions(generation);
+            INSERT INTO report_evidence_deletions (local_date, generation) VALUES ('', 0);
             """)
     ];
 

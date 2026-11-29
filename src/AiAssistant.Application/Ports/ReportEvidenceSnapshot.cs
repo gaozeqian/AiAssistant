@@ -5,6 +5,9 @@ namespace AiAssistant.Application.Ports;
 
 public sealed record ReportEvidenceSnapshot(IReadOnlyList<ActivityEvent> Events, string Fingerprint)
 {
+    /// <summary>仓库在读取证据时取得的删除代际；范围为本地日期闭区间。</summary>
+    public (DateOnly FromDate, DateOnly ToDate, long Generation)? DeletionStamp { get; init; }
+
     /// <summary>按 UTC 时间和事件 ID 升序排列，并为报告相关字段生成带版本的指纹。</summary>
     public static ReportEvidenceSnapshot Create(IEnumerable<ActivityEvent> events, CancellationToken ct)
     {

@@ -108,6 +108,29 @@ public sealed class WeeklyReportRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task PurgingMidweek_RemovesOnlyThatDayAndItsMondayWeeklyJob()
+    {
+        var (_, factory, deletion) = await CreateStorageAsync("weekly-purge-jobs");
+        var queue = new SqliteReportJobQueue(factory, new SystemClock());
+        var monday = new DateOnly(2026, 11, 23);
+        var wednesday = monday.AddDays(2);
+        var ct = CancellationToken.None;
+        var mondayDaily = await queue.EnqueueAsync(new ReportJobRequest(monday, ReportTriggerSource.Manual), ct);
+        await queue.EnqueueAsync(new ReportJobRequest(wednesday, ReportTriggerSource.Manual), ct);
+        await queue.EnqueueAsync(new ReportJobRequest(monday, ReportTriggerSource.Manual, Kind: ReportJobKind.Weekly), ct);
+        var nextWeek = await queue.EnqueueAsync(
+            new ReportJobRequest(monday.AddDays(7), ReportTriggerSource.Manual, Kind: ReportJobKind.Weekly), ct);
+
+        var result = await deletion.PurgeDateAsync(wednesday, ct);
+
+        Assert.Equal(2, result.JobsDeleted);
+        var jobs = await queue.ListRecentJobsAsync(10, ct);
+        Assert.Equal(2, jobs.Count);
+        Assert.Contains(jobs, job => job.Id == mondayDaily.JobId);
+        Assert.Contains(jobs, job => job.Id == nextWeek.JobId);
+    }
+
+    [Fact]
     public async Task JobQueue_KeepsDailyAndWeeklyJobsForTheSameDateSeparate()
     {
         var (_, factory, _) = await CreateStorageAsync("weekly-queue");

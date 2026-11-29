@@ -9,41 +9,35 @@ namespace AiAssistant.Capture;
 
 public sealed class CapturePipelineOptions
 {
+    public static TimeSpan MaximumShutdownDrainTimeout { get; } = TimeSpan.FromSeconds(30);
     public int BoundedQueueCapacity { get; init; } = 64;
     public IReadOnlyList<string> WhitelistedDirectories { get; init; } = [];
     public TimeSpan PeriodicFallbackInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan DuplicateCoalesceWindow { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan TextExtractionTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
-    /// <summary>
-    /// Total text-extraction time one capture round may spend across all displays. RapidOCR needs
-    /// 3–9 s per text-heavy 1080p frame, so a per-display-only budget let a 3-monitor round run past
-    /// the 10 s capture interval and back the queue up. Remaining displays keep their screenshot and
-    /// are stored without text; the next round starts with a fresh budget.
-    /// </summary>
+    // 多显示器共用一轮文字提取预算，预算用尽后仍保留已采样的截图。
     public TimeSpan CaptureRoundTextBudget { get; init; } = TimeSpan.FromSeconds(6);
+    public TimeSpan ShutdownDrainTimeout { get; init; } = MaximumShutdownDrainTimeout;
 }
 
-/// <summary>
-/// Orchestrates capture sources through a bounded data channel and an isolated high-priority control channel.
-/// Enforces pause (without backfilling paused intervals), privacy blacklists, pHash frame deduplication,
-/// and strict memory bounds under overload (implementation.md §2.6, S2.2).
-/// </summary>
 public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
 {
-    private enum ControlCommandKind
+    private sealed record ControlCommand(
+        string? Action, OccurredTimestamp? Timestamp, IReadOnlyList<string>? Patterns, TaskCompletionSource Ack);
+
+    private sealed record QueuedSample(CapturedSample Sample, CancellationToken Period);
+    private sealed class PendingSample(OccurredTimestamp timestamp, CancellationToken period, CancellationToken caller)
     {
-        Pause,
-        Resume,
-        UpdateBlacklist
+        public OccurredTimestamp Timestamp { get; } = timestamp;
+        public CancellationToken Period { get; } = period;
+        public CancellationToken Caller { get; } = caller;
     }
 
-    private sealed record ControlCommand(
-        ControlCommandKind Kind,
-        string? Reason,
-        IReadOnlyList<string>? Patterns,
-        TaskCompletionSource Ack);
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(2);
 
+    public static TimeSpan MaximumShutdownDuration { get; } =
+        CapturePipelineOptions.MaximumShutdownDrainTimeout + CleanupTimeout * 2;
     private readonly IReadOnlyList<ICaptureSource> _sources;
     private readonly IScreenCapture? _screenCapture;
     private readonly IWindowActivitySource? _windowActivitySource;
@@ -53,23 +47,40 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private readonly ILogger<BoundedCaptureCoordinator> _logger;
     private readonly CaptureSampleProcessor _sampleProcessor;
     private readonly CaptureControlAuditWriter _controlAudit;
+    private readonly int _capacity;
+    private readonly TimeSpan _drainTimeout;
 
-    private readonly Channel<ControlCommand> _controlChannel;
-    private readonly Channel<CapturedSample> _dataChannel;
+    private readonly Lock _sync = new();
+    private readonly Queue<ControlCommand> _controls = new();
+    private readonly Channel<QueuedSample> _dataChannel;
+    private readonly Channel<byte> _work = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
+    {
+        SingleReader = true,
+        FullMode = BoundedChannelFullMode.DropWrite
+    });
+    private readonly HashSet<PendingSample> _pending = [];
     private readonly CancellationTokenSource _sourceCts = new();
     private readonly CancellationTokenSource _consumerCts = new();
+    private readonly CancellationTokenSource _diagnosticCts = new();
     private readonly List<Task> _sourceTasks = [];
     private Task? _consumerTask;
-
-    private volatile bool _isPaused;
+    private Task? _diagnosticTask;
+    private Task? _disposeTask;
+    private CancellationTokenSource _capturePeriod = new();
+    private TaskCompletionSource? _resumeSignal;
     private DateTimeOffset _resumeCutoffUtc = DateTimeOffset.MinValue;
+    private volatile bool _isPaused;
+    private bool _stopping;
+    private bool _abandonDrain;
+    private bool _manualCaptureInProgress;
+    private QueuedSample? _inFlight;
+    private ControlCommand? _controlInFlight;
 
     private long _persistedEvents;
     private long _coalescedDuplicateFrames;
     private long _droppedByBlacklist;
-    private long _droppedByOverload;
+    private long _droppedByPauseTransition;
     private long _controlCommandsProcessed;
-    private bool _started;
 
     public BoundedCaptureCoordinator(
         IEnumerable<ICaptureSource> sources,
@@ -98,27 +109,16 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
         _logger = logger;
         _screenCapture = screenCapture;
         _windowActivitySource = windowActivitySource;
-        _sampleProcessor = new CaptureSampleProcessor(
-            textExtractor,
-            eventRepository,
-            blacklistPolicy,
-            options,
-            logger,
-            enrichmentPipeline);
+        _capacity = Math.Max(1, options.BoundedQueueCapacity);
+        _drainTimeout = TimeSpan.FromTicks(Math.Clamp(
+            options.ShutdownDrainTimeout.Ticks, 0, CapturePipelineOptions.MaximumShutdownDrainTimeout.Ticks));
         _controlAudit = new CaptureControlAuditWriter(eventRepository, clock, logger);
+        _sampleProcessor = new CaptureSampleProcessor(
+            textExtractor, eventRepository, blacklistPolicy, options, logger, enrichmentPipeline,
+            timestamp => _controlAudit.RecordGap(CaptureGapMetadata.TextExtractionFailure, timestamp));
 
-        // Control channel is never dropped by data flood; commands carry TCS acknowledgements.
-        _controlChannel = Channel.CreateUnbounded<ControlCommand>(new UnboundedChannelOptions
+        _dataChannel = Channel.CreateBounded<QueuedSample>(new BoundedChannelOptions(_capacity)
         {
-            SingleReader = true,
-            SingleWriter = false
-        });
-
-        // Bounded data channel with explicit manual overload accounting so metrics stay exact.
-        _dataChannel = Channel.CreateBounded<CapturedSample>(new BoundedChannelOptions(Math.Max(1, options.BoundedQueueCapacity))
-        {
-            SingleReader = true,
-            SingleWriter = false,
             FullMode = BoundedChannelFullMode.Wait
         });
     }
@@ -129,357 +129,642 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
 
     public event EventHandler<CapturePipelineMetrics>? MetricsUpdated;
 
-    public CapturePipelineMetrics GetMetricsSnapshot() =>
-        new(
-            _isPaused,
-            _dataChannel.Reader.Count,
-            Interlocked.Read(ref _persistedEvents),
-            Interlocked.Read(ref _coalescedDuplicateFrames),
-            Interlocked.Read(ref _droppedByBlacklist),
-            Interlocked.Read(ref _droppedByOverload),
-            Interlocked.Read(ref _controlCommandsProcessed));
+    public CapturePipelineMetrics GetMetricsSnapshot() => new(
+        _isPaused,
+        _dataChannel.Reader.Count,
+        Interlocked.Read(ref _persistedEvents),
+        Interlocked.Read(ref _coalescedDuplicateFrames),
+        Interlocked.Read(ref _droppedByBlacklist),
+        _controlAudit.GapCount(CaptureGapMetadata.Overload),
+        Interlocked.Read(ref _controlCommandsProcessed),
+        _controlAudit.GapCount(CaptureGapMetadata.PersistenceFailure),
+        _controlAudit.GapCount(CaptureGapMetadata.Shutdown),
+        _controlAudit.GapCount(CaptureGapMetadata.SourceFailure),
+        _controlAudit.GapCount(CaptureGapMetadata.TextExtractionFailure),
+        _controlAudit.GapCount(CaptureGapMetadata.ShutdownUnconfirmed),
+        Interlocked.Read(ref _droppedByPauseTransition));
 
     public Task StartAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (_started)
+        lock (_sync)
         {
-            return Task.CompletedTask;
-        }
-
-        _started = true;
-        _consumerTask = Task.Run(() => RunConsumerLoopAsync(_consumerCts.Token), CancellationToken.None);
-
-        var captureCtx = new CaptureContext(
-            _options.WhitelistedDirectories,
-            _options.PeriodicFallbackInterval);
-
-        foreach (var source in _sources)
-        {
-            if (!source.Capability.IsOperational)
+            ObjectDisposedException.ThrowIf(_stopping, this);
+            if (_consumerTask is not null)
             {
-                _logger.LogInformation(
-                    "Capture source {SourceKind} skipped because capability status is {Status}.",
-                    source.Kind,
-                    source.Capability.Status);
-                continue;
+                return Task.CompletedTask;
             }
 
-            _sourceTasks.Add(Task.Run(() => PumpSourceAsync(source, captureCtx, _sourceCts.Token), CancellationToken.None));
+            _consumerTask = Task.Run(() => RunConsumerLoopAsync(_consumerCts.Token), CancellationToken.None);
+            _diagnosticTask = Task.Run(() => _controlAudit.RunGapWriterAsync(_diagnosticCts.Token), CancellationToken.None);
+            var context = new CaptureContext(_options.WhitelistedDirectories, _options.PeriodicFallbackInterval);
+            foreach (var source in _sources)
+            {
+                _sourceTasks.Add(Task.Run(() => PumpSourceAsync(source, context, _sourceCts.Token), CancellationToken.None));
+            }
         }
 
         return Task.CompletedTask;
     }
 
-    public async Task PauseAsync(string reason, CancellationToken ct)
+    public Task PauseAsync(string reason, CancellationToken ct) => ChangePauseAsync(paused: true, ct);
+
+    public Task ResumeAsync(CancellationToken ct) => ChangePauseAsync(paused: false, ct);
+
+    private Task ChangePauseAsync(bool paused, CancellationToken ct)
     {
-        _isPaused = true; // Immediate atomic gate at ingress
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.Pause, reason, null, tcs), ct);
-        await tcs.Task.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        Task ack;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_stopping, this);
+            if (_isPaused == paused)
+            {
+                return Task.CompletedTask;
+            }
+
+            var timestamp = _clock.Now();
+            _isPaused = paused;
+            if (paused)
+            {
+                _resumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Interlocked.Add(ref _droppedByPauseTransition, _pending.Count(item =>
+                    !item.Period.IsCancellationRequested && !item.Caller.IsCancellationRequested));
+                _pending.Clear();
+                CancelCapturePeriod();
+            }
+            else
+            {
+                _resumeCutoffUtc = timestamp.OccurredAtUtc;
+                _capturePeriod = new CancellationTokenSource();
+                _resumeSignal!.TrySetResult();
+                _resumeSignal = null;
+            }
+
+            ack = EnqueueControl(paused ? "CapturePaused" : "CaptureResumed", timestamp, null);
+        }
+
+        NotifyMetrics();
+        return ack.WaitAsync(ct);
     }
 
-    public async Task ResumeAsync(CancellationToken ct)
-    {
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.Resume, null, null, tcs), ct);
-        await tcs.Task.WaitAsync(ct);
-    }
-
-    public async Task SetBlacklistedPatternsAsync(IReadOnlyList<string> patterns, CancellationToken ct)
+    public Task SetBlacklistedPatternsAsync(IReadOnlyList<string> patterns, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(patterns);
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.UpdateBlacklist, null, patterns, tcs), ct);
-        await tcs.Task.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_stopping, this);
+            return EnqueueControl(null, null, patterns).WaitAsync(ct);
+        }
+    }
+
+    private Task EnqueueControl(string? action, OccurredTimestamp? timestamp, IReadOnlyList<string>? patterns)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _controls.Enqueue(new ControlCommand(action, timestamp, patterns, ack));
+        _work.Writer.TryWrite(0);
+        return ack.Task;
     }
 
     public Task SubmitSampleAsync(CapturedSample sample, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sample);
         ct.ThrowIfCancellationRequested();
-
-        if (_isPaused)
+        CancellationToken period;
+        lock (_sync)
         {
-            return Task.CompletedTask;
+            ObjectDisposedException.ThrowIf(_stopping, this);
+            if (_isPaused)
+            {
+                return Task.CompletedTask;
+            }
+
+            period = _capturePeriod.Token;
         }
 
-        if (_blacklistPolicy.IsExcluded(sample.AppName, sample.WindowTitle))
-        {
-            Interlocked.Increment(ref _droppedByBlacklist);
-            NotifyMetrics();
-            return Task.CompletedTask;
-        }
+        return SubmitSampleAsync(sample, period, ct);
+    }
 
-        // Bounded ingress: if full, evict oldest frame rather than growing unbounded memory
-        while (!_dataChannel.Writer.TryWrite(sample))
+    private async Task SubmitSampleAsync(CapturedSample sample, CancellationToken period, CancellationToken ct)
+    {
+        PendingSample? pending = null;
+        CancellationTokenSource? waitCts = null;
+        try
         {
-            if (_dataChannel.Reader.TryRead(out _))
+            while (true)
             {
-                Interlocked.Increment(ref _droppedByOverload);
+                ct.ThrowIfCancellationRequested();
+                lock (_sync)
+                {
+                    if (period.IsCancellationRequested || _isPaused || sample.Timestamp.OccurredAtUtc < _resumeCutoffUtc)
+                    {
+                        return;
+                    }
+
+                    if (_blacklistPolicy.IsExcluded(sample.AppName, sample.WindowTitle))
+                    {
+                        Interlocked.Increment(ref _droppedByBlacklist);
+                        break;
+                    }
+
+                    if (_stopping)
+                    {
+                        _controlAudit.RecordGap(CaptureGapMetadata.Shutdown, sample.Timestamp);
+                        break;
+                    }
+
+                    if (_dataChannel.Writer.TryWrite(new QueuedSample(sample, period)))
+                    {
+                        if (pending is not null)
+                        {
+                            _pending.Remove(pending);
+                        }
+
+                        _work.Writer.TryWrite(0);
+                        break;
+                    }
+
+                    if (pending is null)
+                    {
+                        // 等待者也占用内存：只允许有限数量的等待写入，超出时不驱逐已接受样本。
+                        if (_pending.Count >= _capacity)
+                        {
+                            _controlAudit.RecordGap(CaptureGapMetadata.Overload, sample.Timestamp);
+                            break;
+                        }
+
+                        pending = new PendingSample(sample.Timestamp, period, ct);
+                        _pending.Add(pending);
+                        waitCts = CancellationTokenSource.CreateLinkedTokenSource(period, ct);
+                    }
+                }
+
+                if (!await _dataChannel.Writer.WaitToWriteAsync(waitCts!.Token))
+                {
+                    return;
+                }
             }
-            else
+        }
+        catch (OperationCanceledException) when (period.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // 暂停和退出都撤销尚未入队的写入，不能跨采集轮次提交。
+        }
+        finally
+        {
+            if (pending is not null)
             {
-                break;
+                lock (_sync)
+                {
+                    _pending.Remove(pending);
+                }
             }
+
+            waitCts?.Dispose();
         }
 
         NotifyMetrics();
-        return Task.CompletedTask;
     }
 
     public async Task CaptureImmediateSnapshotAsync(CancellationToken ct)
     {
-        if (_isPaused)
+        ct.ThrowIfCancellationRequested();
+        CancellationToken period;
+        lock (_sync)
         {
+            if (_stopping || _isPaused || _manualCaptureInProgress)
+            {
+                return;
+            }
+
+            _manualCaptureInProgress = true;
+            period = _capturePeriod.Token;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, period);
+        try
+        {
+            await CaptureSnapshotAsync(period, linked.Token);
+        }
+        catch (OperationCanceledException) when (period.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _manualCaptureInProgress = false;
+            }
+        }
+    }
+
+    private async Task CaptureSnapshotAsync(CancellationToken period, CancellationToken ct)
+    {
+        CapturedSample? sample = null;
+        IReadOnlyList<ScreenCaptureFrame>? frames = null;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_windowActivitySource is not null && _windowActivitySource.Capability.IsOperational)
+            {
+                sample = await _windowActivitySource.GetCurrentForegroundAsync(ct);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            sample ??= new CapturedSample(_clock.Now(), SourceKind.ScreenFrame, "Desktop", "Manual Snapshot");
+            if (_screenCapture is not null && _screenCapture.Capability.IsOperational)
+            {
+                frames = await _screenCapture.CaptureDisplaysAsync(new ScreenCaptureTarget(sample.NativeWindowHandle), ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            RecordSourceFailure(SourceKind.ScreenFrame, ex);
+            throw new InvalidOperationException("无法完成手动快照。");
+        }
+
+        if (frames is not { Count: > 0 })
+        {
+            await SubmitSampleAsync(sample, period, ct);
             return;
         }
 
-        CapturedSample? sample = null;
-        if (_windowActivitySource is not null && _windowActivitySource.Capability.IsOperational)
+        var roundId = Guid.NewGuid().ToString("N");
+        foreach (var frame in frames)
         {
-            sample = await _windowActivitySource.GetCurrentForegroundAsync(ct);
-        }
-
-        sample ??= new CapturedSample(_clock.Now(), SourceKind.ScreenFrame, "Desktop", "Manual Snapshot");
-
-        if (_screenCapture is not null && _screenCapture.Capability.IsOperational)
-        {
-            var frames = await _screenCapture.CaptureDisplaysAsync(
-                new ScreenCaptureTarget(sample.NativeWindowHandle),
-                ct);
-            if (frames.Count > 0)
-            {
-                // Manual snapshots follow the same per-display rule as continuous capture.
-                var roundId = Guid.NewGuid().ToString("N");
-                foreach (var frame in frames)
+            ct.ThrowIfCancellationRequested();
+            var metadata = ScreenCaptureMetadata.FromDisplay(frame);
+            var item = frame.IsForegroundDisplay
+                ? sample with
                 {
-                    var metadata = ScreenCaptureMetadata.FromDisplay(frame);
-                    var item = frame.IsForegroundDisplay
-                        ? sample with
-                        {
-                            Timestamp = frame.Timestamp,
-                            Source = SourceKind.ScreenFrame,
-                            RawMediaBytes = frame.EncodedPngBytes,
-                            MediaKind = ContentKind.ScreenshotPng,
-                            PerceptualHash = frame.PerceptualHash,
-                            Metadata = metadata,
-                            CaptureRoundId = roundId
-                        }
-                        : new CapturedSample(
-                            frame.Timestamp,
-                            SourceKind.ScreenFrame,
-                            "Desktop",
-                            frame.Display is null ? "显示器" : $"显示器 {frame.Display.Name}",
-                            RawMediaBytes: frame.EncodedPngBytes,
-                            MediaKind: ContentKind.ScreenshotPng,
-                            PerceptualHash: frame.PerceptualHash,
-                            Metadata: metadata,
-                            CaptureRoundId: roundId);
-                    await SubmitSampleAsync(item, ct);
+                    Timestamp = frame.Timestamp,
+                    Source = SourceKind.ScreenFrame,
+                    RawMediaBytes = frame.EncodedPngBytes,
+                    MediaKind = ContentKind.ScreenshotPng,
+                    PerceptualHash = frame.PerceptualHash,
+                    Metadata = metadata,
+                    CaptureRoundId = roundId
+                }
+                : new CapturedSample(
+                    frame.Timestamp,
+                    SourceKind.ScreenFrame,
+                    "Desktop",
+                    frame.Display is null ? "显示器" : $"显示器 {frame.Display.Name}",
+                    RawMediaBytes: frame.EncodedPngBytes,
+                    MediaKind: ContentKind.ScreenshotPng,
+                    PerceptualHash: frame.PerceptualHash,
+                    Metadata: metadata,
+                    CaptureRoundId: roundId);
+            await SubmitSampleAsync(item, period, ct);
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_sync)
+        {
+            if (_disposeTask is not null)
+            {
+                return new ValueTask(_disposeTask);
+            }
+
+            _stopping = true;
+            foreach (var pending in _pending)
+            {
+                if (!pending.Period.IsCancellationRequested && !pending.Caller.IsCancellationRequested)
+                {
+                    _controlAudit.RecordGap(CaptureGapMetadata.Shutdown, pending.Timestamp);
+                }
+            }
+
+            if (!_isPaused)
+            {
+                CancelCapturePeriod();
+            }
+
+            var stopSources = _sourceCts.CancelAsync();
+            _dataChannel.Writer.TryComplete();
+            _work.Writer.TryWrite(0);
+            _disposeTask = Task.Run(() => DisposeCoreAsync(stopSources));
+            return new ValueTask(_disposeTask);
+        }
+    }
+
+    private void CancelCapturePeriod()
+    {
+        var period = _capturePeriod;
+        _ = DisposeCanceledPeriodAsync(period, period.CancelAsync());
+    }
+
+    private async Task DisposeCanceledPeriodAsync(CancellationTokenSource period, Task cancellation)
+    {
+        try
+        {
+            await cancellation;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Capture cancellation callback failed ({ExceptionType}).", ex.GetType().Name);
+        }
+        finally
+        {
+            period.Dispose();
+        }
+    }
+
+    private async Task DisposeCoreAsync(Task stopSources)
+    {
+        var consumer = _consumerTask ?? Task.CompletedTask;
+        if (!await WaitForShutdownAsync(consumer, _drainTimeout, "drain") || _consumerTask is null)
+        {
+            lock (_sync)
+            {
+                _abandonDrain = true;
+                while (_dataChannel.Reader.TryRead(out var queued))
+                {
+                    _controlAudit.RecordGap(CaptureGapMetadata.Shutdown, queued.Sample.Timestamp);
                 }
 
-                return;
+                if (_inFlight is { } inFlight)
+                {
+                    _controlAudit.RecordGap(CaptureGapMetadata.ShutdownUnconfirmed, inFlight.Sample.Timestamp);
+                }
+
+                _controlInFlight?.Ack.TrySetCanceled();
+                while (_controls.TryDequeue(out var control))
+                {
+                    control.Ack.TrySetCanceled();
+                }
             }
         }
 
-        await SubmitSampleAsync(sample, ct);
+        var stopConsumer = _consumerCts.CancelAsync();
+        var stopDiagnostics = _diagnosticCts.CancelAsync();
+        var sourceTasks = Task.WhenAll(_sourceTasks.Append(stopSources));
+        var consumerTasks = Task.WhenAll(consumer, stopConsumer);
+        var diagnosticTasks = Task.WhenAll(_diagnosticTask ?? Task.CompletedTask, stopDiagnostics);
+        var sourcesStopped = WaitForShutdownAsync(sourceTasks, CleanupTimeout, "sources");
+        var consumerStopped = WaitForShutdownAsync(consumerTasks, CleanupTimeout, "consumer");
+        var diagnosticsStopped = WaitForShutdownAsync(diagnosticTasks, CleanupTimeout, "diagnostics");
+        await Task.WhenAll(sourcesStopped, consumerStopped, diagnosticsStopped);
+
+        if (sourceTasks.IsCompleted)
+        {
+            _sourceCts.Dispose();
+        }
+
+        if (consumerTasks.IsCompleted)
+        {
+            _consumerCts.Dispose();
+        }
+
+        if (diagnosticTasks.IsCompleted)
+        {
+            _diagnosticCts.Dispose();
+        }
+
+        var finalDiagnostics = diagnosticTasks.IsCompleted
+            ? FlushGapsAtShutdownAsync()
+            : Task.CompletedTask;
+        var adapters = _sources.Cast<IAsyncDisposable>()
+            .Concat(_screenCapture is null ? [] : [_screenCapture])
+            .Distinct(ReferenceEqualityComparer.Instance)
+            .Cast<IAsyncDisposable>();
+        var disposeAdapters = Task.WhenAll(adapters.Select(adapter => Task.Run(async () => await adapter.DisposeAsync())));
+        await Task.WhenAll(finalDiagnostics, WaitForShutdownAsync(disposeAdapters, CleanupTimeout, "adapters"));
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task FlushGapsAtShutdownAsync()
     {
-        // 1. Stop capture sources first so no new frames enter the pipeline. Native sources
-        // (portal/AT-SPI/PipeWire) can ignore cancellation, so never let them block app exit.
-        await _sourceCts.CancelAsync();
-        await WaitOrTimeoutAsync(Task.WhenAll(_sourceTasks), TimeSpan.FromSeconds(3));
-
-        // 2. Complete channels and let consumer gracefully drain any queued high-priority control commands
-        _controlChannel.Writer.TryComplete();
-        _dataChannel.Writer.TryComplete();
-        await _consumerCts.CancelAsync();
-
-        if (_consumerTask is not null)
-        {
-            await WaitOrTimeoutAsync(_consumerTask, TimeSpan.FromSeconds(3));
-        }
-
-        foreach (var source in _sources)
-        {
-            await WaitOrTimeoutAsync(source.DisposeAsync().AsTask(), TimeSpan.FromSeconds(2));
-        }
-
-        if (_screenCapture is not null)
-        {
-            await WaitOrTimeoutAsync(_screenCapture.DisposeAsync().AsTask(), TimeSpan.FromSeconds(2));
-        }
-
-        _sourceCts.Dispose();
-        _consumerCts.Dispose();
+        using var ct = new CancellationTokenSource(CleanupTimeout);
+        await WaitForShutdownAsync(Task.Run(() => _controlAudit.FlushGapsAsync(ct.Token)), CleanupTimeout, "gap flush");
     }
 
-    /// <summary>Bounded wait so a wedged platform adapter cannot hang application shutdown.</summary>
-    private static async Task WaitOrTimeoutAsync(Task task, TimeSpan timeout)
+    private async Task<bool> WaitForShutdownAsync(Task task, TimeSpan timeout, string phase)
     {
         try
         {
             await task.WaitAsync(timeout);
+            return true;
         }
-        catch (TimeoutException ex)
+        catch (TimeoutException) when (!task.IsCompleted)
         {
-            // Shutdown must stay bounded even when a native source does not observe cancellation.
-            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Capture.BoundedCaptureCoordinator.WaitOrTimeoutAsync", ex);
-        }
-        catch (OperationCanceledException ex)
-        {
-            // Normal cancellation during teardown.
-            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Capture.BoundedCaptureCoordinator.WaitOrTimeoutAsync", ex);
-        }
-    }
-
-    private async Task PumpSourceAsync(ICaptureSource source, CaptureContext context, CancellationToken ct)
-    {
-        try
-        {
-            await foreach (var sample in source.CaptureAsync(context, ct))
-            {
-                await SubmitSampleAsync(sample, ct);
-            }
-        }
-        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
-        {
-            // Clean shutdown
-            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Capture.BoundedCaptureCoordinator.PumpSourceAsync", ex);
+            var metrics = GetMetricsSnapshot();
+            _logger.LogWarning(
+                "Capture shutdown reached its {Phase} deadline; dropped {Dropped} and unconfirmed {Unconfirmed} samples so far.",
+                phase, metrics.DroppedByShutdown, metrics.UnconfirmedAtShutdown);
+            _ = task.ContinueWith(static failed => _ = failed.Exception,
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            return false;
         }
         catch (Exception ex)
         {
-            // Privacy rule: log only source metadata and exception type, never captured text or secrets.
-            _logger.LogWarning(
-                "Capture source {SourceKind} stopped due to {ExceptionType}.",
-                source.Kind,
-                ex.GetType().Name);
+            _logger.LogWarning("Capture shutdown phase {Phase} failed ({ExceptionType}).", phase, ex.GetType().Name);
+            return false;
         }
+    }
+
+    private async Task PumpSourceAsync(ICaptureSource source, CaptureContext context, CancellationToken stopToken)
+    {
+        try
+        {
+            var capability = source.Capability;
+            if (!capability.IsOperational)
+            {
+                _logger.LogInformation("Capture source {SourceKind} skipped: {Status}.", source.Kind, capability.Status);
+                return;
+            }
+
+            while (true)
+            {
+                CancellationToken period;
+                Task? resume;
+                lock (_sync)
+                {
+                    if (_stopping)
+                    {
+                        return;
+                    }
+
+                    period = _isPaused ? default : _capturePeriod.Token;
+                    resume = _resumeSignal?.Task;
+                }
+
+                if (resume is not null)
+                {
+                    await resume.WaitAsync(stopToken);
+                    continue;
+                }
+
+                try
+                {
+                    period.ThrowIfCancellationRequested();
+                    await foreach (var sample in source.CaptureAsync(context, period).WithCancellation(period))
+                    {
+                        period.ThrowIfCancellationRequested();
+                        await SubmitSampleAsync(sample, period, period);
+                    }
+
+                    if (!period.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (period.IsCancellationRequested)
+                {
+                    // 每个源旧轮次退出后才可启动新轮次，不接收取消后迟到的样本。
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            RecordSourceFailure(source.Kind, ex);
+        }
+    }
+
+    private void RecordSourceFailure(SourceKind kind, Exception ex)
+    {
+        _controlAudit.RecordGap(CaptureGapMetadata.SourceFailure, _clock.Now());
+        _logger.LogWarning("Capture source {SourceKind} failed ({ExceptionType}).", kind, ex.GetType().Name);
+        NotifyMetrics();
     }
 
     private async Task RunConsumerLoopAsync(CancellationToken ct)
     {
-        try
+        while (!ct.IsCancellationRequested)
         {
-            while (!ct.IsCancellationRequested)
+            ControlCommand? control;
+            QueuedSample? data = null;
+            lock (_sync)
             {
-                // 1. Always drain ALL pending high-priority control commands before touching data frames!
-                while (_controlChannel.Reader.TryRead(out var cmd))
+                if (_abandonDrain)
                 {
-                    await ExecuteControlCommandAsync(cmd, CancellationToken.None);
+                    return;
                 }
 
-                // 2. Process one data frame if available and not paused
-                if (!_isPaused && _dataChannel.Reader.TryRead(out var sample))
+                if (_controls.TryDequeue(out control))
                 {
-                    await ProcessSampleSafeAsync(sample, ct);
-                    continue;
+                    _controlInFlight = control;
                 }
-
-                // 3. Wait for whichever channel becomes readable next
-                var controlWait = _controlChannel.Reader.WaitToReadAsync(ct).AsTask();
-                if (_isPaused)
+                else if (_dataChannel.Reader.TryRead(out data))
                 {
-                    if (!await controlWait)
-                    {
-                        break;
-                    }
-
-                    continue;
+                    _inFlight = data;
                 }
-
-                var dataWait = _dataChannel.Reader.WaitToReadAsync(ct).AsTask();
-                var completed = await Task.WhenAny(controlWait, dataWait);
-                if (!await completed)
+                else if (_stopping)
                 {
-                    break;
+                    return;
                 }
             }
-        }
-        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
-        {
-            // Fall through to drain pending control commands
-            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Capture.BoundedCaptureCoordinator.RunConsumerLoopAsync", ex);
-        }
-        finally
-        {
-            using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            while (_controlChannel.Reader.TryRead(out var remainingCmd))
+
+            if (control is not null)
             {
-                await ExecuteControlCommandAsync(remainingCmd, drainCts.Token);
+                await ExecuteControlCommandAsync(control, ct);
+                lock (_sync)
+                {
+                    _controlInFlight = null;
+                }
+            }
+            else if (data is not null)
+            {
+                await ProcessSampleSafeAsync(data, ct);
+            }
+            else
+            {
+                await _work.Reader.ReadAsync(ct);
             }
         }
     }
 
-    private async Task ExecuteControlCommandAsync(ControlCommand cmd, CancellationToken ct)
+    private async Task ExecuteControlCommandAsync(ControlCommand command, CancellationToken ct)
     {
         try
         {
-            switch (cmd.Kind)
+            if (command.Action is { } action)
             {
-                case ControlCommandKind.Pause:
-                    _isPaused = true;
-                    // Discard buffered pre-pause frames so paused state takes effect immediately
-                    while (_dataChannel.Reader.TryRead(out _))
-                    {
-                    }
-
-                    await PersistControlAuditEventAsync("CapturePaused", ct);
-                    break;
-
-                case ControlCommandKind.Resume:
-                    // Record cutoff instant so any late in-flight frame from the paused interval is never backfilled
-                    _resumeCutoffUtc = _clock.UtcNow;
-                    _isPaused = false;
-                    await PersistControlAuditEventAsync("CaptureResumed", ct);
-                    break;
-
-                case ControlCommandKind.UpdateBlacklist:
-                    _blacklistPolicy.UpdateCustomPatterns(cmd.Patterns ?? []);
-                    break;
+                if (await _controlAudit.PersistAsync(action, command.Timestamp!, ct))
+                {
+                    Interlocked.Increment(ref _persistedEvents);
+                }
+            }
+            else
+            {
+                _blacklistPolicy.UpdateCustomPatterns(command.Patterns!);
             }
 
             Interlocked.Increment(ref _controlCommandsProcessed);
-            NotifyMetrics();
-            cmd.Ack.TrySetResult();
+            command.Ack.TrySetResult();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            command.Ack.TrySetCanceled(ct);
         }
         catch (Exception ex)
         {
-            cmd.Ack.TrySetException(ex);
+            command.Ack.TrySetException(ex);
         }
+
+        NotifyMetrics();
     }
 
-    private async Task PersistControlAuditEventAsync(string actionName, CancellationToken ct)
+    private async Task ProcessSampleSafeAsync(QueuedSample data, CancellationToken ct)
     {
-        if (await _controlAudit.PersistAsync(actionName, ct))
+        CaptureSampleOutcome outcome;
+        try
         {
-            Interlocked.Increment(ref _persistedEvents);
+            outcome = await _sampleProcessor.ProcessAsync(data.Sample, data.Period, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Capture sample processing failed ({ExceptionType}).", ex.GetType().Name);
+            outcome = CaptureSampleOutcome.Failed;
+        }
+
+        lock (_sync)
+        {
+            _inFlight = null;
+            switch (outcome)
+            {
+                case CaptureSampleOutcome.Persisted:
+                    Interlocked.Increment(ref _persistedEvents);
+                    break;
+                case CaptureSampleOutcome.SkippedBlacklist:
+                    Interlocked.Increment(ref _droppedByBlacklist);
+                    break;
+                case CaptureSampleOutcome.CoalescedDuplicate:
+                    Interlocked.Increment(ref _coalescedDuplicateFrames);
+                    break;
+                case CaptureSampleOutcome.Failed:
+                    _controlAudit.RecordGap(CaptureGapMetadata.PersistenceFailure, data.Sample.Timestamp);
+                    break;
+            }
+        }
+
+        NotifyMetrics();
     }
 
-    private async Task ProcessSampleSafeAsync(CapturedSample sample, CancellationToken ct)
+    private void NotifyMetrics()
     {
-        var outcome = await _sampleProcessor.ProcessAsync(sample, _resumeCutoffUtc, ct);
-        switch (outcome)
+        var handlers = MetricsUpdated;
+        if (handlers is null)
         {
-            case CaptureSampleOutcome.Persisted:
-                Interlocked.Increment(ref _persistedEvents);
-                NotifyMetrics();
-                break;
-            case CaptureSampleOutcome.SkippedBlacklist:
-                Interlocked.Increment(ref _droppedByBlacklist);
-                NotifyMetrics();
-                break;
-            case CaptureSampleOutcome.CoalescedDuplicate:
-                Interlocked.Increment(ref _coalescedDuplicateFrames);
-                NotifyMetrics();
-                break;
+            return;
+        }
+
+        try
+        {
+            handlers.Invoke(this, GetMetricsSnapshot());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Capture metrics observer failed ({ExceptionType}).", ex.GetType().Name);
         }
     }
-
-    private void NotifyMetrics() =>
-        MetricsUpdated?.Invoke(this, GetMetricsSnapshot());
 }

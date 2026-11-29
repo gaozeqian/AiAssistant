@@ -130,11 +130,13 @@ public sealed class SqliteEventRepository : IEventRepository
         var query = new EventQuery(
             Limit: pageSize, FromLocalDate: fromDate, ToLocalDate: toDate, Descending: true);
         var events = new List<ActivityEvent>();
+        long generation;
 
         await using (var conn = await _connectionFactory.OpenConnectionAsync(ct))
         {
-            // 延迟事务在首次读取时固定 WAL 快照，不占用写锁。
+            // 代际与事件一起读取，首次查询固定 WAL 快照，不占用写锁。
             await using var transaction = conn.BeginTransaction(deferred: true);
+            generation = await ReportEvidenceDeletions.ReadGenerationAsync(transaction, fromDate, toDate, ct);
             while (true)
             {
                 var start = events.Count;
@@ -155,7 +157,7 @@ public sealed class SqliteEventRepository : IEventRepository
             await transaction.CommitAsync(ct);
         }
 
-        return ReportEvidenceSnapshot.Create(events, ct);
+        return ReportEvidenceSnapshot.Create(events, ct) with { DeletionStamp = (fromDate, toDate, generation) };
     }
 
     private static async IAsyncEnumerable<ActivityEvent> QueryEventsAsync(
@@ -284,19 +286,21 @@ public sealed class SqliteEventRepository : IEventRepository
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
 
-        string? contentId = null;
+        string? contentId;
+        DateOnly localDate;
         await using (var findCmd = conn.CreateCommand())
         {
             findCmd.Transaction = tx;
-            findCmd.CommandText = "SELECT content_id FROM events WHERE id = $id;";
+            findCmd.CommandText = "SELECT content_id, local_date FROM events WHERE id = $id;";
             findCmd.Parameters.AddWithValue("$id", eventId);
-            var scalar = await findCmd.ExecuteScalarAsync(ct);
-            if (scalar is null)
+            await using var reader = await findCmd.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
             {
                 return false;
             }
 
-            contentId = scalar as string;
+            contentId = reader.IsDBNull(0) ? null : reader.GetString(0);
+            localDate = DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
 
         await using (var delCmd = conn.CreateCommand())
@@ -307,21 +311,42 @@ public sealed class SqliteEventRepository : IEventRepository
             await delCmd.ExecuteNonQueryAsync(ct);
         }
 
-        if (!string.IsNullOrEmpty(contentId))
+        string? releasedFile = null;
+        if (contentId is not null)
         {
-            await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
+            (_, releasedFile) = await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
         }
 
+        await ReportEvidenceDeletions.InvalidateDateAsync(tx, localDate, ct);
         await tx.CommitAsync(ct);
+        if (releasedFile is not null)
+        {
+            AesGcmMediaStore.DeletePhysicalBlobQuietly(releasedFile);
+        }
+
         return true;
     }
 
     public async Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct)
     {
-        var dateStr = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        var (deleted, releasedFiles) = await PurgeDateInTransactionAsync(tx, localDate, ct);
+        await ReportEvidenceDeletions.InvalidateDateAsync(tx, localDate, ct);
+        await tx.CommitAsync(ct);
+        foreach (var fullPath in releasedFiles)
+        {
+            AesGcmMediaStore.DeletePhysicalBlobQuietly(fullPath);
+        }
 
+        return deleted;
+    }
+
+    internal async Task<(int Deleted, IReadOnlyList<string> ReleasedFiles)> PurgeDateInTransactionAsync(
+        SqliteTransaction tx, DateOnly localDate, CancellationToken ct)
+    {
+        var dateStr = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var conn = tx.Connection!;
         var contentIds = new List<string>();
         await using (var findCmd = conn.CreateCommand())
         {
@@ -344,13 +369,17 @@ public sealed class SqliteEventRepository : IEventRepository
             deleted = await delCmd.ExecuteNonQueryAsync(ct);
         }
 
+        var releasedFiles = new List<string>();
         foreach (var contentId in contentIds)
         {
-            await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
+            var (_, fullPath) = await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
+            if (fullPath is not null)
+            {
+                releasedFiles.Add(fullPath);
+            }
         }
 
-        await tx.CommitAsync(ct);
-        return deleted;
+        return (deleted, releasedFiles);
     }
 
     private static async Task InsertEventRowAsync(

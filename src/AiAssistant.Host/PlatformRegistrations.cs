@@ -1,3 +1,4 @@
+using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Configuration;
 using AiAssistant.LocalApi;
@@ -31,18 +32,20 @@ internal static class PlatformRegistrations
 {
     internal static void RegisterWindows(IServiceCollection services, IClock clock, IKeyStore keyStore, string dataDirectory)
     {
-        var screenCapture = new WindowsScreenCapture(clock);
-        var windowSource = new WindowsWindowActivitySource(clock, screenCapture);
         var fileSource = new WhitelistedFileActivitySource(clock);
         var processPath = Environment.ProcessPath;
         var executableCommand = string.IsNullOrWhiteSpace(processPath) ? "AiAssistant.Host" : $"\"{processPath}\"";
         var autoStart = new WindowsAutoStartService(executableCommand);
         var audioCaptureFactory = new WindowsAudioCaptureFactory(clock);
 
-        services.AddSingleton<IScreenCapture>(screenCapture);
-        services.AddSingleton<IWindowActivitySource>(windowSource);
+        services.AddSingleton<IScreenCapture>(provider => new WindowsScreenCapture(
+            clock,
+            provider.GetRequiredService<PrivacyBlacklistPolicy>()));
+        services.AddSingleton<IWindowActivitySource>(provider => new WindowsWindowActivitySource(
+            clock,
+            provider.GetRequiredService<IScreenCapture>()));
         services.AddSingleton<IFileActivitySource>(fileSource);
-        services.AddSingleton<ICaptureSource>(windowSource);
+        services.AddSingleton<ICaptureSource>(provider => provider.GetRequiredService<IWindowActivitySource>());
         services.AddSingleton<ICaptureSource>(fileSource);
         services.AddSingleton<IAutoStartService>(autoStart);
         services.AddSingleton<IAudioCaptureFactory>(audioCaptureFactory);
@@ -71,8 +74,8 @@ internal static class PlatformRegistrations
             // Voice readiness is owned by the voice stack; read it lazily so every refresh is live.
             var voice = provider.GetService<IVoiceSession>();
             return new WindowsCapabilityProvider(
-                screenCapture,
-                windowSource,
+                provider.GetRequiredService<IScreenCapture>(),
+                provider.GetRequiredService<IWindowActivitySource>(),
                 fileSource,
                 provider.GetRequiredService<ITextExtractor>(),
                 keyStore,

@@ -17,3 +17,6 @@ public sealed class SchemaMigrationException(string message, Exception? innerExc
 
 public sealed class PlatformPermissionException(string message, Exception? innerException = null)
     : AiAssistantDomainException(message, innerException);
+
+public sealed class ReportEvidenceDeletedException()
+    : AiAssistantDomainException("报表生成期间有证据被删除，已放弃保存报表。");

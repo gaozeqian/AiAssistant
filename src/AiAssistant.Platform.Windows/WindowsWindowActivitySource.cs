@@ -38,7 +38,7 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
         var title = copied > 0 ? new string(titleBuffer, 0, copied).Trim() : string.Empty;
 
         _ = Win32Native.GetWindowThreadProcessId(hwnd, out var pid);
-        var appName = TryResolveProcessName((int)pid);
+        var appName = TryResolveProcessName(pid) ?? "Unknown";
         if (string.IsNullOrWhiteSpace(title) && string.Equals(appName, "Unknown", StringComparison.Ordinal))
         {
             return Task.FromResult<CapturedSample?>(null);
@@ -145,21 +145,22 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
-    private static string TryResolveProcessName(int pid)
+    internal static string? TryResolveProcessName(uint pid)
     {
-        if (pid <= 0)
+        if (pid == 0 || pid > int.MaxValue)
         {
-            return "Unknown";
+            return null;
         }
 
         try
         {
-            using var proc = Process.GetProcessById(pid);
-            return string.IsNullOrWhiteSpace(proc.ProcessName) ? "Unknown" : proc.ProcessName;
+            using var proc = Process.GetProcessById((int)pid);
+            var name = proc.ProcessName;
+            return string.IsNullOrWhiteSpace(name) ? null : name;
         }
         catch
         {
-            return "Unknown";
+            return null;
         }
     }
 }

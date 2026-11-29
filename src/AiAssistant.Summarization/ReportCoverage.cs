@@ -34,6 +34,69 @@ internal static class ReportCoverage
     internal static string Snippet(ActivityEvent item, int limit) =>
         SingleLine(string.IsNullOrWhiteSpace(item.Summary) ? item.ExtractedText : item.Summary, limit);
 
+    // Include all events whenever they fit. Batch by the full prompt budget (including margins
+    // for context/counts) so the model gateway cannot silently drop the end of a batch.
+    internal static ReportInputBatch[] BuildBatches(IEnumerable<ActivityEvent> events)
+    {
+        const int batchBudget = 7_000;
+        var result = new List<ReportInputBatch>();
+        var items = new List<ActivityEvent>();
+        var text = new StringBuilder();
+        foreach (var item in events.Where(item => item.Source != SourceKind.SystemControl))
+        {
+            var row = FormattableString.Invariant($"- {item.Timestamp.LocalDate:yyyy-MM-dd} {Label(item)} [{SingleLine(item.Id, 75)}] {SingleLine(item.AppName, 60)} | {SingleLine(item.WindowTitle, 120)} | {Snippet(item, 230)}");
+            if (items.Count > 0 && text.Length + row.Length + 2 > batchBudget)
+            {
+                result.Add(new ReportInputBatch(items.ToArray(), text.ToString()));
+                items.Clear();
+                text.Clear();
+            }
+
+            items.Add(item);
+            text.AppendLine(row);
+        }
+
+        if (items.Count > 0)
+        {
+            result.Add(new ReportInputBatch(items.ToArray(), text.ToString()));
+        }
+
+        return result.ToArray();
+    }
+
+    internal static ReportInputCoverage Measure(IReadOnlyList<ActivityEvent> events, int submitted, int summarized, int failed)
+    {
+        var activity = events.Where(item => item.Source != SourceKind.SystemControl).ToArray();
+        return new ReportInputCoverage(activity.Length, submitted, summarized,
+            activity.Count(item => string.IsNullOrWhiteSpace(item.Summary) && string.IsNullOrWhiteSpace(item.ExtractedText)),
+            activity.Count(item => item.WindowTitle.Length > 120 ||
+                (string.IsNullOrWhiteSpace(item.Summary) ? item.ExtractedText?.Length : item.Summary.Length) > 230), failed);
+    }
+
+    internal static async Task<bool> CanSummarizeAsync(IModelGateway model, CancellationToken ct)
+    {
+        if (model.Capability.IsOperational)
+        {
+            return true;
+        }
+
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probe.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            return (await model.ProbeAsync(probe.Token)).ChatAvailable;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Summarization.ReportCoverage.Probe", ex);
+            return false;
+        }
+    }
+
+    internal static void AppendModelCoverage(StringBuilder builder, ReportInputCoverage coverage) =>
+        builder.AppendLine(CultureInfo.InvariantCulture,
+            $"- 活动证据 {coverage.EvidenceEvents} 条；提交模型 {coverage.SubmittedEvents} 条，获得批次摘要 {coverage.SummarizedEvents} 条；无正文 {coverage.WithoutText} 条、来源标题/正文超出单条预算 {coverage.TruncatedText} 条、摘要失败批次 {coverage.FailedBatches} 个。批次成功不代表每条记录都出现在叙述里。");
+
     internal static ActivityEvent[] Representatives(IReadOnlyList<ActivityEvent> ordered, int limit)
     {
         var candidates = ordered.Where(item => item.Source != SourceKind.SystemControl)
@@ -73,10 +136,17 @@ internal static class ReportCoverage
         }
 
         foreach (var item in events.Where(item => item.Source == SourceKind.SystemControl &&
-                     item.WindowTitle is "CapturePaused" or "CaptureResumed"))
+                     (item.WindowTitle is "CapturePaused" or "CaptureResumed" ||
+                      item.Metadata.TryGetValue(CaptureGapMetadata.Title, out var title) && IsGapMarker(title))))
         {
+            var label = item.WindowTitle switch
+            {
+                "CapturePaused" => "采集暂停",
+                "CaptureResumed" => "采集恢复",
+                _ => DescribeGap(item)
+            };
             output.AppendLine(CultureInfo.InvariantCulture,
-                $"- {Label(item)} **{(item.WindowTitle == "CapturePaused" ? "采集暂停" : "采集恢复")}**（记录 `{MarkdownText(item.Id, 80)}`）");
+                $"- {Label(item)} **{label}**（记录 `{MarkdownText(item.Id, 80)}`）");
         }
     }
 
@@ -101,4 +171,21 @@ internal static class ReportCoverage
         .Replace(">", "&gt;", StringComparison.Ordinal).Replace("[", "&#91;", StringComparison.Ordinal)
         .Replace("]", "&#93;", StringComparison.Ordinal).Replace("`", "'", StringComparison.Ordinal)
         .Replace("|", "\\|", StringComparison.Ordinal);
+
+    private static bool IsGapMarker(string title) =>
+        string.Equals(title, CaptureGapMetadata.Title, StringComparison.OrdinalIgnoreCase);
+
+    private static string DescribeGap(ActivityEvent item)
+    {
+        var reason = item.Metadata.GetValueOrDefault(CaptureGapMetadata.Reason) ?? "未知";
+        var count = item.Metadata.GetValueOrDefault(CaptureGapMetadata.Count) ?? "?";
+        var first = item.Metadata.GetValueOrDefault(CaptureGapMetadata.FirstUtc);
+        var last = item.Metadata.GetValueOrDefault(CaptureGapMetadata.LastUtc);
+        var range = first is not null && last is not null
+            ? $"{Label(item)}（{MarkdownText(first, 40)} 至 {MarkdownText(last, 40)}）"
+            : Label(item);
+        return $"采集诊断：{MarkdownText(reason, 60)}，影响样本 {MarkdownText(count, 16)} 条；时段 {range}";
+    }
 }
+
+internal sealed record ReportInputBatch(ActivityEvent[] Events, string Text);

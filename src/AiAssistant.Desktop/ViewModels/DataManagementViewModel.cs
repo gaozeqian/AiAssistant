@@ -113,6 +113,8 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
     /// <summary>Raised after a restore is staged so the shell can restart into the new data set.</summary>
     public event EventHandler? RestartRequested;
 
+    internal event EventHandler<bool>? ReportPurgeStateChanged;
+
     /// <summary>Save-file dialog, wired by the shell after the window exists.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
 
@@ -769,12 +771,13 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await RunAsync(async ct =>
+        var date = ResolveDate();
+        await RunDeletionAsync(async ct =>
         {
-            var result = await _deletion.PurgeDateAsync(ResolveDate(), ct);
+            var result = await _deletion.PurgeDateAsync(date, ct);
             DeleteStatusMessage = string.Create(
                 CultureInfo.InvariantCulture,
-                $"已删除 {ResolveDate():yyyy-MM-dd}：事件 {result.EventsDeleted} 条、日报 {result.ReportsDeleted} 份、任务 {result.JobsDeleted} 个。");
+                $"已删除 {date:yyyy-MM-dd}：事件 {result.EventsDeleted} 条、报告 {result.ReportsDeleted} 份、任务 {result.JobsDeleted} 个。");
         });
     }
 
@@ -791,12 +794,12 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await RunAsync(async ct =>
+        await RunDeletionAsync(async ct =>
         {
             var result = await _deletion.PurgeAllAsync(ct);
             DeleteStatusMessage = string.Create(
                 CultureInfo.InvariantCulture,
-                $"已清空本地数据：事件 {result.EventsDeleted} 条、媒体 {result.MediaFilesDeleted} 个、日报 {result.ReportsDeleted} 份、语音日志 {result.VoiceCommandsDeleted} 条。");
+                $"已清空本地数据：事件 {result.EventsDeleted} 条、媒体 {result.MediaFilesDeleted} 个、报告 {result.ReportsDeleted} 份、语音日志 {result.VoiceCommandsDeleted} 条。");
         });
     }
 
@@ -849,14 +852,15 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
     }
 
     private DateOnly ResolveDate() =>
-        DateOnly.FromDateTime((SelectedDate ?? _clock.LocalNow).LocalDateTime);
+        DateOnly.FromDateTime((SelectedDate ?? _clock.LocalNow).Date);
 
-    private async Task RunAsync(Func<CancellationToken, Task> action)
+    private async Task RunDeletionAsync(Func<CancellationToken, Task> action)
     {
         IsDeleting = true;
         DeleteErrorMessage = string.Empty;
         try
         {
+            ReportPurgeStateChanged?.Invoke(this, true);
             await action(CancellationToken.None);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
@@ -866,6 +870,7 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            ReportPurgeStateChanged?.Invoke(this, false);
             SetPending(PendingAction.None);
             IsDeleting = false;
         }

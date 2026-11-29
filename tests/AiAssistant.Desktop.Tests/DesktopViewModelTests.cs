@@ -340,15 +340,23 @@ public sealed partial class DesktopViewModelTests
     {
         private readonly List<DailyReport> _reports = [];
 
+        public Func<IReadOnlyList<DailyReport>, Task<IReadOnlyList<DailyReport>>>? NextList { get; set; }
+
+        public void Purge(DateOnly? date) => _reports.RemoveAll(report => date is null || report.LocalDate == date);
+
         public Task<DailyReport?> GetLatestAsync(DateOnly localDate, CancellationToken ct) =>
             Task.FromResult(_reports.Where(report => report.LocalDate == localDate)
                 .OrderByDescending(report => report.Version)
                 .FirstOrDefault());
 
-        public Task<IReadOnlyList<DailyReport>> ListVersionsAsync(DateOnly localDate, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<DailyReport>>(_reports.Where(report => report.LocalDate == localDate)
-                .OrderByDescending(report => report.Version)
-                .ToArray());
+        public Task<IReadOnlyList<DailyReport>> ListVersionsAsync(DateOnly localDate, CancellationToken ct)
+        {
+            var snapshot = _reports.Where(report => report.LocalDate == localDate)
+                .OrderByDescending(report => report.Version).ToArray();
+            var next = NextList;
+            NextList = null;
+            return next?.Invoke(snapshot) ?? Task.FromResult<IReadOnlyList<DailyReport>>(snapshot);
+        }
 
         public Task<DailyReport> AppendAsync(
             DateOnly localDate,
@@ -494,20 +502,28 @@ public sealed partial class DesktopViewModelTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FakeDataDeletionService : IDataDeletionService
+    private sealed class FakeDataDeletionService(Func<DateOnly?, Task>? purge = null) : IDataDeletionService
     {
         public int Calls { get; private set; }
 
-        public Task<DataDeletionResult> PurgeDateAsync(DateOnly localDate, CancellationToken ct)
+        public async Task<DataDeletionResult> PurgeDateAsync(DateOnly localDate, CancellationToken ct)
         {
             Calls++;
-            return Task.FromResult(new DataDeletionResult(1, 1, 1, 0, 1));
+            if (purge is not null)
+            {
+                await purge(localDate);
+            }
+            return new DataDeletionResult(1, 1, 1, 0, 1);
         }
 
-        public Task<DataDeletionResult> PurgeAllAsync(CancellationToken ct)
+        public async Task<DataDeletionResult> PurgeAllAsync(CancellationToken ct)
         {
             Calls++;
-            return Task.FromResult(new DataDeletionResult(2, 2, 2, 2, 2));
+            if (purge is not null)
+            {
+                await purge(null);
+            }
+            return new DataDeletionResult(2, 2, 2, 2, 2);
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using AiAssistant.Application.Ports;
+using AiAssistant.Storage.Media;
 using Microsoft.Data.Sqlite;
 
 namespace AiAssistant.Storage.Sqlite;
@@ -11,9 +12,9 @@ namespace AiAssistant.Storage.Sqlite;
 public sealed class DataDeletionService : IDataDeletionService
 {
     private readonly EncryptedSqliteConnectionFactory _connectionFactory;
-    private readonly IEventRepository _events;
+    private readonly SqliteEventRepository _events;
 
-    public DataDeletionService(EncryptedSqliteConnectionFactory connectionFactory, IEventRepository events)
+    public DataDeletionService(EncryptedSqliteConnectionFactory connectionFactory, SqliteEventRepository events)
     {
         ArgumentNullException.ThrowIfNull(connectionFactory);
         ArgumentNullException.ThrowIfNull(events);
@@ -31,24 +32,18 @@ public sealed class DataDeletionService : IDataDeletionService
 
     private async Task<DataDeletionResult> PurgeDateCoreAsync(DateOnly localDate, CancellationToken ct)
     {
-        var date = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var eventsDeleted = await _events.PurgeDateAsync(localDate, ct);
-
         await using var connection = await _connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-        var reports = await ExecuteAsync(connection, tx, "DELETE FROM daily_reports WHERE local_date = $date;", date, ct);
-        // 周报跨越 7 天：只要区间覆盖该日期，就说明它包含这一天的数据，必须一并删除。
-        reports += await ExecuteAsync(
-            connection,
-            tx,
-            "DELETE FROM weekly_reports WHERE week_start <= $date AND week_end >= $date;",
-            date,
-            ct);
-        var jobs = await ExecuteAsync(connection, tx, "DELETE FROM report_jobs WHERE target_date = $date;", date, ct);
+        var (eventsDeleted, releasedFiles) = await _events.PurgeDateInTransactionAsync(tx, localDate, ct);
+        var (reports, jobs) = await ReportEvidenceDeletions.InvalidateDateAsync(tx, localDate, ct);
         await tx.CommitAsync(ct);
-        await CheckpointAsync(connection, ct);
+        foreach (var fullPath in releasedFiles)
+        {
+            AesGcmMediaStore.DeletePhysicalBlobQuietly(fullPath);
+        }
 
-        return new DataDeletionResult(eventsDeleted, reports, jobs, 0, 0);
+        await CheckpointAsync(connection, ct);
+        return new DataDeletionResult(eventsDeleted, reports, jobs, 0, releasedFiles.Count);
     }
 
     public Task<DataDeletionResult> PurgeAllAsync(CancellationToken ct) =>
@@ -71,14 +66,15 @@ public sealed class DataDeletionService : IDataDeletionService
             voiceCommands = await CountAsync(connection, tx, "SELECT COUNT(*) FROM voice_commands;", ct);
             mediaRefs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM content_refs;", ct);
 
-            await ExecuteAsync(connection, tx, "DELETE FROM event_vectors;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM events;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM content_refs;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM daily_reports;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM weekly_reports;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM report_jobs;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM voice_commands;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM vector_index_meta;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM event_vectors;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM events;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM content_refs;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM daily_reports;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM weekly_reports;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM report_jobs;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM voice_commands;", ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM vector_index_meta;", ct);
+            await ReportEvidenceDeletions.InvalidateAllAsync(tx, ct);
             await tx.CommitAsync(ct);
             await CheckpointAsync(connection, ct);
         }
@@ -138,21 +134,11 @@ public sealed class DataDeletionService : IDataDeletionService
         return result is null or DBNull ? 0 : Convert.ToInt32(result, CultureInfo.InvariantCulture);
     }
 
-    private static async Task<int> ExecuteAsync(
-        SqliteConnection connection,
-        SqliteTransaction tx,
-        string sql,
-        string? date,
-        CancellationToken ct)
+    private static async Task ExecuteAsync(SqliteConnection connection, SqliteTransaction tx, string sql, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = tx;
         command.CommandText = sql;
-        if (date is not null)
-        {
-            command.Parameters.AddWithValue("$date", date);
-        }
-
-        return await command.ExecuteNonQueryAsync(ct);
+        await command.ExecuteNonQueryAsync(ct);
     }
 }

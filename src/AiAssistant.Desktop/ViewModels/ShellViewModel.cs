@@ -56,6 +56,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         if (Data is not null)
         {
             Data.RestartRequested += OnDataRestartRequested;
+            Data.ReportPurgeStateChanged += OnReportPurgeStateChanged;
         }
     }
 
@@ -256,7 +257,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 await Diagnostics.RefreshCommand.ExecuteAsync(null);
                 break;
             case ShellSection.Reports:
-                await Reports.RefreshCommand.ExecuteAsync(null);
+                await Reports.ActiveRefreshCommand.ExecuteAsync(null);
                 break;
             default:
                 await Timeline.RefreshCommand.ExecuteAsync(null);
@@ -286,6 +287,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         if (Data is not null)
         {
             Data.RestartRequested -= OnDataRestartRequested;
+            Data.ReportPurgeStateChanged -= OnReportPurgeStateChanged;
         }
 
         Timeline.Dispose();
@@ -376,4 +378,6 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private void OnRestartRequested() => RestartRequested?.Invoke();
 
     private void OnDataRestartRequested(object? sender, EventArgs e) => RunOnUiThread(() => RestartRequested?.Invoke());
+
+    private void OnReportPurgeStateChanged(object? sender, bool isPurging) => Reports.SetPurgeInProgress(isPurging);
 }

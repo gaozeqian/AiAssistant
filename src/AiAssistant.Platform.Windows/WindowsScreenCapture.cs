@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.ValueObjects;
 
@@ -11,8 +12,11 @@ namespace AiAssistant.Platform.Windows;
 /// display, and encodes PNG in memory. The display hosting the foreground window is flagged so the window
 /// activity record keeps its context while the remaining monitors still get their own record.
 /// </summary>
-public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
+public sealed class WindowsScreenCapture(IClock clock, PrivacyBlacklistPolicy blacklistPolicy) : IScreenCapture
 {
+    private readonly WindowsScreenCapturePrivacyGuard _privacyGuard = new(
+        blacklistPolicy, WindowsScreenCapturePrivacyGuard.EnumerateVisibleWindows);
+
     public CapabilityState Capability => OperatingSystem.IsWindows()
         ? CapabilityState.Supported(CapabilityKind.ScreenCapture, "Win32 GDI 逐显示器截图（PNG + 感知哈希）")
         : CapabilityState.Unavailable(CapabilityKind.ScreenCapture, "Windows 屏幕采集仅在 Windows 主机可用");
@@ -31,14 +35,27 @@ public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
             return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
         }
 
+        var initialPatterns = blacklistPolicy.GetEffectivePatterns();
         var frames = new List<ScreenCaptureFrame>(monitors.Count);
         foreach (var monitor in monitors)
         {
-            var frame = CaptureMonitor(monitor);
+            ct.ThrowIfCancellationRequested();
+            var frame = CaptureMonitor(monitor, ct, out var privacyBlocked);
+            if (privacyBlocked)
+            {
+                return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+            }
+
             if (frame is not null)
             {
                 frames.Add(frame);
             }
+        }
+
+        // 策略在这一轮中变动时，不发布任何已采集帧。
+        if (!initialPatterns.SequenceEqual(blacklistPolicy.GetEffectivePatterns(), StringComparer.OrdinalIgnoreCase))
+        {
+            frames.Clear();
         }
 
         return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>(frames);
@@ -113,8 +130,9 @@ public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
         return string.IsNullOrEmpty(digits) ? deviceName : digits;
     }
 
-    private ScreenCaptureFrame? CaptureMonitor(MonitorTarget monitor)
+    private ScreenCaptureFrame? CaptureMonitor(MonitorTarget monitor, CancellationToken ct, out bool privacyBlocked)
     {
+        privacyBlocked = false;
         var srcWidth = monitor.Bounds.Width;
         var srcHeight = monitor.Bounds.Height;
         if (srcWidth <= 0 || srcHeight <= 0)
@@ -170,14 +188,15 @@ public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
             {
                 _ = Win32Native.SetBrushOrgEx(memDc, 0, 0, 0);
             }
-            // The desktop DC spans the virtual screen, so a monitor left/above the primary has
-            // negative source coordinates; StretchBlt accepts them relative to the primary origin.
-            var ok = Win32Native.StretchBlt(
-                memDc, 0, 0, targetWidth, targetHeight,
-                screenDc, monitor.Bounds.Left, monitor.Bounds.Top, srcWidth, srcHeight,
-                Win32Native.Srccopy);
-
-            if (!ok)
+            // 检查尽量贴近像素复制，后置复查仍无法发现只在两次枚举之间短暂出现的窗口。
+            var result = _privacyGuard.TryCopyPixels(
+                () => Win32Native.StretchBlt(
+                    memDc, 0, 0, targetWidth, targetHeight,
+                    screenDc, monitor.Bounds.Left, monitor.Bounds.Top, srcWidth, srcHeight,
+                    Win32Native.Srccopy) && Win32Native.GdiFlush(),
+                ct);
+            privacyBlocked = result == WindowsScreenCapturePrivacyGuard.CopyResult.Blocked;
+            if (result != WindowsScreenCapturePrivacyGuard.CopyResult.Copied)
             {
                 return null;
             }

@@ -20,7 +20,7 @@ public sealed class BoundedCaptureCoordinatorTests
     {
         private readonly List<ActivityEvent> _events = [];
         private readonly Lock _sync = new();
-        public TimeSpan SimulatedWriteDelay { get; set; } = TimeSpan.Zero;
+        public Func<IReadOnlyList<ActivityEvent>, CancellationToken, Task>? BeforeAppend { get; init; }
 
         public IReadOnlyList<ActivityEvent> Snapshot()
         {
@@ -32,9 +32,9 @@ public sealed class BoundedCaptureCoordinatorTests
 
         public async Task AppendBatchAsync(IReadOnlyList<ActivityEvent> events, CancellationToken ct)
         {
-            if (SimulatedWriteDelay > TimeSpan.Zero)
+            if (BeforeAppend is not null)
             {
-                await Task.Delay(SimulatedWriteDelay, ct);
+                await BeforeAppend(events, ct);
             }
 
             lock (_sync)
@@ -217,44 +217,135 @@ public sealed class BoundedCaptureCoordinatorTests
     }
 
     [Fact]
-    public async Task OverloadBackpressure_CapsQueueDepth_AndNeverStarvesControlCommands()
+    public async Task BoundedBackpressure_PausePreservesAcceptedSamplesAndRejectsWaiters()
     {
         var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var repo = new InMemoryEventRepository
         {
-            SimulatedWriteDelay = TimeSpan.FromMilliseconds(35)
+            BeforeAppend = async (events, ct) =>
+            {
+                if (events[0].WindowTitle == "inflight")
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+            }
         };
-
         await using var coordinator = new BoundedCaptureCoordinator(
-            [],
-            new FakeTextExtractor(),
-            repo,
-            new PrivacyBlacklistPolicy(),
-            clock,
-            new CapturePipelineOptions { BoundedQueueCapacity = 4 },
+            [], new FakeTextExtractor(), repo, new PrivacyBlacklistPolicy(), clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 1, ShutdownDrainTimeout = TimeSpan.FromSeconds(2) },
             NullLogger<BoundedCaptureCoordinator>.Instance);
+        var ct = CancellationToken.None;
+        await coordinator.StartAsync(ct);
+        await coordinator.SubmitSampleAsync(Sample(clock, "inflight"), ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.SubmitSampleAsync(Sample(clock, "accepted"), ct);
+        var waiting = coordinator.SubmitSampleAsync(Sample(clock, "waiting"), ct);
+        Assert.False(waiting.IsCompleted);
+        await coordinator.SubmitSampleAsync(Sample(clock, "secret overload title"), ct);
+        Assert.Equal(1, coordinator.GetMetricsSnapshot().QueuedDataItems);
+        Assert.Equal(1, coordinator.GetMetricsSnapshot().DroppedByOverload);
 
-        await coordinator.StartAsync(CancellationToken.None);
-
-        // Flood 40 distinct samples into a capacity-4 bounded channel
-        for (var i = 0; i < 40; i++)
-        {
-            clock.UtcNow = clock.UtcNow.AddMilliseconds(50);
-            await coordinator.SubmitSampleAsync(
-                new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "App", $"Doc-{i}"),
-                CancellationToken.None);
-        }
-
-        var midSnapshot = coordinator.GetMetricsSnapshot();
-        Assert.True(midSnapshot.QueuedDataItems <= 4);
-        Assert.True(midSnapshot.DroppedByOverload > 0);
-
-        // High-priority control command (Pause) must complete promptly even while consumer was busy!
-        using var pauseCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        await coordinator.PauseAsync("Emergency pause under load", pauseCts.Token);
-
+        var pause = coordinator.PauseAsync("pause", ct);
         Assert.True(coordinator.IsPaused);
-        Assert.True(coordinator.GetMetricsSnapshot().ControlCommandsProcessed >= 1);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.SubmitSampleAsync(Sample(clock, "paused"), ct);
+        clock.UtcNow = clock.UtcNow.AddMinutes(1);
+        var resume = coordinator.ResumeAsync(ct);
+        release.TrySetResult();
+        await Task.WhenAll(pause, resume).WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.DisposeAsync();
+
+        Assert.Equal(["inflight", "accepted"], repo.Snapshot().Where(e => e.Source != SourceKind.SystemControl).Select(e => e.WindowTitle));
+        var accepted = Assert.Single(repo.Snapshot(), e => e.WindowTitle == "accepted");
+        Assert.Null(accepted.ExtractedText);
+        Assert.Equal(["CapturePaused", "CaptureResumed", "accepted"], repo.Snapshot()
+            .Where(e => e.WindowTitle is "CapturePaused" or "CaptureResumed" or "accepted").Select(e => e.WindowTitle));
+        AssertGap(repo, CaptureGapMetadata.Overload, 1);
+    }
+
+    [Fact]
+    public async Task Shutdown_DrainsAcceptedBacklogAndCountsUnacceptedWaiter()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repo = new InMemoryEventRepository
+        {
+            BeforeAppend = async (events, ct) =>
+            {
+                if (events[0].WindowTitle == "first")
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+            }
+        };
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [], new FakeTextExtractor(), repo, new PrivacyBlacklistPolicy(), clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 2, ShutdownDrainTimeout = TimeSpan.FromSeconds(2) },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+        var ct = CancellationToken.None;
+        await coordinator.StartAsync(ct);
+        await coordinator.SubmitSampleAsync(Sample(clock, "first"), ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.SubmitSampleAsync(Sample(clock, "second"), ct);
+        await coordinator.SubmitSampleAsync(Sample(clock, "third"), ct);
+        var waiting = coordinator.SubmitSampleAsync(Sample(clock, "waiting"), ct);
+        Assert.False(waiting.IsCompleted);
+        var stop = coordinator.DisposeAsync().AsTask();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["first", "second", "third"], repo.Snapshot().Where(e => e.Source != SourceKind.SystemControl).Select(e => e.WindowTitle));
+        Assert.Equal(0, coordinator.GetMetricsSnapshot().QueuedDataItems);
+        Assert.Equal(1, coordinator.GetMetricsSnapshot().DroppedByShutdown);
+        Assert.Equal(0, coordinator.GetMetricsSnapshot().UnconfirmedAtShutdown);
+        AssertGap(repo, CaptureGapMetadata.Shutdown, 1);
+    }
+
+    [Fact]
+    public async Task ShutdownDeadline_DistinguishesQueuedLossFromUnconfirmedWrite()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repo = new InMemoryEventRepository
+        {
+            BeforeAppend = async (events, _) =>
+            {
+                if (events[0].WindowTitle == "blocked")
+                {
+                    entered.TrySetResult();
+                    await release.Task;
+                }
+            }
+        };
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [], new FakeTextExtractor(), repo, new PrivacyBlacklistPolicy(), clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 1, ShutdownDrainTimeout = TimeSpan.FromMilliseconds(100) },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+        var ct = CancellationToken.None;
+        await coordinator.StartAsync(ct);
+        await coordinator.SubmitSampleAsync(Sample(clock, "blocked"), ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.SubmitSampleAsync(Sample(clock, "discarded"), ct);
+        try
+        {
+            await coordinator.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Equal(1, coordinator.GetMetricsSnapshot().DroppedByShutdown);
+            Assert.Equal(1, coordinator.GetMetricsSnapshot().UnconfirmedAtShutdown);
+            AssertGap(repo, CaptureGapMetadata.Shutdown, 1);
+            AssertGap(repo, CaptureGapMetadata.ShutdownUnconfirmed, 1);
+            Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "discarded");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     [Fact]
@@ -357,18 +448,158 @@ public sealed class BoundedCaptureCoordinatorTests
         await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY2", "显示器 B", 2UL, roundA), CancellationToken.None);
         await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY3", "显示器 C", 3UL, roundA), CancellationToken.None);
 
-        await WaitUntilAsync(() => repo.Snapshot().Count == 3);
+        await WaitUntilAsync(() => repo.Snapshot().Count(evt => evt.Source != SourceKind.SystemControl) == 3);
         Assert.Equal(1, extractor.CallCount);
         Assert.All(repo.Snapshot(), evt => Assert.Null(evt.ExtractedText));
 
         // 新一轮预算重新计时：新轮次的第一块屏仍会尝试提取。
         var roundB = Guid.NewGuid().ToString("N");
         await coordinator.SubmitSampleAsync(DisplaySample(clock, "DISPLAY4", "显示器 D", 4UL, roundB), CancellationToken.None);
-        await WaitUntilAsync(() => repo.Snapshot().Count == 4);
+        await WaitUntilAsync(() => repo.Snapshot().Count(evt => evt.Source != SourceKind.SystemControl) == 4);
         Assert.Equal(2, extractor.CallCount);
+        Assert.Equal(4, coordinator.GetMetricsSnapshot().FailedTextExtraction);
 
         // 超时仍然可见，但一轮只有一次，不再是每帧两条路径各刷一遍。
         Assert.Equal(2, logger.Warnings.Count(message => message.Contains("Text extraction timed out", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Faults_AreCountedEvenIfDiagnosticWritesFail(bool rejectGapWrites)
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository
+        {
+            BeforeAppend = (events, _) => events.Any(e => e.WindowTitle == "private failed write" ||
+                (rejectGapWrites && e.WindowTitle == CaptureGapMetadata.Title))
+                ? throw new IOException("private repository details")
+                : Task.CompletedTask
+        };
+        var logger = new CapturingLogger<BoundedCaptureCoordinator>();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [new FaultedSource()], new FailingTextExtractor(), repo, new PrivacyBlacklistPolicy(), clock,
+            new CapturePipelineOptions(), logger);
+        var ct = CancellationToken.None;
+        await coordinator.StartAsync(ct);
+        await WaitUntilAsync(() => coordinator.GetMetricsSnapshot().FailedSources == 1);
+        await coordinator.SubmitSampleAsync(Sample(clock, "private failed write") with { ExtractedText = "private payload" }, ct);
+        await coordinator.SubmitSampleAsync(Sample(clock, "raw survives"), ct);
+        await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "raw survives"));
+        await coordinator.DisposeAsync();
+
+        var metrics = coordinator.GetMetricsSnapshot();
+        Assert.Equal(1, metrics.FailedPersistence);
+        Assert.Equal(1, metrics.FailedSources);
+        Assert.Equal(1, metrics.FailedTextExtraction);
+        Assert.All(logger.Warnings, warning => Assert.DoesNotContain("private", warning, StringComparison.Ordinal));
+        var activity = Assert.Single(repo.Snapshot(), e => e.Source != SourceKind.SystemControl);
+        Assert.Equal("raw survives", activity.WindowTitle);
+        Assert.Null(activity.ExtractedText);
+        if (rejectGapWrites)
+        {
+            Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == CaptureGapMetadata.Title);
+        }
+        else
+        {
+            AssertGap(repo, CaptureGapMetadata.PersistenceFailure, 1);
+            AssertGap(repo, CaptureGapMetadata.SourceFailure, 1);
+            AssertGap(repo, CaptureGapMetadata.TextExtractionFailure, 1);
+        }
+    }
+
+    [Fact]
+    public async Task Pause_CancelsOldSourceEnumerationAndNeverAcceptsLateOutput()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        var source = new LateSource(clock);
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [source], new FakeTextExtractor(), repo, new PrivacyBlacklistPolicy(), clock,
+            new CapturePipelineOptions { ShutdownDrainTimeout = TimeSpan.FromSeconds(2) },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+        var ct = CancellationToken.None;
+        await coordinator.StartAsync(ct);
+        var oldToken = await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            await coordinator.PauseAsync("pause", ct).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(oldToken.IsCancellationRequested);
+            clock.UtcNow = clock.UtcNow.AddMinutes(1);
+            await coordinator.ResumeAsync(ct).WaitAsync(TimeSpan.FromSeconds(5));
+            source.Release.TrySetResult();
+            await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "fresh"));
+        }
+        finally
+        {
+            source.Release.TrySetResult();
+        }
+
+        Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "late from old source");
+    }
+
+    private sealed class LateSource(FakeClock clock) : ICaptureSource
+    {
+        private int _runs;
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public SourceKind Kind => SourceKind.WindowActivity;
+        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.WindowActivity, "test");
+
+        public async IAsyncEnumerable<CapturedSample> CaptureAsync(CaptureContext context,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _runs) == 1)
+            {
+                Started.TrySetResult(ct);
+                await Release.Task;
+                yield return Sample(clock, "late from old source");
+            }
+            else
+            {
+                yield return Sample(clock, "fresh");
+            }
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FaultedSource : ICaptureSource
+    {
+        public SourceKind Kind => SourceKind.FileActivity;
+        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.FileActivity, "test");
+        public IAsyncEnumerable<CapturedSample> CaptureAsync(CaptureContext context, CancellationToken ct) =>
+            throw new IOException("private source details");
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FailingTextExtractor : ITextExtractor
+    {
+        public CapabilityState AccessibilityCapability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "test");
+        public CapabilityState OcrCapability => CapabilityState.Supported(CapabilityKind.Ocr, "test");
+        public Task<ExtractedTextResult> ExtractAsync(TextExtractionRequest request, CancellationToken ct) =>
+            throw new IOException("private text details");
+    }
+
+    private static CapturedSample Sample(FakeClock clock, string title) =>
+        new(((IClock)clock).Now(), SourceKind.WindowActivity, "App", title);
+
+    private static void AssertGap(InMemoryEventRepository repo, string reason, long count)
+    {
+        var gap = Assert.Single(repo.Snapshot(), e => e.WindowTitle == CaptureGapMetadata.Title &&
+            e.Metadata.GetValueOrDefault(CaptureGapMetadata.Reason) == reason);
+        Assert.Equal(SourceKind.SystemControl, gap.Source);
+        Assert.Equal(PrivacyLevel.LocalOnly, gap.Privacy);
+        Assert.Equal("AiAssistant", gap.AppName);
+        Assert.Null(gap.ExtractedText);
+        Assert.Null(gap.Summary);
+        Assert.Null(gap.MediaRef);
+        Assert.Equal(4, gap.Metadata.Count);
+        Assert.Equal(count.ToString(System.Globalization.CultureInfo.InvariantCulture), gap.Metadata[CaptureGapMetadata.Count]);
+        Assert.Equal(gap.Timestamp.OccurredAtUtc, DateTimeOffset.Parse(gap.Metadata[CaptureGapMetadata.FirstUtc],
+            System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(DateTimeOffset.Parse(gap.Metadata[CaptureGapMetadata.LastUtc],
+            System.Globalization.CultureInfo.InvariantCulture) >= gap.Timestamp.OccurredAtUtc);
     }
 
     private static CapturedSample DisplaySample(

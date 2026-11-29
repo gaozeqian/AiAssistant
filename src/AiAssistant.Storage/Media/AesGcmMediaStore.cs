@@ -135,6 +135,11 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
         var remaining = await DecrementRefInTransactionAsync(conn, tx, contentId, ct);
         await tx.CommitAsync(ct);
+        if (remaining.DeletedFullPath is { } fullPath)
+        {
+            DeletePhysicalBlobQuietly(fullPath);
+        }
+
         return remaining.RemainingCount;
     }
 
@@ -445,9 +450,7 @@ public sealed class AesGcmMediaStore : IMediaStore
             delCmd.CommandText = "DELETE FROM content_refs WHERE content_id = $id;";
             delCmd.Parameters.AddWithValue("$id", contentId);
             await delCmd.ExecuteNonQueryAsync(ct);
-            var fullPath = Path.Combine(_connectionFactory.Options.MediaDirectory, relativePath);
-            SecureEraseAndDelete(fullPath);
-            return (0, fullPath);
+            return (0, Path.Combine(_connectionFactory.Options.MediaDirectory, relativePath));
         }
 
         await using var updCmd = conn.CreateCommand();

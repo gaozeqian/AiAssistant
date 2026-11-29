@@ -7,4 +7,6 @@ namespace AiAssistant.Application.Ports;
 public interface IReportGenerationRunner
 {
     Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct);
+
+    bool CanRetrySummary(DailyReport report, DateTimeOffset now) => false;
 }

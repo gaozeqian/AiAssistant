@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Platform.Linux;
@@ -78,7 +79,7 @@ public sealed class WindowsPlatformAdapterTests : IDisposable
     public async Task WindowsScreenAndWindowAdapters_ExecuteSafelyOnCurrentHost()
     {
         var clock = new SystemClock();
-        await using var screenCapture = new WindowsScreenCapture(clock);
+        await using var screenCapture = new WindowsScreenCapture(clock, new PrivacyBlacklistPolicy());
         await using var windowSource = new WindowsWindowActivitySource(clock, screenCapture);
         var ocr = new FakeOcrRecognizer();
         var extractor = new WindowsTextExtractor(ocr);
@@ -168,7 +169,7 @@ public sealed class WindowsPlatformAdapterTests : IDisposable
             "命令识别模型资产未安装；可在「语音」页查看状态。");
 
         var capabilities = new WindowsCapabilityProvider(
-            new WindowsScreenCapture(clock),
+            new WindowsScreenCapture(clock, new PrivacyBlacklistPolicy()),
             new WindowsWindowActivitySource(clock),
             new WhitelistedFileActivitySource(clock),
             new WindowsTextExtractor(new FakeOcrRecognizer()),
@@ -187,7 +188,7 @@ public sealed class WindowsPlatformAdapterTests : IDisposable
         }
 
         var withoutVoice = new WindowsCapabilityProvider(
-            new WindowsScreenCapture(clock),
+            new WindowsScreenCapture(clock, new PrivacyBlacklistPolicy()),
             new WindowsWindowActivitySource(clock),
             new WhitelistedFileActivitySource(clock),
             new WindowsTextExtractor(),
@@ -207,7 +208,7 @@ public sealed class WindowsPlatformAdapterTests : IDisposable
         var clock = new SystemClock();
 
         var winCaps = new WindowsCapabilityProvider(
-            new WindowsScreenCapture(clock),
+            new WindowsScreenCapture(clock, new PrivacyBlacklistPolicy()),
             new WindowsWindowActivitySource(clock),
             new WhitelistedFileActivitySource(clock),
             new WindowsTextExtractor(),

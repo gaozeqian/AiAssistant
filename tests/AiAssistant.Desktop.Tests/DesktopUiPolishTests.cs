@@ -323,17 +323,30 @@ public sealed partial class DesktopViewModelTests
     {
         private readonly List<WeeklyReport> _reports = [];
 
-        public Task<WeeklyReport?> GetLatestAsync(DateOnly weekStart, CancellationToken ct) =>
-            Task.FromResult(_reports
-                .Where(report => report.WeekStart == weekStart)
-                .OrderByDescending(report => report.Version)
-                .FirstOrDefault());
+        public Func<IReadOnlyList<WeeklyReport>, Task<IReadOnlyList<WeeklyReport>>>? NextList { get; set; }
 
-        public Task<IReadOnlyList<WeeklyReport>> ListVersionsAsync(DateOnly weekStart, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<WeeklyReport>>(_reports
-                .Where(report => report.WeekStart == weekStart)
-                .OrderByDescending(report => report.Version)
-                .ToList());
+        public void Purge(DateOnly? date) => _reports.RemoveAll(report => date is null ||
+            (report.WeekStart <= date && date <= report.WeekEnd));
+
+        public Func<WeeklyReport?, CancellationToken, Task<WeeklyReport?>>? NextLatest { get; set; }
+
+        public Task<WeeklyReport?> GetLatestAsync(DateOnly weekStart, CancellationToken ct)
+        {
+            var snapshot = _reports.Where(report => report.WeekStart == weekStart)
+                .OrderByDescending(report => report.Version).FirstOrDefault();
+            var next = NextLatest;
+            NextLatest = null;
+            return next?.Invoke(snapshot, ct) ?? Task.FromResult(snapshot);
+        }
+
+        public Task<IReadOnlyList<WeeklyReport>> ListVersionsAsync(DateOnly weekStart, CancellationToken ct)
+        {
+            var snapshot = _reports.Where(report => report.WeekStart == weekStart)
+                .OrderByDescending(report => report.Version).ToArray();
+            var next = NextList;
+            NextList = null;
+            return next?.Invoke(snapshot) ?? Task.FromResult<IReadOnlyList<WeeklyReport>>(snapshot);
+        }
 
         public Task<WeeklyReport> AppendAsync(
             DateOnly weekStart,

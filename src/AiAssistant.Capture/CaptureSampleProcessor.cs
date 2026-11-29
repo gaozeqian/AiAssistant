@@ -10,16 +10,13 @@ namespace AiAssistant.Capture;
 internal enum CaptureSampleOutcome
 {
     Persisted,
-    SkippedBackfill,
     SkippedBlacklist,
     CoalescedDuplicate,
     Failed
 }
 
 /// <summary>
-/// Single-sample processing: resume cutoff, privacy blacklist, per-display pHash deduplication,
-/// best-effort text extraction within the round budget, enrichment, then encrypted persistence.
-/// Text extraction lives here only — the enrichment pipeline no longer repeats it.
+/// 已接受样本的黑名单复查、按屏幕去重、限时文本提取与加密持久化。
 /// </summary>
 internal sealed class CaptureSampleProcessor(
     ITextExtractor textExtractor,
@@ -27,7 +24,8 @@ internal sealed class CaptureSampleProcessor(
     PrivacyBlacklistPolicy blacklistPolicy,
     CapturePipelineOptions options,
     ILogger<BoundedCaptureCoordinator> logger,
-    IEventEnrichmentPipeline? enrichmentPipeline)
+    IEventEnrichmentPipeline? enrichmentPipeline,
+    Action<OccurredTimestamp> recordTextFailure)
 {
     /// <summary>Displays × window titles in flight; far above any real desktop, so eviction is rare.</summary>
     private const int MaxTrackedDisplayKeys = 128;
@@ -35,18 +33,13 @@ internal sealed class CaptureSampleProcessor(
     private readonly Dictionary<string, (ulong Hash, DateTimeOffset AtUtc)> _recentByDisplay = new(StringComparer.Ordinal);
     private string? _roundId;
     private TimeSpan _roundSpent;
+    private Task<ExtractedTextResult>? _activeExtraction;
 
     public async Task<CaptureSampleOutcome> ProcessAsync(
         CapturedSample sample,
-        DateTimeOffset resumeCutoffUtc,
+        CancellationToken capturePeriod,
         CancellationToken ct)
     {
-        if (sample.Timestamp.OccurredAtUtc < resumeCutoffUtc)
-        {
-            // Do not backfill events from before resume.
-            return CaptureSampleOutcome.SkippedBackfill;
-        }
-
         if (blacklistPolicy.IsExcluded(sample.AppName, sample.WindowTitle))
         {
             return CaptureSampleOutcome.SkippedBlacklist;
@@ -61,7 +54,7 @@ internal sealed class CaptureSampleProcessor(
             return CaptureSampleOutcome.CoalescedDuplicate;
         }
 
-        var (extractedText, textMetadata) = await ExtractTextAsync(sample, ct);
+        var (extractedText, textMetadata) = await ExtractTextAsync(sample, capturePeriod, ct);
 
         var domainEvent = new ActivityEvent(
             StableId.NewEventId(sample.Timestamp.OccurredAtUtc),
@@ -98,6 +91,7 @@ internal sealed class CaptureSampleProcessor(
             }
         }
 
+        ct.ThrowIfCancellationRequested();
         try
         {
             await eventRepository.AppendWithMediaBatchAsync(
@@ -151,29 +145,44 @@ internal sealed class CaptureSampleProcessor(
 
     private async Task<(string? Text, IReadOnlyDictionary<string, string>? Metadata)> ExtractTextAsync(
         CapturedSample sample,
+        CancellationToken capturePeriod,
         CancellationToken ct)
     {
         var supplied = sample.ExtractedText;
-        if (!string.IsNullOrWhiteSpace(supplied) || sample.Source is not (SourceKind.WindowActivity or SourceKind.ScreenFrame))
+        if (capturePeriod.IsCancellationRequested || !string.IsNullOrWhiteSpace(supplied) ||
+            sample.Source is not (SourceKind.WindowActivity or SourceKind.ScreenFrame))
         {
+            // 原样保留，不对旧样本补读当前窗口的实时内容。
             return (supplied, null);
         }
 
         var timeout = ResolveExtractionTimeout(sample.CaptureRoundId);
-        if (timeout <= TimeSpan.Zero)
+        if (timeout <= TimeSpan.Zero || _activeExtraction is { IsCompleted: false })
         {
-            // Round budget exhausted: keep the screenshot, skip text for the remaining displays.
+            recordTextFailure(sample.Timestamp);
             return (null, null);
         }
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var extractionCts = CancellationTokenSource.CreateLinkedTokenSource(ct, capturePeriod);
+        var extractionToken = extractionCts.Token;
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(ct, capturePeriod);
+        budgetCts.CancelAfter(timeout);
+        _activeExtraction = Task.Run(async () =>
+        {
+            extractionToken.ThrowIfCancellationRequested();
+            return await textExtractor.ExtractAsync(
+                new TextExtractionRequest(sample.NativeWindowHandle, sample.AppName, sample.WindowTitle, sample.RawMediaBytes),
+                extractionToken);
+        });
+
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(timeout);
-            var result = await textExtractor.ExtractAsync(
-                new TextExtractionRequest(sample.NativeWindowHandle, sample.AppName, sample.WindowTitle, sample.RawMediaBytes),
-                timeoutCts.Token);
+            var result = await _activeExtraction.WaitAsync(budgetCts.Token);
+            if (capturePeriod.IsCancellationRequested)
+            {
+                return (null, null);
+            }
 
             var method = result.Method switch
             {
@@ -192,24 +201,53 @@ internal sealed class CaptureSampleProcessor(
                 ["processing.text_confidence"] = result.Confidence.ToString("F2", CultureInfo.InvariantCulture)
             });
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception) when (capturePeriod.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            // Per-sample timeout or round budget exhausted mid-flight; the raw event is still saved.
-            logger.LogWarning(
-                "Text extraction timed out after {TimeoutMs} ms; saving raw event.",
-                (int)timeout.TotalMilliseconds);
+            return (null, null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budgetCts.IsCancellationRequested)
+        {
+            recordTextFailure(sample.Timestamp);
+            logger.LogWarning("Text extraction timed out after {TimeoutMs} ms; saving raw event.", (int)timeout.TotalMilliseconds);
             return (null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Preprocessing/OCR failure must never block raw event persistence.
+            recordTextFailure(sample.Timestamp);
             logger.LogDebug("Text extraction degraded with {ExceptionType}; saving raw event.", ex.GetType().Name);
             return (null, null);
         }
         finally
         {
-            stopwatch.Stop();
-            ChargeRoundBudget(sample.CaptureRoundId, stopwatch.Elapsed);
+            ChargeRoundBudget(sample.CaptureRoundId, budgetCts.IsCancellationRequested && !capturePeriod.IsCancellationRequested
+                ? timeout > stopwatch.Elapsed ? timeout : stopwatch.Elapsed
+                : stopwatch.Elapsed);
+            _ = FinishExtractionAsync(_activeExtraction, extractionCts);
+        }
+    }
+
+    private static async Task FinishExtractionAsync(Task<ExtractedTextResult> extraction, CancellationTokenSource cts)
+    {
+        try
+        {
+            await cts.CancelAsync();
+        }
+        catch (Exception)
+        {
+            // 主处理路径已结束；适配器的取消回调不能阻塞后续样本。
+        }
+
+        try
+        {
+            await extraction;
+        }
+        catch (Exception)
+        {
+            // 观察超时后才结束的任务，不记录原始异常内容。
+        }
+        finally
+        {
+            cts.Dispose();
         }
     }
 

@@ -21,4 +21,17 @@ public interface IWeeklyReportRepository
         ReportTriggerSource triggerSource,
         DateTimeOffset generatedAtUtc,
         CancellationToken ct);
+
+    /// <summary>一致性仓库应在写入事务内验证报告证据快照未被删除操作作废。</summary>
+    Task<WeeklyReport> AppendAsync(
+        DateOnly weekStart,
+        DateOnly weekEnd,
+        string markdown,
+        string payloadJson,
+        string modelId,
+        ReportTriggerSource triggerSource,
+        DateTimeOffset generatedAtUtc,
+        ReportEvidenceSnapshot snapshot,
+        CancellationToken ct) =>
+        AppendAsync(weekStart, weekEnd, markdown, payloadJson, modelId, triggerSource, generatedAtUtc, ct);
 }

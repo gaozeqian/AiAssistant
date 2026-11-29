@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
@@ -362,6 +363,233 @@ public sealed partial class DesktopViewModelTests
         Directory.Delete(exportDirectory, recursive: true);
     });
 
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ReportsPanel_ConfirmedPurgeClearsContentAndDiscardsPendingReads(bool all) => RunInHeadlessSession(async () =>
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var fixture = new ReportPurgeFixture(gate.Task);
+        await fixture.AddDailyAsync(fixture.Date, "# 将被删除的日报");
+        await fixture.AddWeeklyAsync("# 将被删除的周报");
+        await fixture.AddDailyAsync(fixture.Date.AddDays(1), "# 另一日报");
+        await fixture.Reports.InitializeAsync();
+        var reports = fixture.Reports;
+        var daily = Assert.Single(reports.Versions);
+        var weekly = Assert.Single(reports.WeeklyVersions);
+        Assert.Single(reports.WeeklyBars);
+
+        var dailyRead = new TaskCompletionSource<IReadOnlyList<DailyReport>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var weeklyRead = new TaskCompletionSource<IReadOnlyList<WeeklyReport>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Daily.NextList = _ => dailyRead.Task;
+        fixture.Weekly.NextList = _ => weeklyRead.Task;
+        var refreshDaily = reports.RefreshCommand.ExecuteAsync(null);
+        var refreshWeekly = reports.WeeklyRefreshCommand.ExecuteAsync(null);
+        var delete = all ? fixture.Data.DeleteAllCommand : fixture.Data.DeleteDateCommand;
+        await delete.ExecuteAsync(null);
+        Assert.Same(daily, reports.SelectedVersion);
+        Assert.Same(weekly, reports.SelectedWeeklyVersion);
+
+        var purge = delete.ExecuteAsync(null);
+        Assert.True(fixture.Data.IsDeleting);
+        AssertReportsEmpty(reports);
+        await reports.ActiveRefreshCommand.ExecuteAsync(null);
+        AssertReportsEmpty(reports);
+
+        gate.SetResult();
+        await purge;
+        dailyRead.SetResult([daily.Report]);
+        weeklyRead.SetResult([weekly.Report]);
+        await Task.WhenAll(refreshDaily, refreshWeekly);
+        reports.SelectedVersion = daily;
+        reports.SelectedWeeklyVersion = weekly;
+        AssertReportsEmpty(reports);
+
+        reports.SelectedDate = reports.SelectedDate!.Value.AddDays(1);
+        if (all)
+        {
+            AssertReportsEmpty(reports);
+        }
+        else
+        {
+            Assert.Equal("# 另一日报", reports.Markdown);
+            Assert.Empty(reports.WeeklyVersions);
+        }
+    });
+
+    [Fact]
+    public Task ReportsPanel_WeeklyGenerationResultReturningAfterPurgeDoesNotRepopulateView() => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture();
+        var old = await fixture.AddWeeklyAsync("# 将被删除的周报");
+        await fixture.Reports.InitializeAsync();
+        var pending = new TaskCompletionSource<WeeklyReport?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken generationToken = default;
+        fixture.Weekly.NextLatest = (_, ct) =>
+        {
+            generationToken = ct;
+            return pending.Task;
+        };
+        var generate = fixture.Reports.WeeklyReportCommand.ExecuteAsync(null);
+        await fixture.Data.DeleteAllCommand.ExecuteAsync(null);
+        await fixture.Data.DeleteAllCommand.ExecuteAsync(null);
+        Assert.True(generationToken.IsCancellationRequested);
+
+        pending.SetResult(old);
+        await generate;
+        AssertReportsEmpty(fixture.Reports);
+        Assert.False(fixture.Reports.IsWeeklyView);
+        Assert.False(fixture.Reports.IsBusy);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ReportsPanel_ExportRechecksSelectedVersionAfterSaveDialog(bool weekly) => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture();
+        await fixture.AddDailyAsync(fixture.Date, "# 将被删除的日报");
+        await fixture.AddWeeklyAsync("# 将被删除的周报");
+        await fixture.Reports.InitializeAsync();
+        var picker = new PendingReportPicker();
+        fixture.Reports.SaveFilePicker = picker;
+        var command = weekly ? fixture.Reports.ExportWeeklyCommand : fixture.Reports.ExportCommand;
+        var export = command.ExecuteAsync(null);
+        Assert.True(picker.Opened);
+
+        // 模拟删除来自其他入口，桌面没有收到通知，验证导出不会依赖缓存。
+        if (weekly)
+        {
+            fixture.Weekly.Purge(null);
+        }
+        else
+        {
+            fixture.Daily.Purge(null);
+        }
+        var path = Path.Combine(fixture.ExportDirectory, "deleted.md");
+        picker.Selection.SetResult(new SaveFileSelection(path, "md"));
+        await export;
+
+        Assert.False(File.Exists(path));
+        Assert.Contains("版本已不存在", fixture.Reports.ErrorMessage, StringComparison.Ordinal);
+        if (weekly)
+        {
+            Assert.Null(fixture.Reports.SelectedWeeklyVersion);
+            Assert.Empty(fixture.Reports.WeeklyBars);
+            Assert.Empty(fixture.Reports.WeeklyMarkdown);
+        }
+        else
+        {
+            Assert.Null(fixture.Reports.SelectedVersion);
+            Assert.Empty(fixture.Reports.Markdown);
+        }
+    });
+
+    [Fact]
+    public Task ReportsPanel_ShellRefreshUsesCurrentModeAndKeepsOlderSelection() => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture();
+        var daily = await fixture.AddDailyAsync(fixture.Date, "# 日报一");
+        var weekly = await fixture.AddWeeklyAsync("# 周报一");
+        await fixture.Reports.InitializeAsync();
+        await fixture.AddDailyAsync(fixture.Date, "# 日报二");
+        await fixture.AddWeeklyAsync("# 周报二");
+
+        fixture.Shell.ShowWeeklyReports();
+        await fixture.Shell.RefreshCurrentCommand.ExecuteAsync(null);
+        Assert.Equal(2, fixture.Reports.WeeklyVersions.Count);
+        Assert.Single(fixture.Reports.Versions);
+        Assert.Equal(weekly.Id, fixture.Reports.SelectedWeeklyVersion?.Report.Id);
+        Assert.Contains("非最新", fixture.Reports.WeeklyVersionText, StringComparison.Ordinal);
+
+        fixture.Shell.ShowDailyReports();
+        await fixture.Shell.RefreshCurrentCommand.ExecuteAsync(null);
+        Assert.Equal(2, fixture.Reports.Versions.Count);
+        Assert.Equal(daily.Id, fixture.Reports.SelectedVersion?.Report.Id);
+        Assert.Contains("非最新", fixture.Reports.VersionText, StringComparison.Ordinal);
+    });
+
+    private static void AssertReportsEmpty(ReportsViewModel reports)
+    {
+        Assert.Null(reports.SelectedVersion);
+        Assert.Null(reports.SelectedWeeklyVersion);
+        Assert.Empty(reports.Versions);
+        Assert.Empty(reports.WeeklyVersions);
+        Assert.Empty(reports.Markdown);
+        Assert.Empty(reports.WeeklyMarkdown);
+        Assert.Empty(reports.WeeklyBars);
+        Assert.Equal("尚无站会数据", reports.StandupText);
+        Assert.False(reports.CanExport);
+    }
+
+    private sealed class PendingReportPicker : ISaveFilePicker
+    {
+        public bool Opened { get; private set; }
+        public TaskCompletionSource<SaveFileSelection?> Selection { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<SaveFileSelection?> PickSaveFileAsync(string suggestedFileName, IReadOnlyList<SaveFileType> types)
+        {
+            Opened = true;
+            return Selection.Task;
+        }
+    }
+
+    private sealed class ReportPurgeFixture : IDisposable
+    {
+        private readonly IClock _clock = new FakeClock(localTimeZone: TimeZoneInfo.Local);
+        private readonly WeeklyReportUseCase _weeklyUseCase;
+
+        public ReportPurgeFixture(Task? purgeGate = null)
+        {
+            Date = new DateOnly(2026, 11, 25);
+            var selectedDate = new DateTimeOffset(Date.ToDateTime(TimeOnly.MinValue));
+            var range = new RangeReportUseCase(new FakeRangeReportService(), _clock);
+            _weeklyUseCase = new WeeklyReportUseCase(range, Weekly, _clock);
+            Reports = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), Daily, _clock),
+                ExportDirectory, _clock, range: range, weekly: _weeklyUseCase) { SelectedDate = selectedDate };
+            Data = new DataManagementViewModel(new FakeDataDeletionService(async date =>
+            {
+                if (purgeGate is not null)
+                {
+                    await purgeGate;
+                }
+                Daily.Purge(date);
+                Weekly.Purge(date);
+            }), _clock) { SelectedDate = selectedDate };
+            var coordinator = new FakeCaptureCoordinator();
+            Shell = new ShellViewModel(
+                new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), _clock)),
+                new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
+                new DiagnosticsViewModel(new DiagnosticsUseCase(new FakeCapabilityProvider(), new FakeMaintenanceService(), coordinator, new FakeReportJobQueue())),
+                Reports, data: Data);
+        }
+
+        public DateOnly Date { get; }
+        public string ExportDirectory { get; } = TempArtifactDirectory.CreatePath("reports-purge");
+        public FakeReportRepository Daily { get; } = new();
+        public FakeWeeklyRepository Weekly { get; } = new();
+        public ReportsViewModel Reports { get; }
+        public DataManagementViewModel Data { get; }
+        public ShellViewModel Shell { get; }
+
+        public Task<DailyReport> AddDailyAsync(DateOnly date, string markdown) => Daily.AppendAsync(
+            date, markdown, "{}", "none", ModelEndpointTier.LocalOffline, true, ReportTriggerSource.Manual, _clock.UtcNow, CancellationToken.None);
+
+        public Task<WeeklyReport> AddWeeklyAsync(string markdown)
+        {
+            var (from, to) = RangeReportUseCase.WeekContaining(Date);
+            var payload = new RangeReport(from, to, markdown, "{}", [new DailyActivityStat(Date, 3, 2, new Dictionary<string, int>())], "none", false, null);
+            return Weekly.AppendAsync(from, to, markdown, JsonSerializer.Serialize(payload, JsonSerializerOptions.Web),
+                "none", ReportTriggerSource.Manual, _clock.UtcNow, CancellationToken.None);
+        }
+
+        public void Dispose()
+        {
+            Shell.Dispose();
+            _weeklyUseCase.Dispose();
+        }
+    }
 
     [Fact]
     public Task ReportsPanel_ReadsPersistedLowercaseStandupFields() => RunInHeadlessSession(async () =>

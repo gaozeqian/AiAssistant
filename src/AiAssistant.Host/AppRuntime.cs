@@ -159,9 +159,7 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<StorageOptions>(),
             provider.GetRequiredService<ILogger<MediaRetentionService>>()));
         services.AddSingleton<IEventRepository>(eventRepository);
-        services.AddSingleton<IDataDeletionService>(provider => new DataDeletionService(
-            connectionFactory,
-            provider.GetRequiredService<IEventRepository>()));
+        services.AddSingleton<IDataDeletionService>(new DataDeletionService(connectionFactory, eventRepository));
         services.AddSingleton<IDatabaseMaintenanceService>(maintenance);
         services.AddSingleton<IReportJobQueue>(jobQueue);
         services.AddSingleton<IVectorIndex>(new HybridSqliteVectorIndex(connectionFactory));

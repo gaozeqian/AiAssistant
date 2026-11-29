@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
+using AiAssistant.Core.Exceptions;
 using Microsoft.Extensions.Logging;
 
 namespace AiAssistant.Summarization;
@@ -67,7 +68,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             var existing = await _reports.GetLatestAsync(request.TargetDate, ct);
             var snapshot = await _events.ReadReportSnapshotAsync(request.TargetDate, request.TargetDate, ct);
             var evidence = ReportEvidenceStamp.From(snapshot, request.TargetDate, localToday);
-            if (existing is not null && !request.ForceOverwrite && ReportEvidenceStamp.FromDailyStats(existing.StatsJson) == evidence)
+            if (existing is not null && !request.ForceOverwrite && ReportEvidenceStamp.FromDailyStats(existing.StatsJson) == evidence &&
+                !CanRetrySummary(existing, _clock.UtcNow))
             {
                 return new ReportGenerationOutcome(existing, SkippedExisting: true, FailureReason: null);
             }
@@ -80,44 +82,68 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 
             var daily = ReportActivityStatistics.Build(events, request.TargetDate, request.TargetDate)[0];
             var segments = _segmenter.Segment(events);
-            var selected = ReportCoverage.EvenlySpaced(segments, Math.Clamp(_options.MaxSegments, 1, 24)).ToArray();
+            var batches = segments.SelectMany(segment => segment.Events)
+                .GroupBy(item => (item.Timestamp.ToCapturedLocalTime().Hour, item.Timestamp.UtcOffsetMinutes))
+                .SelectMany(ReportCoverage.BuildBatches).ToArray();
+            // Bound all model work on a single job. Unsent batches still have a deterministic time index.
+            var selected = ReportCoverage.EvenlySpaced(batches, Math.Clamp(_options.MaxSegments, 1, 24)).ToArray();
             var mapped = new List<string>(selected.Length);
             var uncovered = new List<string>();
+            var submitted = 0;
+            var summarized = 0;
             var mapRedacted = false;
-            foreach (var segment in selected)
+            var circuitOpen = selected.Length == 0 || !await ReportCoverage.CanSummarizeAsync(_model, ct);
+            foreach (var batch in selected)
             {
                 ct.ThrowIfCancellationRequested();
-                var label = $"{ReportCoverage.Label(segment.Events[0])}—{ReportCoverage.Label(segment.Events[^1])}";
+                var label = $"{ReportCoverage.Label(batch.Events[0])}—{ReportCoverage.Label(batch.Events[^1])}";
                 try
                 {
-                    if (_model.Capability.IsOperational)
+                    if (!circuitOpen)
                     {
+                        submitted += batch.Events.Length;
                         var response = await _model.CompleteAsync(
-                            new ModelCompletionRequest(BuildMapSystemPrompt(), BuildMapUserPrompt(segment),
+                            new ModelCompletionRequest(BuildMapSystemPrompt(), batch.Text,
                                 Tier: _options.DefaultTier, Purpose: "report-map", Temperature: 0.2, MaxOutputTokens: 1200), ct);
                         if (!string.IsNullOrWhiteSpace(response.Text))
                         {
                             mapped.Add($"{label}：{ReportCoverage.SingleLine(response.Text, 420)}");
+                            summarized += batch.Events.Length;
                             mapRedacted |= response.RedactionApplied;
                             continue;
                         }
                     }
                 }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or TimeoutException)
+                {
+                    // HTTP timeout cancels the request token internally, not this job's token.
+                    circuitOpen = true;
+                    _logger.LogWarning("Report map endpoint timed out; keeping deterministic evidence.");
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    _logger.LogWarning("Report map stage failed for segment {SegmentIndex} with {ExceptionType}.",
-                        segment.Index, ex.GetType().Name);
+                    _logger.LogWarning("Report map stage failed with {ExceptionType}.", ex.GetType().Name);
                 }
 
                 uncovered.Add(label);
             }
 
+            var input = ReportCoverage.Measure(events, submitted, summarized, uncovered.Count);
             var stats = new DailyReportStats(request.TargetDate, daily.EventCount, segments.Count, daily.ActiveMinutes,
                 daily.AppCounts, new ReportStandup(), "extractive", _options.DefaultTier.ToString(), mapRedacted,
-                evidence, new DailySummaryCoverage(selected.Length, mapped.Count, segments.Count - selected.Length, uncovered));
-            var (document, reduceResult) = mapped.Count > 0
+                evidence, new DailySummaryCoverage(selected.Length, mapped.Count, batches.Length - selected.Length, uncovered),
+                input, ReportSummaryStatus.NoEvidence);
+            var (document, reduceResult) = mapped.Count > 0 && !circuitOpen
                 ? await ReduceWithRetryAsync(request.TargetDate, mapped, stats, ct)
                 : (null, null);
+            var previousStatus = existing is not null && ReportEvidenceStamp.FromDailyStats(existing.StatsJson) == evidence && !request.ForceOverwrite
+                ? ReportSummaryStatus.FromDailyStats(existing.StatsJson) : null;
+            stats = stats with
+            {
+                SummaryStatus = input.EvidenceEvents == 0 ? ReportSummaryStatus.NoEvidence
+                    : document is not null && uncovered.Count == 0 ? ReportSummaryStatus.Complete
+                    : ReportSummaryStatus.Retryable(_clock.UtcNow).AfterPreviousFailure(previousStatus, _clock.UtcNow)
+            };
             if (document is not null && reduceResult is not null)
             {
                 stats = stats with
@@ -158,6 +184,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 redactionApplied,
                 request.TriggerSource,
                 _clock.UtcNow,
+                snapshot,
                 ct);
             return new ReportGenerationOutcome(report, SkippedExisting: false, FailureReason: null);
         }
@@ -165,12 +192,19 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         {
             throw;
         }
+        catch (ReportEvidenceDeletedException ex)
+        {
+            return new ReportGenerationOutcome(null, false, ex.Message);
+        }
         catch (Exception ex)
         {
             _logger.LogWarning("Daily report generation failed with {ExceptionType}.", ex.GetType().Name);
             return new ReportGenerationOutcome(null, false, $"日报生成失败（{ex.GetType().Name}）。");
         }
     }
+
+    public bool CanRetrySummary(DailyReport report, DateTimeOffset now) =>
+        ReportSummaryStatus.FromDailyStats(report.StatsJson)?.CanRetry(now) == true;
 
     private async Task<(DailyReportDocument? Document, ModelCompletionResult? Result)> ReduceWithRetryAsync(
         DateOnly date,
@@ -198,6 +232,11 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                         MaxOutputTokens: 4096),
                     ct);
             }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or TimeoutException)
+            {
+                _logger.LogWarning("Report reduce endpoint timed out; keeping deterministic evidence.");
+                return (null, null);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning("Report reduce stage failed with {ExceptionType}.", ex.GetType().Name);
@@ -221,20 +260,6 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         只输出 2-4 句纯文本摘要，不要 JSON、Markdown 标题或猜测不存在的事实。
         不得输出密码、密钥、完整文件路径或个人信息。
         """;
-
-    private static string BuildMapUserPrompt(ActivitySegment segment)
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine(CultureInfo.InvariantCulture, $"片段 {segment.Index + 1}：{ReportCoverage.Label(segment.Events[0])}—{ReportCoverage.Label(segment.Events[^1])}");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"应用：{string.Join(", ", segment.AppCounts.Keys.Take(8).Select(app => ReportCoverage.SingleLine(app, 60)))}");
-        foreach (var item in ReportCoverage.Representatives(segment.Events, 24))
-        {
-            builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {ReportCoverage.Label(item)} [{ReportCoverage.SingleLine(item.AppName, 60)}] {ReportCoverage.SingleLine(item.WindowTitle, 100)}: {ReportCoverage.Snippet(item, 160)}");
-        }
-
-        return builder.ToString();
-    }
 
     private static string BuildReduceSystemPrompt() => $$"""
         你是本机个人活动追踪助手的日报生成器。请根据分段摘要生成简体中文日报。
@@ -281,7 +306,9 @@ internal sealed record DailyReportStats(
     string EndpointTier,
     bool RedactionApplied,
     ReportEvidenceStamp Evidence,
-    DailySummaryCoverage Coverage);
+    DailySummaryCoverage Coverage,
+    ReportInputCoverage InputCoverage,
+    ReportSummaryStatus SummaryStatus);
 
 internal sealed record DailySummaryCoverage(int Selected, int Summarized, int SampledOut, IReadOnlyList<string> FailedTimeRanges);
 
@@ -308,10 +335,11 @@ internal static class ReportMarkdownBuilder
 
         builder.AppendLine();
         builder.AppendLine("## 时段证据与覆盖");
-        builder.AppendLine("统计覆盖已读取的本地记录；模型摘要使用代表记录，时间索引按有记录的小时分组。未记录的时段不能视为没有活动；活跃时间为估算。");
+        builder.AppendLine("统计覆盖已读取的本地记录；时间索引按有记录的小时分组。未记录的时段不能视为没有活动；活跃时间为估算。");
+        ReportCoverage.AppendModelCoverage(builder, stats.InputCoverage);
         if (stats.Coverage.SampledOut > 0)
         {
-            builder.AppendLine(CultureInfo.InvariantCulture, $"- 摘要分散抽取全日片段；{stats.Coverage.SampledOut} 个片段未送入模型，仍计入统计与时段索引。");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- {stats.Coverage.SampledOut} 个批次超出本次摘要预算，仍计入统计与时段索引。");
         }
 
         if (stats.Coverage.FailedTimeRanges.Count > 0)
@@ -341,22 +369,12 @@ internal static class ReportMarkdownBuilder
         {
             builder.AppendLine();
             builder.AppendLine("## 项目进展");
-            builder.AppendLine("| 项目 | 进展 | 时长 |");
+            builder.AppendLine("| 项目 | 进展（模型概括） | 时长 |");
             builder.AppendLine("|---|---|---|");
             foreach (var project in document.Projects)
             {
                 builder.AppendLine(CultureInfo.InvariantCulture,
-                    $"| {EscapeCell(project.Name)} | {EscapeCell(project.Summary)} | {project.DurationMinutes} 分钟 |");
-            }
-        }
-
-        if (document.Timeline.Count > 0)
-        {
-            builder.AppendLine();
-            builder.AppendLine("## 时间线");
-            foreach (var item in document.Timeline)
-            {
-                builder.AppendLine(CultureInfo.InvariantCulture, $"- `{item.Time}` {item.Activity.Trim()}");
+                    $"| {EscapeCell(project.Name)} | {EscapeCell(project.Summary)} | 未核实 |");
             }
         }
 

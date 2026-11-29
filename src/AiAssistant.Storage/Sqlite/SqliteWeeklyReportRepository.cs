@@ -48,7 +48,7 @@ public sealed class SqliteWeeklyReportRepository(EncryptedSqliteConnectionFactor
         return reports;
     }
 
-    public async Task<WeeklyReport> AppendAsync(
+    public Task<WeeklyReport> AppendAsync(
         DateOnly weekStart,
         DateOnly weekEnd,
         string markdown,
@@ -56,6 +56,33 @@ public sealed class SqliteWeeklyReportRepository(EncryptedSqliteConnectionFactor
         string modelId,
         ReportTriggerSource triggerSource,
         DateTimeOffset generatedAtUtc,
+        CancellationToken ct) =>
+        AppendCoreAsync(weekStart, weekEnd, markdown, payloadJson, modelId, triggerSource, generatedAtUtc, null, ct);
+
+    public Task<WeeklyReport> AppendAsync(
+        DateOnly weekStart,
+        DateOnly weekEnd,
+        string markdown,
+        string payloadJson,
+        string modelId,
+        ReportTriggerSource triggerSource,
+        DateTimeOffset generatedAtUtc,
+        ReportEvidenceSnapshot snapshot,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return AppendCoreAsync(weekStart, weekEnd, markdown, payloadJson, modelId, triggerSource, generatedAtUtc, snapshot, ct);
+    }
+
+    private async Task<WeeklyReport> AppendCoreAsync(
+        DateOnly weekStart,
+        DateOnly weekEnd,
+        string markdown,
+        string payloadJson,
+        string modelId,
+        ReportTriggerSource triggerSource,
+        DateTimeOffset generatedAtUtc,
+        ReportEvidenceSnapshot? snapshot,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(markdown);
@@ -63,7 +90,12 @@ public sealed class SqliteWeeklyReportRepository(EncryptedSqliteConnectionFactor
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
 
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        await using var tx = conn.BeginTransaction(deferred: false);
+        if (snapshot is not null)
+        {
+            await ReportEvidenceDeletions.ValidateAsync(tx, weekStart, weekEnd, snapshot, ct);
+        }
 
         int nextVersion;
         await using (var versionCmd = conn.CreateCommand())

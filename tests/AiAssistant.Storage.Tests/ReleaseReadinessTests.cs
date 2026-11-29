@@ -59,9 +59,10 @@ public sealed class ReleaseReadinessTests : IDisposable
                 ) VALUES ('v1-row', '2026-11-20T01:00:00.0000000+00:00', '你好时光', '暂停采集', 'PauseCapture', '{}', 0, NULL, NULL, NULL);
                 ALTER TABLE voice_commands DROP COLUMN audio_content_id;
                 ALTER TABLE voice_commands DROP COLUMN audio_cleared_at_utc;
-                -- v4/v5 也要回退，否则重放迁移会撞上已存在的列/表。
+                -- 回退后续迁移创建的列和表，才能从 v1 重放迁移。
                 DROP TABLE IF EXISTS weekly_reports;
                 ALTER TABLE report_jobs DROP COLUMN kind;
+                DROP TABLE report_evidence_deletions;
                 DELETE FROM schema_migrations WHERE version >= 2;
                 """;
             await command.ExecuteNonQueryAsync(CancellationToken.None);
@@ -132,12 +133,16 @@ public sealed class ReleaseReadinessTests : IDisposable
     [Fact]
     public async Task PurgeDate_RunsOffTheCallingThread_SoTheDesktopUiStaysResponsive()
     {
-        var storage = await CreateStorageAsync("purge-offload");
-        var recording = new ThreadRecordingEventRepository(storage.Repository);
-        var deletion = new DataDeletionService(storage.Factory, recording);
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "purge-offload") };
+        var recording = new ThreadRecordingKeyStore(new StaticKeyStore(RandomNumberGenerator.GetBytes(32)));
+        var factory = new EncryptedSqliteConnectionFactory(options, recording);
+        await new SqliteDatabaseMaintenanceService(factory).InitializeAsync(CancellationToken.None);
+        var repository = new SqliteEventRepository(factory, new AesGcmMediaStore(factory, recording));
+        var deletion = new DataDeletionService(factory, repository);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        await AppendWithMediaAsync(storage.Repository, today, "offload-media");
+        await AppendWithMediaAsync(repository, today, "offload-media");
+        recording.LastReadThreadId = 0;
 
         // 调用方必须是一条专用线程：xUnit 本身跑在线程池线程上，直接比较 ID 会因为
         // Task.Run 复用同一池线程而偶发相等（CI 三平台都复现过）。
@@ -155,8 +160,8 @@ public sealed class ReleaseReadinessTests : IDisposable
         // caller (the Avalonia UI thread) froze the window, so the core must be dispatched.
         Assert.NotNull(result);
         Assert.True(result!.EventsDeleted >= 1);
-        Assert.NotEqual(0, recording.PurgeThreadId);
-        Assert.NotEqual(callerThread, recording.PurgeThreadId);
+        Assert.NotEqual(0, recording.LastReadThreadId);
+        Assert.NotEqual(callerThread, recording.LastReadThreadId);
     }
 
     [Fact]
@@ -195,6 +200,144 @@ public sealed class ReleaseReadinessTests : IDisposable
             new ActivityEvent("after-purge", timestamp, SourceKind.WindowActivity, "Code", "清理后仍可写入")
         ], CancellationToken.None);
         Assert.NotNull(await storage.Repository.GetByIdAsync("after-purge", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("day")]
+    [InlineData("all")]
+    [InlineData("event")]
+    [InlineData("repository-day")]
+    public async Task Deletion_BlocksStaleDailyAndWeeklyAppends(string scope)
+    {
+        var storage = await CreateStorageAsync($"deletion-{scope}");
+        IReportRepository daily = new SqliteReportRepository(storage.Factory);
+        IWeeklyReportRepository weekly = new SqliteWeeklyReportRepository(storage.Factory);
+        var deletion = new DataDeletionService(storage.Factory, storage.Repository);
+        var monday = new DateOnly(2026, 11, 23);
+        var wednesday = monday.AddDays(2);
+        var sunday = monday.AddDays(6);
+        var nextMonday = monday.AddDays(7);
+        var nextSunday = monday.AddDays(13);
+        var ct = CancellationToken.None;
+        var at = new DateTimeOffset(wednesday.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+        var evidence = new ActivityEvent("deleted-evidence", OccurredTimestamp.FromInstant(at, TimeZoneInfo.Utc),
+            SourceKind.WindowActivity, "Code", "已删除证据");
+        await storage.Repository.AppendBatchAsync([evidence], ct);
+        var dailySnapshot = await storage.Repository.ReadReportSnapshotAsync(wednesday, wednesday, ct);
+        var weeklySnapshot = await storage.Repository.ReadReportSnapshotAsync(monday, sunday, ct);
+        var mondaySnapshot = await storage.Repository.ReadReportSnapshotAsync(monday, monday, ct);
+        var nextWeekSnapshot = await storage.Repository.ReadReportSnapshotAsync(nextMonday, nextSunday, ct);
+        Assert.Single(dailySnapshot.Events);
+        Assert.Single(weeklySnapshot.Events);
+
+        await daily.AppendAsync(wednesday, "# 日报", "{}", "fake", ModelEndpointTier.LocalOffline, true,
+            ReportTriggerSource.Manual, at, dailySnapshot, ct);
+        await weekly.AppendAsync(monday, sunday, "# 周报", "{}", "fake", ReportTriggerSource.Manual, at, weeklySnapshot, ct);
+        switch (scope)
+        {
+            case "day":
+                Assert.Equal(1, (await deletion.PurgeDateAsync(wednesday, ct)).EventsDeleted);
+                break;
+            case "all":
+                Assert.Equal(1, (await deletion.PurgeAllAsync(ct)).EventsDeleted);
+                break;
+            case "event":
+                Assert.True(await storage.Repository.DeleteEventAsync(evidence.Id, ct));
+                break;
+            case "repository-day":
+                Assert.Equal(1, await storage.Repository.PurgeDateAsync(wednesday, ct));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scope));
+        }
+
+        await Assert.ThrowsAsync<ReportEvidenceDeletedException>(() => daily.AppendAsync(
+            wednesday, "# 旧日报", "{}", "fake", ModelEndpointTier.LocalOffline, true, ReportTriggerSource.Manual,
+            at, dailySnapshot, ct));
+        await Assert.ThrowsAsync<ReportEvidenceDeletedException>(() => weekly.AppendAsync(
+            monday, sunday, "# 旧周报", "{}", "fake", ReportTriggerSource.Manual, at, weeklySnapshot, ct));
+        Assert.Empty(await daily.ListVersionsAsync(wednesday, ct));
+        Assert.Empty(await weekly.ListVersionsAsync(monday, ct));
+
+        var freshDaily = await storage.Repository.ReadReportSnapshotAsync(wednesday, wednesday, ct);
+        var freshWeekly = await storage.Repository.ReadReportSnapshotAsync(monday, sunday, ct);
+        Assert.Empty(freshDaily.Events);
+        Assert.Empty(freshWeekly.Events);
+        Assert.Equal(1, (await daily.AppendAsync(wednesday, "# 新日报", "{}", "fake", ModelEndpointTier.LocalOffline,
+            true, ReportTriggerSource.Manual, at, freshDaily, ct)).Version);
+        Assert.Equal(1, (await weekly.AppendAsync(monday, sunday, "# 新周报", "{}", "fake", ReportTriggerSource.Manual,
+            at, freshWeekly, ct)).Version);
+
+        if (scope == "all")
+        {
+            await Assert.ThrowsAsync<ReportEvidenceDeletedException>(() => daily.AppendAsync(
+                monday, "# 周一日报", "{}", "fake", ModelEndpointTier.LocalOffline, true, ReportTriggerSource.Manual,
+                at, mondaySnapshot, ct));
+            await Assert.ThrowsAsync<ReportEvidenceDeletedException>(() => weekly.AppendAsync(
+                nextMonday, nextSunday, "# 下周周报", "{}", "fake", ReportTriggerSource.Manual, at, nextWeekSnapshot, ct));
+        }
+        else
+        {
+            Assert.Equal(1, (await daily.AppendAsync(monday, "# 周一日报", "{}", "fake", ModelEndpointTier.LocalOffline,
+                true, ReportTriggerSource.Manual, at, mondaySnapshot, ct)).Version);
+            Assert.Equal(1, (await weekly.AppendAsync(nextMonday, nextSunday, "# 下周周报", "{}", "fake",
+                ReportTriggerSource.Manual, at, nextWeekSnapshot, ct)).Version);
+        }
+    }
+
+    [Fact]
+    public async Task PurgingAnotherDayInTheWeek_InvalidatesSnapshotEvenWhenTheDayIsEmpty()
+    {
+        var storage = await CreateStorageAsync("two-weekly-deletions");
+        var deletion = new DataDeletionService(storage.Factory, storage.Repository);
+        var weekly = new SqliteWeeklyReportRepository(storage.Factory);
+        var monday = new DateOnly(2026, 11, 23);
+        var sunday = monday.AddDays(6);
+        var ct = CancellationToken.None;
+        await deletion.PurgeDateAsync(monday, ct);
+        var snapshot = await storage.Repository.ReadReportSnapshotAsync(monday, sunday, ct);
+
+        var result = await deletion.PurgeDateAsync(sunday, ct);
+
+        Assert.Equal(0, result.EventsDeleted);
+        await Assert.ThrowsAsync<ReportEvidenceDeletedException>(() => weekly.AppendAsync(
+            monday, sunday, "# 旧周报", "{}", "fake", ReportTriggerSource.Manual, DateTimeOffset.UtcNow, snapshot, ct));
+        Assert.Empty(await weekly.ListVersionsAsync(monday, ct));
+    }
+
+    [Fact]
+    public async Task FailedDatePurge_RollsBackRowsAndKeepsReferencedMedia()
+    {
+        var storage = await CreateStorageAsync("purge-rollback");
+        var date = new DateOnly(2026, 11, 25);
+        var ct = CancellationToken.None;
+        var daily = new SqliteReportRepository(storage.Factory);
+        var jobs = new SqliteReportJobQueue(storage.Factory, new SystemClock());
+        await AppendWithMediaAsync(storage.Repository, date, "rollback-media");
+        await AppendReportAsync(daily, date, "# 日报");
+        await jobs.EnqueueAsync(new ReportJobRequest(date, ReportTriggerSource.Manual), ct);
+        var before = await storage.Repository.ReadReportSnapshotAsync(date, date, ct);
+
+        await using (var conn = await storage.Factory.OpenConnectionAsync(ct))
+        await using (var command = conn.CreateCommand())
+        {
+            command.CommandText = """
+                CREATE TRIGGER fail_report_job_delete BEFORE DELETE ON report_jobs
+                BEGIN SELECT RAISE(ABORT, 'test rollback'); END;
+                """;
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() =>
+            new DataDeletionService(storage.Factory, storage.Repository).PurgeDateAsync(date, ct));
+
+        Assert.Single(await daily.ListVersionsAsync(date, ct));
+        Assert.Single(await jobs.ListRecentJobsAsync(10, ct));
+        var after = await storage.Repository.ReadReportSnapshotAsync(date, date, ct);
+        Assert.Equal(before.DeletionStamp, after.DeletionStamp);
+        var contentId = Assert.Single(after.Events).MediaRef!.ContentId;
+        var mediaStore = new AesGcmMediaStore(storage.Factory, new StaticKeyStore(storage.Key));
+        Assert.Equal("encrypted payload for rollback-media", Encoding.UTF8.GetString((await mediaStore.ReadDecryptedAsync(contentId, ct))!));
     }
 
     [Fact]
@@ -284,33 +427,22 @@ public sealed class ReleaseReadinessTests : IDisposable
         SqliteEventRepository Repository,
         byte[] Key);
 
-    /// <summary>Records which thread the purge actually ran on, so an inline purge is detectable.</summary>
-    private sealed class ThreadRecordingEventRepository(IEventRepository inner) : IEventRepository
+    private sealed class ThreadRecordingKeyStore(IKeyStore inner) : IKeyStore
     {
-        public int PurgeThreadId { get; private set; }
+        public CapabilityState Capability => inner.Capability;
+        public int LastReadThreadId { get; set; }
 
-        public Task AppendBatchAsync(IReadOnlyList<ActivityEvent> events, CancellationToken ct) =>
-            inner.AppendBatchAsync(events, ct);
-
-        public Task AppendWithMediaBatchAsync(IReadOnlyList<EventWithMediaWrite> items, CancellationToken ct) =>
-            inner.AppendWithMediaBatchAsync(items, ct);
-
-        public IAsyncEnumerable<ActivityEvent> QueryAsync(EventQuery query, CancellationToken ct) =>
-            inner.QueryAsync(query, ct);
-
-        public Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct) =>
-            inner.GetByIdAsync(eventId, ct);
-
-        public Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct) =>
-            inner.ListActiveDatesAsync(ct);
-
-        public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) =>
-            inner.DeleteEventAsync(eventId, ct);
-
-        public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct)
+        public Task<byte[]> GetOrCreateMasterKeyAsync(string keyId, CancellationToken ct)
         {
-            PurgeThreadId = Environment.CurrentManagedThreadId;
-            return inner.PurgeDateAsync(localDate, ct);
+            LastReadThreadId = Environment.CurrentManagedThreadId;
+            return inner.GetOrCreateMasterKeyAsync(keyId, ct);
         }
+
+        public Task RotateWrapperKeyAsync(string keyId, CancellationToken ct) => inner.RotateWrapperKeyAsync(keyId, ct);
+
+        public Task ImportMasterKeyAsync(string keyId, ReadOnlyMemory<byte> masterKey, CancellationToken ct) =>
+            inner.ImportMasterKeyAsync(keyId, masterKey, ct);
+
+        public IKeyStore CreateForDirectory(string dataDirectory) => inner.CreateForDirectory(dataDirectory);
     }
 }

@@ -13,7 +13,7 @@ public static class ReportActivityStatistics
         for (var day = from.DayNumber; day <= to.DayNumber; day++)
         {
             var date = DateOnly.FromDayNumber(day);
-            var items = byDay[date].ToArray();
+            var items = byDay[date].Where(item => item.Source != SourceKind.SystemControl).ToArray();
             var counts = items.GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
                 .OrderByDescending(group => group.Count())
                 .ThenBy(group => group.Key, StringComparer.Ordinal)
@@ -33,8 +33,7 @@ public static class ReportActivityStatistics
         DateTimeOffset? start = null;
         DateTimeOffset? end = null;
         double total = 0;
-        foreach (var item in events.Where(item => item.Source != SourceKind.SystemControl)
-                     .OrderBy(item => item.Timestamp.OccurredAtUtc))
+        foreach (var item in events.OrderBy(item => item.Timestamp.OccurredAtUtc))
         {
             var at = item.Timestamp.OccurredAtUtc;
             var until = item.EndedAtUtc is { } ended && ended > at ? ended : at;
