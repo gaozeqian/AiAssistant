@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
@@ -12,10 +13,6 @@ namespace AiAssistant.Platform.Windows;
 /// </summary>
 public sealed class WhitelistedFileActivitySource(IClock clock) : IFileActivitySource
 {
-    private static readonly HashSet<string> AllowedTextExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".txt", ".md", ".cs", ".json", ".yaml", ".yml", ".xml", ".axaml", ".ts", ".tsx", ".js", ".py", ".sql", ".sln", ".csproj"
-    };
 
     public SourceKind Kind => SourceKind.FileActivity;
 
@@ -54,6 +51,12 @@ public sealed class WhitelistedFileActivitySource(IClock clock) : IFileActivityS
 
                 void HandleChange(string fullPath, string changeKind)
                 {
+                    // 白名单目录内的符号链接可以指向目录外：解析后重新校验包含关系。
+                    if (!PathContainment.IsWithin(dir, fullPath))
+                    {
+                        return;
+                    }
+
                     var fileName = Path.GetFileName(fullPath);
                     if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith('.'))
                     {
@@ -105,7 +108,7 @@ public sealed class WhitelistedFileActivitySource(IClock clock) : IFileActivityS
     public static string? TryReadSafeTextSnippet(string fullPath, int maxBytes)
     {
         var ext = Path.GetExtension(fullPath);
-        if (!AllowedTextExtensions.Contains(ext))
+        if (!TextFileExtensions.IsAllowed(ext))
         {
             return null;
         }

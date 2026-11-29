@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Exceptions;
 using AiAssistant.Core.ValueObjects;
@@ -223,7 +224,7 @@ public sealed class OsProtectedKeyStore : IKeyStore, IDisposable
         File.WriteAllBytes(kekPath, kek);
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(kekPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            UnixFilePermissions.RestrictToOwner(kekPath);
         }
 
         return kek;
@@ -451,7 +452,7 @@ public sealed class OsProtectedKeyStore : IKeyStore, IDisposable
         await File.WriteAllBytesAsync(tempPath, bytes, ct);
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            UnixFilePermissions.RestrictToOwner(tempPath);
         }
 
         File.Move(tempPath, targetPath, overwrite: true);

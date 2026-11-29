@@ -265,10 +265,16 @@ public sealed class DependencyRuleTests
         var violations = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
             .SelectMany(path => File.ReadLines(path)
                 .Select((line, index) => (path, line, index))
-                .Where(item => forbidden.Any(token => item.line.Contains(token, StringComparison.Ordinal)) &&
-                               !item.line.Contains("IClock", StringComparison.Ordinal) &&
-                               !item.line.Contains("SystemClock", StringComparison.Ordinal) &&
-                               !item.line.Contains("TimeProvider", StringComparison.Ordinal)))
+                .Where(item =>
+                {
+                    // 只看代码部分：豁免判断若包含注释，"DateTime.UtcNow; // 应该用 IClock"
+                    // 这类行就能让规则失效。
+                    var code = StripLineComment(item.line);
+                    return forbidden.Any(token => code.Contains(token, StringComparison.Ordinal)) &&
+                           !code.Contains("IClock", StringComparison.Ordinal) &&
+                           !code.Contains("SystemClock", StringComparison.Ordinal) &&
+                           !code.Contains("TimeProvider", StringComparison.Ordinal);
+                }))
             .Select(item => $"{Path.GetRelativePath(repoRoot, item.path)}:{item.index + 1}")
             .ToArray();
         Assert.Empty(violations);
@@ -380,6 +386,96 @@ public sealed class DependencyRuleTests
 
         Assert.Empty(violations);
     }
+
+    /// <summary>
+    /// Log messages must be structured templates. <c>SanitizeText</c> only redacts paths, URLs and
+    /// token-shaped strings, so an interpolated message ("窗口：{title}") bypasses the sensitive-key
+    /// check entirely and would write a window title into the plaintext diagnostics log.
+    /// </summary>
+    [Fact]
+    public void Rule11_ProductionCode_MustNotUseInterpolatedLogging()
+    {
+        var repoRoot = FindRepoRoot();
+        var sourceRoot = Path.Combine(repoRoot, "src");
+        var violations = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (path, line, index))
+                .Where(item => InterpolatedLogRegex().IsMatch(item.line)))
+            .Select(item => $"{Path.GetRelativePath(repoRoot, item.path)}:{item.index + 1}")
+            .ToArray();
+
+        Assert.Empty(violations);
+    }
+
+    /// <summary>
+    /// The external-input boundary must validate its arguments even though CA1062 is globally
+    /// disabled. These are the entry points that consume data the process does not control — MCP
+    /// requests, helper IPC frames, backup archives and the encrypted store — so a null slipping
+    /// through becomes a NullReferenceException deep inside a tool call instead of a clean error.
+    /// </summary>
+    [Fact]
+    public void Rule12_ExternalInputEntryPoints_GuardReferenceTypeParameters()
+    {
+        var repoRoot = FindRepoRoot();
+        (string File, string Member)[] guarded =
+        [
+            ("src/AiAssistant.LocalApi/McpToolCatalog.cs", "InvokeAsync"),
+            ("src/AiAssistant.LocalApi/McpRequestAuthenticator.cs", "IsTrustedTransportHeaders"),
+            ("src/AiAssistant.LocalApi/McpRequestAuthenticator.cs", "IsAuthorized"),
+            ("src/AiAssistant.LocalApi/McpRequestAuthenticator.cs", "IsLoopbackOnly"),
+            ("src/AiAssistant.LocalApi/McpHttpTransport.cs", "ReadRequestAsync"),
+            ("src/AiAssistant.LocalApi/McpHttpTransport.cs", "WriteResponseAsync"),
+            ("src/AiAssistant.LocalApi/McpJsonRpcDispatcher.cs", "DispatchAsync"),
+            ("src/AiAssistant.LocalApi/LoopbackMcpServer.cs", "LoopbackMcpServer"),
+            ("src/AiAssistant.Storage/Sqlite/EncryptedSqliteConnectionFactory.cs", "OpenConnectionForPathAsync"),
+            ("src/AiAssistant.Storage/Sqlite/SchemaMigrator.cs", "MigrateAsync"),
+            ("src/AiAssistant.Storage/Backup/PortableBackupArchive.cs", "WriteAsync"),
+            ("src/AiAssistant.Storage/Backup/PortableBackupArchive.cs", "ExtractAsync"),
+            ("src/AiAssistant.Storage/KeyStores/OsProtectedKeyStore.cs", "GetOrCreateMasterKeyAsync"),
+            ("src/AiAssistant.Storage/KeyStores/OsProtectedKeyStore.cs", "ImportMasterKeyAsync"),
+        ];
+
+        var violations = new List<string>();
+        foreach (var (relativePath, member) in guarded)
+        {
+            var path = Path.Combine(repoRoot, relativePath);
+            Assert.True(File.Exists(path), $"missing {relativePath}");
+            var lines = File.ReadAllLines(path);
+            var declaration = Array.FindIndex(lines, line =>
+                line.Contains(member + "(", StringComparison.Ordinal) &&
+                (line.Contains("public ", StringComparison.Ordinal) ||
+                 line.Contains("internal ", StringComparison.Ordinal)));
+
+            if (declaration < 0)
+            {
+                violations.Add($"{relativePath}: {member} not found");
+                continue;
+            }
+
+            // The guard has to appear before the first statement that uses the parameters.
+            var window = string.Join('\n', lines.Skip(declaration).Take(20));
+            if (!window.Contains("ThrowIfNull", StringComparison.Ordinal) &&
+                !window.Contains("?? throw", StringComparison.Ordinal) &&
+                !window.Contains("ArgumentNullException", StringComparison.Ordinal) &&
+                !window.Contains("ThrowIfNullOrWhiteSpace", StringComparison.Ordinal))
+            {
+                violations.Add($"{relativePath}:{declaration + 1} {member} has no null guard");
+            }
+        }
+
+        Assert.Empty(violations);
+    }
+
+    private static string StripLineComment(string line)
+    {
+        var index = line.IndexOf("//", StringComparison.Ordinal);
+        return index >= 0 ? line[..index] : line;
+    }
+
+    private static System.Text.RegularExpressions.Regex InterpolatedLogRegex() =>
+        new(
+            "(?:[A-Za-z_]*[Ll]ogger)\\.Log(?:Trace|Debug|Information|Warning|Error|Critical)\\(\\s*\\$\"",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static XDocument LoadCsproj(string projectName)
     {

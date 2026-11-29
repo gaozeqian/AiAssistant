@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AiAssistant.Application.Diagnostics;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Exceptions;
 
@@ -191,7 +192,7 @@ public sealed class ProtectedModelSecretStore : IDisposable
                 File.Move(temp, _filePath, overwrite: true);
                 if (!OperatingSystem.IsWindows())
                 {
-                    File.SetUnixFileMode(_filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    UnixFilePermissions.RestrictToOwner(_filePath);
                 }
             }
             finally

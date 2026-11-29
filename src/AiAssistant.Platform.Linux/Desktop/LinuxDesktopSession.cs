@@ -30,11 +30,11 @@ public sealed record LinuxDesktopSessionSnapshot(
         var env = environment ?? Environment.GetEnvironmentVariable;
         return new LinuxDesktopSessionSnapshot(
             OperatingSystem.IsLinux(),
-            !string.IsNullOrWhiteSpace(env("WAYLAND_DISPLAY")),
-            !string.IsNullOrWhiteSpace(env("DISPLAY")),
+            !string.IsNullOrWhiteSpace(env(SystemEnvironmentNames.WaylandDisplay)),
+            !string.IsNullOrWhiteSpace(env(SystemEnvironmentNames.Display)),
             env(EnvironmentNames.LinuxBackend),
-            env("XDG_CURRENT_DESKTOP"),
-            env("XDG_SESSION_TYPE"));
+            env(SystemEnvironmentNames.XdgCurrentDesktop),
+            env(SystemEnvironmentNames.XdgSessionType));
     }
 }
 

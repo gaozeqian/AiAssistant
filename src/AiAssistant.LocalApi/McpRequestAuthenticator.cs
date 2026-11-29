@@ -20,7 +20,7 @@ internal sealed class McpRequestAuthenticator
     public McpRequestAuthenticator(McpServerOptions options, IClock clock)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _clock = clock ?? new SystemClock();
         _limiter = new SlidingWindowRateLimiter(options.MaxRequestsPerMinute);
     }
 
@@ -48,6 +48,8 @@ internal sealed class McpRequestAuthenticator
     /// </summary>
     public bool IsTrustedTransportHeaders(Dictionary<string, string> headers)
     {
+        ArgumentNullException.ThrowIfNull(headers);
+
         if (!headers.TryGetValue("Host", out var host) || !IsLoopbackAuthority(host, Port))
         {
             return false;
@@ -68,6 +70,8 @@ internal sealed class McpRequestAuthenticator
 
     public bool IsAuthorized(Dictionary<string, string> headers)
     {
+        ArgumentNullException.ThrowIfNull(headers);
+
         var expected = _token;
         if (string.IsNullOrEmpty(expected) ||
             !headers.TryGetValue("Authorization", out var header) ||

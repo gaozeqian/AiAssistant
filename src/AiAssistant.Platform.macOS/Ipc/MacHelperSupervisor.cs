@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using AiAssistant.Application.IO;
+using AiAssistant.Core.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace AiAssistant.Platform.macOS.Ipc;
@@ -334,12 +336,12 @@ public sealed class MacHelperSupervisor : IMacHelperSupervisor
 
         if (OperatingSystem.IsMacOS())
         {
-            yield return Environment.GetEnvironmentVariable("TMPDIR");
+            yield return Environment.GetEnvironmentVariable(SystemEnvironmentNames.TmpDir);
             yield return Path.Combine(Path.GetTempPath(), "aiassistant");
         }
         else if (OperatingSystem.IsLinux())
         {
-            var runtimeDirectory = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            var runtimeDirectory = Environment.GetEnvironmentVariable(SystemEnvironmentNames.XdgRuntimeDir);
             if (!string.IsNullOrWhiteSpace(runtimeDirectory))
             {
                 yield return Path.Combine(runtimeDirectory, "aiassistant");
@@ -373,8 +375,7 @@ public sealed class MacHelperSupervisor : IMacHelperSupervisor
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
             Directory.CreateDirectory(path, Private);
             // CreateDirectory(path, mode) does not tighten an existing directory.
-            File.SetUnixFileMode(path, Private);
-            return true;
+            return UnixFilePermissions.RestrictToOwner(path, isDirectory: true, PermissionFailurePolicy.Ignore);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

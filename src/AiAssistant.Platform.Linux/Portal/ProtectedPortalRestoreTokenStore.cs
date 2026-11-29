@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
 
 namespace AiAssistant.Platform.Linux.Portal;
@@ -76,7 +77,7 @@ public sealed class ProtectedPortalRestoreTokenStore(string directory, IKeyStore
             await File.WriteAllBytesAsync(_filePath, output, ct);
             if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(_filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                UnixFilePermissions.RestrictToOwner(_filePath);
             }
 
             CryptographicOperations.ZeroMemory(output);

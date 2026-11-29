@@ -42,6 +42,8 @@ public sealed class McpJsonRpcDispatcher
 
     public async Task<McpDispatchOutcome> DispatchAsync(string body, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(body);
+
         JsonDocument document;
         try
         {

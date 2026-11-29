@@ -42,6 +42,14 @@ public sealed class WaylandScreenCapture(
     {
         get
         {
+            // portal 不可用是硬失败。PipeWire 空闲态本身也是 Degraded，而 IsOperational 对
+            // Degraded 为真，先看 PipeWire 会把「xdg-desktop-portal 根本没装」误报成
+            // 「降级但可用」，诊断页与 --doctor 都看不出根因。
+            if (sessionManager.Snapshot.Status == XdgPortalSessionStatus.Unavailable)
+            {
+                return CapabilityState.Unavailable(CapabilityKind.ScreenCapture, sessionManager.Snapshot.Summary);
+            }
+
             if (pipeWireStream is not null &&
                 (pipeWireOptions?.EnablePipeWire ?? true) &&
                 pipeWireStream.Capability.IsOperational)

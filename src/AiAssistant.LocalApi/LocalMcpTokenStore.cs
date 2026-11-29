@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
 
 namespace AiAssistant.LocalApi;
@@ -179,6 +180,6 @@ public sealed class LocalMcpTokenStore : IDisposable
             return;
         }
 
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        UnixFilePermissions.RestrictToOwner(path);
     }
 }

@@ -1,5 +1,7 @@
 using System.Text;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Platform.Linux.Desktop;
 using AiAssistant.Platform.Linux.Portal;
@@ -197,7 +199,7 @@ public sealed class XdgAutoStartService : IAutoStartService
             File.Move(temporaryPath, DesktopFilePath, overwrite: true);
             if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(DesktopFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                UnixFilePermissions.RestrictToOwner(DesktopFilePath);
             }
         }
         finally
@@ -226,7 +228,7 @@ public sealed class XdgAutoStartService : IAutoStartService
             return null;
         }
 
-        var configHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        var configHome = Environment.GetEnvironmentVariable(SystemEnvironmentNames.XdgConfigHome);
         if (string.IsNullOrWhiteSpace(configHome))
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

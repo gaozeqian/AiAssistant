@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Platform.macOS.Ipc;
@@ -18,10 +19,6 @@ public sealed class FileActivitySource(
     IClock clock,
     TimeSpan? pollInterval = null) : IFileActivitySource
 {
-    private static readonly HashSet<string> AllowedTextExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".txt", ".md", ".cs", ".swift", ".json", ".yaml", ".yml", ".xml", ".axaml", ".ts", ".tsx", ".js", ".py", ".sql", ".sln", ".csproj"
-    };
 
     private readonly TimeSpan _pollInterval = pollInterval ?? TimeSpan.FromMilliseconds(500);
 
@@ -91,6 +88,12 @@ public sealed class FileActivitySource(
 
                 void PushChange(string fullPath, string op)
                 {
+                    // 白名单目录内的符号链接可以指向目录外：解析后重新校验包含关系。
+                    if (!PathContainment.IsWithin(dir, fullPath))
+                    {
+                        return;
+                    }
+
                     var sample = BuildSafeFileSample(fullPath, op, context.MaxTextFileBytes);
                     if (sample is not null)
                     {
@@ -151,7 +154,7 @@ public sealed class FileActivitySource(
     public static string? TryReadSafeTextSnippet(string fullPath, int maxBytes)
     {
         var ext = Path.GetExtension(fullPath);
-        if (!AllowedTextExtensions.Contains(ext))
+        if (!TextFileExtensions.IsAllowed(ext))
         {
             return null;
         }

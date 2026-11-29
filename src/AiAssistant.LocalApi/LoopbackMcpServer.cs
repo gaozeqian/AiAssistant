@@ -23,6 +23,15 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
     private readonly McpRequestAuthenticator _authenticator;
     private readonly ILogger<LoopbackMcpServer> _logger;
     private readonly Lock _sync = new();
+
+    /// <summary>串行化启动：检查与绑定之间有一次 await，并发调用会各自绑一个监听器并泄漏其中一个。</summary>
+    private readonly SemaphoreSlim _startGate = new(1, 1);
+
+    /// <summary>并发处理上限：本地端口不应因为客户端异常重连而无限堆积任务。</summary>
+    private readonly SemaphoreSlim _connectionGate = new(8, 8);
+
+    /// <summary>在途 handler，关闭时等待它们结束（或超时放弃）。</summary>
+    private readonly HashSet<Task> _inFlightHandlers = [];
     private TcpListener? _listener;
     private CancellationTokenSource? _runCts;
     private Task? _acceptTask;
@@ -98,48 +107,56 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
             return;
         }
 
-        lock (_sync)
-        {
-            if (_listener is not null)
-            {
-                return;
-            }
-        }
-
-        var token = await _tokens.GetOrCreateAsync(ct);
-        var listener = new TcpListener(IPAddress.Loopback, _options.Port);
+        await _startGate.WaitAsync(ct);
         try
         {
-            listener.Start();
-        }
-        catch (SocketException ex) when (_options.Port != 0)
-        {
-            _logger.LogWarning(
-                "Local MCP port {Port} unavailable ({SocketError}); falling back to an ephemeral loopback port.",
-                _options.Port,
-                ex.SocketErrorCode);
-            listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-        }
+            lock (_sync)
+            {
+                if (_listener is not null)
+                {
+                    return;
+                }
+            }
 
-        var cts = new CancellationTokenSource();
-        var acceptTask = Task.Run(() => AcceptLoopAsync(listener, cts.Token), CancellationToken.None);
-        lock (_sync)
-        {
-            _listener = listener;
-            _runCts = cts;
-            _acceptTask = acceptTask;
-            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            _endpoint = string.Create(
-                CultureInfo.InvariantCulture,
-                $"http://127.0.0.1:{Port}{McpPath}");
-        }
+            var token = await _tokens.GetOrCreateAsync(ct);
+            var listener = new TcpListener(IPAddress.Loopback, _options.Port);
+            try
+            {
+                listener.Start();
+            }
+            catch (SocketException ex) when (_options.Port != 0)
+            {
+                _logger.LogWarning(
+                    "Local MCP port {Port} unavailable ({SocketError}); falling back to an ephemeral loopback port.",
+                    _options.Port,
+                    ex.SocketErrorCode);
+                listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+            }
 
-        _authenticator.OnStarted(token, Port);
-        _logger.LogInformation(
-            "Local read-only MCP listening on {Endpoint}; tools={ToolCount}.",
-            Endpoint,
-            McpToolCatalog.Tools.Count);
+            var cts = new CancellationTokenSource();
+            var acceptTask = Task.Run(() => AcceptLoopAsync(listener, cts.Token), CancellationToken.None);
+            lock (_sync)
+            {
+                _listener = listener;
+                _runCts = cts;
+                _acceptTask = acceptTask;
+                Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                _endpoint = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"http://127.0.0.1:{Port}{McpPath}");
+            }
+
+            _authenticator.OnStarted(token, Port);
+            _logger.LogInformation(
+                "Local read-only MCP listening on {Endpoint}; tools={ToolCount}.",
+                Endpoint,
+                McpToolCatalog.Tools.Count);
+        }
+        finally
+        {
+            _startGate.Release();
+        }
     }
 
     public async Task StopAsync(CancellationToken ct)
@@ -183,6 +200,26 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
             }
         }
 
+        Task[] pending;
+        lock (_sync)
+        {
+            pending = [.. _inFlightHandlers];
+        }
+
+        if (pending.Length > 0)
+        {
+            try
+            {
+                await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2), ct);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                // 关闭时放弃等待在途响应：socket 已停，客户端会自行断开。
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "LocalApi.LoopbackMcpServer.StopAsync", ex);
+            }
+        }
+
         cts?.Dispose();
         _logger.LogInformation("Local read-only MCP stopped.");
     }
@@ -196,6 +233,8 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
 
         _disposed = true;
         await StopAsync(CancellationToken.None);
+        _startGate.Dispose();
+        _connectionGate.Dispose();
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
@@ -221,7 +260,45 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
                 break;
             }
 
-            _ = HandleClientSafelyAsync(client, ct);
+            _ = HandleClientThrottledAsync(client, ct);
+        }
+    }
+
+    /// <summary>
+    /// Bounds concurrency and keeps the handler observable so shutdown can wait for it. A raw
+    /// fire-and-forget task let a client that reconnects in a loop pile up handlers, and let
+    /// <see cref="StopAsync"/> return while responses were still being written.
+    /// </summary>
+    private async Task HandleClientThrottledAsync(TcpClient client, CancellationToken ct)
+    {
+        try
+        {
+            await _connectionGate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            client.Dispose();
+            return;
+        }
+
+        var handler = HandleClientSafelyAsync(client, ct);
+        lock (_sync)
+        {
+            _inFlightHandlers.Add(handler);
+        }
+
+        try
+        {
+            await handler.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _inFlightHandlers.Remove(handler);
+            }
+
+            _connectionGate.Release();
         }
     }
 

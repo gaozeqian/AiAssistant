@@ -1,8 +1,10 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using AiAssistant.Application.Imaging;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
@@ -213,7 +215,7 @@ public static class X11PixelConverter
 
 public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
 {
-    public CapabilityState Capability => OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"))
+    public CapabilityState Capability => OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SystemEnvironmentNames.Display))
         ? CapabilityState.Supported(CapabilityKind.ScreenCapture, "X11 XGetImage 截图（PNG + 感知哈希）")
         : CapabilityState.Unavailable(CapabilityKind.ScreenCapture, "X11 显示不可用");
 
@@ -308,7 +310,7 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
 {
     public SourceKind Kind => SourceKind.WindowActivity;
 
-    public CapabilityState Capability => OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"))
+    public CapabilityState Capability => OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SystemEnvironmentNames.Display))
         ? CapabilityState.Supported(CapabilityKind.WindowActivity, "X11 EWMH 前台窗口监听")
         : CapabilityState.Unavailable(CapabilityKind.WindowActivity, "X11 显示不可用");
 
@@ -349,13 +351,7 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
                 return Task.FromResult<CapturedSample?>(null);
             }
 
-            var title = string.Empty;
-            if (X11Native.XFetchName(display, window, out namePtr) != 0 && namePtr != 0)
-            {
-                title = Marshal.PtrToStringUTF8(namePtr) ?? string.Empty;
-                _ = X11Native.XFree(namePtr);
-                namePtr = 0;
-            }
+            var title = ReadWindowTitle(display, window);
 
             var pid = 0;
             var pidAtom = X11Native.XInternAtom(display, "_NET_WM_PID", false);
@@ -458,6 +454,58 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    /// <summary>
+    /// EWMH 的 <c>_NET_WM_NAME</c> 是 UTF-8，ICCCM 的 <c>WM_NAME</c> 是 Latin-1。之前只读 WM_NAME
+    /// 又按 UTF-8 解码，中文/日文标题会变成一串替换字符并永久落库。优先读 UTF-8 属性，
+    /// 缺失时按 Latin-1 解码回退。
+    /// </summary>
+    private static string ReadWindowTitle(nint display, nint window)
+    {
+        const int maxBytes = 4096;
+        var utf8Atom = X11Native.XInternAtom(display, "UTF8_STRING", false);
+        var netWmNameAtom = X11Native.XInternAtom(display, "_NET_WM_NAME", false);
+        if (utf8Atom != 0 && netWmNameAtom != 0 &&
+            X11Native.XGetWindowProperty(
+                display, window, netWmNameAtom, 0, maxBytes, false, utf8Atom,
+                out _, out var format, out var count, out _, out var data) == 0 &&
+            data != 0 && count > 0 && format == 8)
+        {
+            try
+            {
+                var length = (int)Math.Min(count, maxBytes);
+                var bytes = new byte[length];
+                Marshal.Copy(data, bytes, 0, length);
+                return Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+            }
+            finally
+            {
+                _ = X11Native.XFree(data);
+            }
+        }
+
+        if (X11Native.XFetchName(display, window, out var namePtr) != 0 && namePtr != 0)
+        {
+            try
+            {
+                var length = 0;
+                while (length < maxBytes && Marshal.ReadByte(namePtr, length) != 0)
+                {
+                    length++;
+                }
+
+                var bytes = new byte[length];
+                Marshal.Copy(namePtr, bytes, 0, length);
+                return Encoding.Latin1.GetString(bytes);
+            }
+            finally
+            {
+                _ = X11Native.XFree(namePtr);
+            }
+        }
+
+        return string.Empty;
+    }
 
     private static string ReadProcessName(int pid)
     {

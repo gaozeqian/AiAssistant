@@ -20,7 +20,9 @@ internal static class ReportEvidenceDeletions
             """;
         command.Parameters.AddWithValue("$from", fromDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$to", toDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        return (long)(await command.ExecuteScalarAsync(ct))!;
+        // MAX(generation) 在无匹配行时返回 NULL：直接强转会抛 NRE，语义上也应视为代际 0。
+        var scalar = await command.ExecuteScalarAsync(ct);
+        return scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
     }
 
     /// <summary>

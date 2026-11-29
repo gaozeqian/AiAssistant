@@ -25,6 +25,8 @@ internal static class McpHttpTransport
         int maxBodyBytes,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(stream);
+
         using var buffer = new MemoryStream();
         var chunk = new byte[4096];
         var headerEnd = -1;
@@ -121,6 +123,8 @@ internal static class McpHttpTransport
         string? contentType = null,
         string? sessionId = null)
     {
+        ArgumentNullException.ThrowIfNull(stream);
+
         var body = json is null ? [] : Encoding.UTF8.GetBytes(json);
         var builder = new StringBuilder()
             .Append(CultureInfo.InvariantCulture, $"HTTP/1.1 {statusCode} {reason}\r\n")

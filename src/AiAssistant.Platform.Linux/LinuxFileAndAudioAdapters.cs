@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
@@ -14,10 +15,6 @@ namespace AiAssistant.Platform.Linux;
 /// </summary>
 public sealed class LinuxInotifyFileActivitySource(IClock clock) : IFileActivitySource
 {
-    private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".txt", ".md", ".cs", ".swift", ".json", ".yaml", ".yml", ".xml", ".axaml", ".ts", ".tsx", ".js", ".py", ".sql", ".sln", ".csproj"
-    };
 
     private volatile string? _lastErrorType;
 
@@ -63,6 +60,12 @@ public sealed class LinuxInotifyFileActivitySource(IClock clock) : IFileActivity
 
                 void Push(string fullPath, string operation)
                 {
+                    // 白名单目录内的符号链接可以指向目录外：解析后重新校验包含关系。
+                    if (!PathContainment.IsWithin(directory, fullPath))
+                    {
+                        return;
+                    }
+
                     var fileName = Path.GetFileName(fullPath);
                     if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith('.'))
                     {
@@ -116,7 +119,7 @@ public sealed class LinuxInotifyFileActivitySource(IClock clock) : IFileActivity
 
     public static string? TryReadSafeTextSnippet(string fullPath, int maxBytes)
     {
-        if (!AllowedExtensions.Contains(Path.GetExtension(fullPath)))
+        if (!TextFileExtensions.IsAllowed(Path.GetExtension(fullPath)))
         {
             return null;
         }
