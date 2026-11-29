@@ -417,6 +417,32 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal(string.Empty, viewModel.SummaryHealthText);
     });
 
+    /// <summary>
+    /// 周报版本的选中态决定导出命令是否可用，而这条链路横跨「面板状态 → 父级命令」两个对象。
+    /// 后续把日报/周报拆成子 ViewModel 时，最容易断的就是这条回调——先用用例钉住。
+    /// </summary>
+    [Fact]
+    public Task WeeklySelection_DrivesExportCommandAvailability() => RunInHeadlessSession(async () =>
+    {
+        using var fixture = new ReportPurgeFixture(Task.CompletedTask);
+        await fixture.AddWeeklyAsync("# 周报");
+        var reports = fixture.Reports;
+        await reports.InitializeAsync();
+
+        var weekly = Assert.Single(reports.WeeklyVersions);
+        Assert.True(reports.ExportWeeklyCommand.CanExecute(null));
+        Assert.True(reports.HasWeeklyReport);
+
+        reports.SelectedWeeklyVersion = null;
+        Assert.False(reports.ExportWeeklyCommand.CanExecute(null));
+        Assert.False(reports.HasWeeklyReport);
+        Assert.Empty(reports.WeeklyMarkdown);
+
+        reports.SelectedWeeklyVersion = weekly;
+        Assert.True(reports.ExportWeeklyCommand.CanExecute(null));
+        Assert.Equal("# 周报", reports.WeeklyMarkdown);
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
