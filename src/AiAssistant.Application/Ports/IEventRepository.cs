@@ -14,6 +14,47 @@ public interface IEventRepository
 
     IAsyncEnumerable<ActivityEvent> QueryAsync(EventQuery query, CancellationToken ct);
 
+    /// <summary>读取本地日期闭区间内的全量事件快照；支持一致读的仓库应重写此方法。</summary>
+    async Task<ReportEvidenceSnapshot> ReadReportSnapshotAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+    {
+        const int pageSize = 10_000;
+        var query = new EventQuery(
+            LocalDate: fromDate == toDate ? fromDate : null,
+            Limit: pageSize, FromLocalDate: fromDate, ToLocalDate: toDate, Descending: true);
+        var events = new List<ActivityEvent>();
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var pageCount = 0;
+            ActivityEvent? last = null;
+            await foreach (var item in QueryAsync(query, ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (query.Before is { } cursor &&
+                    (item.Timestamp.OccurredAtUtc > cursor.OccurredAtUtc ||
+                     (item.Timestamp.OccurredAtUtc == cursor.OccurredAtUtc &&
+                      string.CompareOrdinal(item.Id, cursor.EventId) >= 0)))
+                {
+                    throw new InvalidOperationException("事件仓库未按报告快照游标推进。");
+                }
+
+                pageCount++;
+                last = item;
+                if (item.Timestamp.LocalDate >= fromDate && item.Timestamp.LocalDate <= toDate)
+                {
+                    events.Add(item);
+                }
+            }
+
+            if (pageCount < pageSize || last is null)
+            {
+                return ReportEvidenceSnapshot.Create(events, ct);
+            }
+
+            query = query with { Before = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id) };
+        }
+    }
+
     Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct);
 
     Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct);

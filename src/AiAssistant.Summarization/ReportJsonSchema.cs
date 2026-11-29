@@ -103,10 +103,13 @@ public static class ReportJsonSchema
         // strings/arrays for plans it cannot infer from activity data, so it must not be required.
         if (document is null ||
             string.IsNullOrWhiteSpace(document.Overview) ||
-            document.Highlights.Count == 0 ||
-            document.Timeline.Count == 0 ||
-            document.Standup is null ||
-            document.Projects.Any(project => string.IsNullOrWhiteSpace(project.Name) || project.DurationMinutes < 0))
+            document.Highlights is not { Count: > 0 } || document.Highlights.Any(string.IsNullOrWhiteSpace) ||
+            document.Timeline is not { Count: > 0 } || document.Timeline.Any(item => item is null ||
+                string.IsNullOrWhiteSpace(item.Time) || string.IsNullOrWhiteSpace(item.Activity)) ||
+            document.Standup is null || document.Standup.Yesterday is null || document.Standup.Today is null ||
+            document.Standup.Blockers is null || document.Standup.Blockers.Any(string.IsNullOrWhiteSpace) ||
+            document.Projects is null || document.Projects.Any(project => project is null ||
+                string.IsNullOrWhiteSpace(project.Name) || project.Summary is null || project.DurationMinutes < 0))
         {
             error = "schema-violation";
             document = null;

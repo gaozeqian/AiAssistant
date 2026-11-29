@@ -229,6 +229,30 @@ public sealed class RangeReportTests
     }
 
     [Fact]
+    public async Task Report_UsesWholeWeekForStatisticsAndIncludesBothEndsInNarrativeEvidence()
+    {
+        var monday = new DateTimeOffset(2026, 11, 16, 1, 0, 0, TimeSpan.Zero);
+        var items = Enumerable.Range(0, 10_001)
+            .Select(index => HybridSearchAndEvidenceTests.Event($"bulk-{index:D5}", monday, "Rider", "周一数据库迁移"))
+            .Append(HybridSearchAndEvidenceTests.Event("sunday", monday.AddDays(6).AddHours(22), "Editor", "周日晚间核对"))
+            .ToArray();
+        var model = new ScriptedModelGateway("一周摘要。");
+        var service = new ActivityRangeReportService(new QueryableEventRepository(items), model,
+            new SensitiveDataRedactor(), NullLogger<ActivityRangeReportService>.Instance);
+        var report = await service.GenerateAsync(new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 22), CancellationToken.None);
+
+        Assert.Equal(10_002, report.TotalEvents);
+        Assert.Equal(10_001, report.DailyStats[0].EventCount);
+        Assert.Equal(1, report.DailyStats[^1].EventCount);
+        Assert.Equal(1, report.DailyStats[0].ActiveMinutes); // same instant should not inflate estimated time
+        Assert.Contains("周一数据库迁移", model.LastUserPrompt, StringComparison.Ordinal);
+        Assert.Contains("周日晚间核对", model.LastUserPrompt, StringComparison.Ordinal);
+        Assert.Contains("周一数据库迁移", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("周日晚间核对", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("无可用活动记录；无法判断", report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Report_ForwardsConfiguredTierToModelCompletion()
     {
         // Regression: the range report used to omit the tier, so ModelCompletionRequest defaulted
@@ -833,6 +857,17 @@ internal sealed class QueryableEventRepository(IReadOnlyList<ActivityEvent> even
                 (item.Summary?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false));
         }
 
+        if (query.Before is { } cursor)
+        {
+            filtered = filtered.Where(item => item.Timestamp.OccurredAtUtc < cursor.OccurredAtUtc ||
+                (item.Timestamp.OccurredAtUtc == cursor.OccurredAtUtc && StringComparer.Ordinal.Compare(item.Id, cursor.EventId) < 0));
+        }
+
+        if (query.Descending)
+        {
+            filtered = filtered.OrderByDescending(item => item.Timestamp.OccurredAtUtc).ThenByDescending(item => item.Id, StringComparer.Ordinal);
+        }
+
         foreach (var item in filtered.Take(query.Limit))
         {
             ct.ThrowIfCancellationRequested();
@@ -901,6 +936,7 @@ internal sealed class ScriptedModelGateway(string completion, bool operational =
     public int CompleteCalls { get; private set; }
 
     public ModelEndpointTier LastRequestedTier { get; private set; }
+    public string LastUserPrompt { get; private set; } = string.Empty;
 
     public CapabilityState Capability => operational
         ? CapabilityState.Supported(CapabilityKind.ModelGateway, "fake model")
@@ -914,6 +950,7 @@ internal sealed class ScriptedModelGateway(string completion, bool operational =
     {
         CompleteCalls++;
         LastRequestedTier = request.Tier;
+        LastUserPrompt = request.UserPrompt;
         return Task.FromResult(new ModelCompletionResult(
             completion,
             ChatModelId,

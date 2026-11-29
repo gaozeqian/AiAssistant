@@ -222,7 +222,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public string WeeklyVersionText => _selectedWeekly is null
         ? string.Empty
-        : $"v{_selectedWeekly.Version} · {_selectedWeekly.WeekStart:MM-dd}~{_selectedWeekly.WeekEnd:MM-dd} · {_selectedWeekly.ModelId} · {_selectedWeekly.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+        : $"v{_selectedWeekly.Version} · {DescribePeriod(WeeklyReportUseCase.ToRangeReport(_selectedWeekly)?.Evidence)} · {_selectedWeekly.WeekStart:MM-dd}~{_selectedWeekly.WeekEnd:MM-dd} · {_selectedWeekly.ModelId} · {_selectedWeekly.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+
+    private static string DescribePeriod(ReportEvidenceStamp? evidence) => evidence switch
+    {
+        { IsPreview: true } => "预览",
+        { IsPreview: false } => "正式版",
+        _ => "旧版 · 覆盖未核实"
+    };
 
     /// <summary>自动周报：周几 + 时间，与自动日报共用同一个设置文件。</summary>
     /// <summary>自动日报设置块的展开状态：双向绑定到 Expander；保存或切换模式后收起。</summary>
@@ -286,9 +293,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string WeeklyScheduleSummary => WeeklyScheduleEnabled
-        ? $"已启用 · 每周{WeeklyScheduleDay.Label} {WeeklyScheduleTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture) ?? "--:--"}"
-        : "已关闭";
+    public string WeeklyScheduleSummary => !WeeklyScheduleEnabled ? "已关闭"
+        : WeeklyScheduleDay.Day == DayOfWeek.Sunday ? "已启用 · 周日设定顺延至周一 00:00"
+        : $"已启用 · 每周{WeeklyScheduleDay.Label} {WeeklyScheduleTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture) ?? "--:--"}";
 
     public IReadOnlyList<WeekdayOption> WeekdayOptions { get; } = WeekdayOption.All;
 
@@ -441,7 +448,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public string VersionText => SelectedVersion is null
         ? string.Empty
-        : $"v{SelectedVersion.Report.Version} · {SelectedVersion.Report.ModelId} · {SelectedVersion.Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+        : $"v{SelectedVersion.Report.Version} · {DescribePeriod(ReportEvidenceStamp.FromDailyStats(SelectedVersion.Report.StatsJson))} · {SelectedVersion.Report.ModelId} · {SelectedVersion.Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
 
     public async Task InitializeAsync()
     {
@@ -643,7 +650,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// 周报以"选中日期所在周"为锚点：和日报共用同一个日期选择器，避免再引入一个日期输入。
-    /// force=false 时若本周已有版本则直接复用，与日报"生成 / 强制重生成"的语义一致。
+    /// force=false 时仅复用数据和周期状态都未改变的版本。
     /// </summary>
     private async Task GenerateWeeklyAsync(bool force)
     {
@@ -658,14 +665,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         try
         {
             var anchor = DateOnly.FromDateTime(SelectedDate.Value.Date);
-            var before = WeeklyVersions.Count;
-            var report = await _weekly.GenerateAsync(anchor, force, ReportTriggerSource.Manual, CancellationToken.None);
+            var (report, created) = await _weekly.GenerateWithOutcomeAsync(anchor, force, ReportTriggerSource.Manual, CancellationToken.None);
             await RefreshWeeklyAsync();
             SelectedWeeklyVersion = WeeklyVersions.FirstOrDefault(item => item.Report.Id == report.Id)
                 ?? WeeklyVersions.FirstOrDefault();
-            WeeklyStatus = WeeklyVersions.Count == before && !force
-                ? $"本周已有周报 v{report.Version}，未重新生成"
-                : $"周报 v{report.Version} 已生成";
+            WeeklyStatus = created ? $"周报 v{report.Version} 已生成" : $"周报 v{report.Version} 已是最新，无需重新生成";
             IsWeeklyView = true;
         }
         catch (Exception ex)
@@ -864,7 +868,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             var builder = new StringBuilder();
             builder.AppendLine(CultureInfo.InvariantCulture, $"昨天：{(string.IsNullOrWhiteSpace(yesterday) ? "未记录" : yesterday)}");
             builder.AppendLine(CultureInfo.InvariantCulture, $"今天：{(string.IsNullOrWhiteSpace(today) ? "未记录" : today)}");
-            builder.Append(CultureInfo.InvariantCulture, $"阻塞：{(string.IsNullOrWhiteSpace(blockers) ? "无" : blockers)}");
+            builder.Append(CultureInfo.InvariantCulture, $"阻塞：{(string.IsNullOrWhiteSpace(blockers) ? "未从记录确认" : blockers)}");
             return builder.ToString();
         }
         catch (JsonException)

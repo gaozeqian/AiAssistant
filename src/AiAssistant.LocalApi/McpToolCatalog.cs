@@ -166,46 +166,15 @@ public sealed class McpToolCatalog
     private async Task<McpToolResult> ActivityStatsAsync(JsonElement arguments, CancellationToken ct)
     {
         var (from, to) = ResolveRange(arguments);
-        var perDay = new Dictionary<DateOnly, (int Count, Dictionary<string, int> Apps)>();
-        for (var date = from; date <= to; date = date.AddDays(1))
-        {
-            perDay[date] = (0, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
-        }
-
-        var total = 0;
-        await foreach (var item in _events.QueryAsync(
-                           new EventQuery(FromLocalDate: from, ToLocalDate: to, Limit: 10_000),
-                           ct))
-        {
-            var date = item.Timestamp.LocalDate;
-            if (!perDay.TryGetValue(date, out var bucket))
-            {
-                continue;
-            }
-
-            total++;
-            var apps = bucket.Apps;
-            apps[item.AppName] = apps.GetValueOrDefault(item.AppName) + 1;
-            perDay[date] = (bucket.Count + 1, apps);
-        }
-
-        var days = new List<DayStat>(perDay.Count);
-        foreach (var pair in perDay.OrderBy(item => item.Key))
-        {
-            var topApps = pair.Value.Apps
-                .OrderByDescending(item => item.Value)
-                .ThenBy(item => item.Key, StringComparer.Ordinal)
-                .Take(5)
-                .Select(item => new AppStat(item.Key, item.Value))
-                .ToArray();
-            days.Add(new DayStat(
-                pair.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                pair.Value.Count,
-                topApps));
-        }
-
+        var snapshot = await _events.ReadReportSnapshotAsync(from, to, ct);
+        var stats = ReportActivityStatistics.Build(snapshot.Events, from, to);
+        var days = stats.Select(day => new DayStat(
+            day.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            day.EventCount,
+            day.AppCounts.Take(5).Select(item => new AppStat(item.Key, item.Value)).ToArray(),
+            day.ActiveMinutes)).ToArray();
         return McpToolResult.Ok(JsonSerializer.Serialize(
-            new ActivityStatsPayload(from, to, total, days),
+            new ActivityStatsPayload(from, to, stats.Sum(day => day.EventCount), days),
             JsonOptions));
     }
 
@@ -334,7 +303,7 @@ public sealed class McpToolCatalog
 
     private sealed record AppStat(string App, int Count);
 
-    private sealed record DayStat(string Date, int EventCount, IReadOnlyList<AppStat> TopApps);
+    private sealed record DayStat(string Date, int EventCount, IReadOnlyList<AppStat> TopApps, int ActiveMinutes);
 
     private sealed record ActivityStatsPayload(DateOnly From, DateOnly To, int TotalEvents, IReadOnlyList<DayStat> Days);
 

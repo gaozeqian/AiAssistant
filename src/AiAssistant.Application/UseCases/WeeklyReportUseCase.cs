@@ -12,14 +12,13 @@ namespace AiAssistant.Application.UseCases;
 public sealed class WeeklyReportUseCase(
     RangeReportUseCase range,
     IWeeklyReportRepository repository,
-    IClock clock)
+    IClock clock,
+    IEventRepository? events = null) : IDisposable
 {
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
+    private readonly SemaphoreSlim _generationGate = new(1, 1);
 
-    /// <summary>
-    /// Generates the week containing <paramref name="anyDateInWeek"/>. Unless
-    /// <paramref name="forceOverwrite"/> is set, an existing version is returned unchanged.
-    /// </summary>
+    /// <summary>生成指定日期所在周的报告。未要求强制生成时，只复用证据和周期状态均未变化的版本。</summary>
     public async Task<WeeklyReport> GenerateAsync(
         DateOnly anyDateInWeek,
         bool forceOverwrite,
@@ -37,13 +36,47 @@ public sealed class WeeklyReportUseCase(
         ReportTriggerSource triggerSource,
         CancellationToken ct = default)
     {
-        var (from, to) = RangeReportUseCase.WeekContaining(anyDateInWeek);
-        if (!forceOverwrite && await repository.GetLatestAsync(from, ct) is { } existing)
+        // The desktop invokes this directly while the scheduler uses the queue. Serialize both so
+        // a slower preview cannot become the latest version after a newer snapshot is saved.
+        await _generationGate.WaitAsync(ct);
+        try
         {
-            return (existing, false);
+            return await GenerateCoreAsync(anyDateInWeek, forceOverwrite, triggerSource, ct);
+        }
+        finally
+        {
+            _generationGate.Release();
+        }
+    }
+
+    private async Task<(WeeklyReport Report, bool Created)> GenerateCoreAsync(
+        DateOnly anyDateInWeek, bool forceOverwrite, ReportTriggerSource triggerSource, CancellationToken ct)
+    {
+        var (from, to) = RangeReportUseCase.WeekContaining(anyDateInWeek);
+        var existing = forceOverwrite ? null : await repository.GetLatestAsync(from, ct);
+        RangeReport report;
+        if (events is null)
+        {
+            if (existing is not null)
+            {
+                return (existing, false);
+            }
+
+            report = await range.GenerateAsync(from, to, ct);
+        }
+        else
+        {
+            var localToday = clock.Now().LocalDate;
+            var snapshot = await events.ReadReportSnapshotAsync(from, to, ct);
+            var evidence = ReportEvidenceStamp.From(snapshot, to, localToday);
+            if (existing is not null && ToRangeReport(existing)?.Evidence == evidence)
+            {
+                return (existing, false);
+            }
+
+            report = await range.GenerateAsync(from, to, snapshot, evidence, ct);
         }
 
-        var report = await range.GenerateWeekAsync(anyDateInWeek, ct);
         var stored = await repository.AppendAsync(
             from,
             to,
@@ -55,6 +88,11 @@ public sealed class WeeklyReportUseCase(
             ct);
         return (stored, true);
     }
+
+    public void Dispose() => _generationGate.Dispose();
+
+    public Task<WeeklyReport?> GetLatestAsync(DateOnly anyDateInWeek, CancellationToken ct = default) =>
+        repository.GetLatestAsync(RangeReportUseCase.WeekContaining(anyDateInWeek).From, ct);
 
     public Task<IReadOnlyList<WeeklyReport>> ListVersionsAsync(
         DateOnly anyDateInWeek,

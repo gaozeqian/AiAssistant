@@ -57,6 +57,7 @@ internal static class RangeReportMarkdownSections
                     "应用分布" => "应用分布",
                     "项目进展" => "项目进展",
                     "时间线" => "时间线",
+                    "时段证据与覆盖" or "逐日时段证据" => "时段证据",
                     "站会视图" => "站会视图",
                     _ => section == "总结" ? "总结" : string.Empty
                 };
@@ -71,6 +72,12 @@ internal static class RangeReportMarkdownSections
 
             switch (section)
             {
+                case "时段证据" when line.StartsWith("### ", StringComparison.Ordinal):
+                    timeline.Add(line[4..].Trim());
+                    break;
+                case "时段证据" when line.StartsWith("- ", StringComparison.Ordinal):
+                    timeline.Add(line[2..].Trim());
+                    break;
                 case "总结":
                     summary.Add(line);
                     break;

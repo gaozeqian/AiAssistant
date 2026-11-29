@@ -517,6 +517,79 @@ public sealed class EncryptedStorageTests : IDisposable
         Assert.DoesNotContain("e9999", afterInsert);
     }
 
+    [Fact]
+    public async Task ReportSnapshot_ReadsMoreThanTenThousandEventsInChronologicalOrder()
+    {
+        var repository = await CreateSnapshotRepositoryAsync();
+        var fromDate = new DateOnly(2026, 11, 21);
+        var toDate = fromDate.AddDays(1);
+        var start = new DateTimeOffset(2026, 11, 20, 23, 0, 0, TimeSpan.Zero);
+        var tied = OccurredTimestamp.FromStored(start, fromDate, "Test/Plus02", 120);
+        var last = OccurredTimestamp.FromStored(start.AddDays(1), toDate, "Test/Plus02", 120);
+        var outsideBefore = OccurredTimestamp.FromInstant(start.AddMinutes(30), TimeZoneInfo.Utc);
+        var outsideAfter = OccurredTimestamp.FromStored(start.AddDays(2), toDate.AddDays(1), "Test/Plus02", 120);
+        var ids = Enumerable.Range(0, 10_001).Select(i => FormattableString.Invariant($"e{i:D5}")).ToArray();
+
+        const string latestId = "a-latest";
+        var events = ids.Reverse().Select(id => new ActivityEvent(id, tied, SourceKind.WindowActivity, "App", "Title"))
+            .Concat([
+                new ActivityEvent(latestId, last, SourceKind.WindowActivity, "App", "Title"),
+                new ActivityEvent("outside-before", outsideBefore, SourceKind.WindowActivity, "App", "Title"),
+                new ActivityEvent("outside-after", outsideAfter, SourceKind.WindowActivity, "App", "Title")
+            ]).ToArray();
+        await repository.AppendBatchAsync(events, CancellationToken.None);
+
+        var snapshot = await repository.ReadReportSnapshotAsync(fromDate, toDate, CancellationToken.None);
+
+        Assert.Equal(ids.Append(latestId), snapshot.Events.Select(item => item.Id));
+        Assert.Equal(start, snapshot.Events[0].Timestamp.OccurredAtUtc);
+        Assert.Equal(start.AddDays(1), snapshot.Events[^1].Timestamp.OccurredAtUtc);
+        var daily = await repository.ReadReportSnapshotAsync(fromDate, fromDate, CancellationToken.None);
+        Assert.Equal(ids, daily.Events.Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task ReportSnapshot_FingerprintChangesWithLateInsertDeleteAndTextUpdate()
+    {
+        var repository = await CreateSnapshotRepositoryAsync();
+        var start = new DateTimeOffset(2026, 11, 21, 8, 0, 0, TimeSpan.Zero);
+        var timestamp = OccurredTimestamp.FromInstant(start, TimeZoneInfo.Utc);
+        var date = timestamp.LocalDate;
+        var longText = new string('证', 4096);
+        var existing = new ActivityEvent("existing", timestamp, SourceKind.WindowActivity, "App", "Title", longText + "A");
+        var lateTimestamp = OccurredTimestamp.FromInstant(start.AddHours(-1), TimeZoneInfo.Utc);
+        var late = new ActivityEvent("late", lateTimestamp, SourceKind.WindowActivity, "App", "Title");
+
+        await repository.AppendBatchAsync([existing], CancellationToken.None);
+        var initial = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
+        Assert.Matches("^v1:[0-9a-f]{64}$", initial.Fingerprint);
+
+        await repository.AppendBatchAsync([late], CancellationToken.None);
+        var afterInsert = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
+        Assert.Equal([late.Id, existing.Id], afterInsert.Events.Select(item => item.Id));
+        Assert.NotEqual(initial.Fingerprint, afterInsert.Fingerprint);
+
+        Assert.True(await repository.DeleteEventAsync(late.Id, CancellationToken.None));
+        var afterDelete = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
+        Assert.Equal(existing.Id, Assert.Single(afterDelete.Events).Id);
+        Assert.Equal(initial.Fingerprint, afterDelete.Fingerprint);
+
+        await repository.AppendBatchAsync([existing with { ExtractedText = longText + "B" }], CancellationToken.None);
+        var afterUpdate = await repository.ReadReportSnapshotAsync(date, date, CancellationToken.None);
+        Assert.Equal(longText + "B", Assert.Single(afterUpdate.Events).ExtractedText);
+        Assert.NotEqual(initial.Fingerprint, afterUpdate.Fingerprint);
+    }
+
+    private async Task<IEventRepository> CreateSnapshotRepositoryAsync()
+    {
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "report-snapshot") };
+        var keyStore = new StaticKeyStore(RandomNumberGenerator.GetBytes(32));
+        var factory = new EncryptedSqliteConnectionFactory(options, keyStore);
+        var maintenance = new SqliteDatabaseMaintenanceService(factory);
+        await maintenance.InitializeAsync(CancellationToken.None);
+        return new SqliteEventRepository(factory, new AesGcmMediaStore(factory, keyStore));
+    }
+
     private static EventCursor CursorFor(IReadOnlyList<ActivityEvent> events, string eventId)
     {
         var match = events.First(item => item.Id == eventId);

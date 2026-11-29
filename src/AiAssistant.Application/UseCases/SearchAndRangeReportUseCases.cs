@@ -71,6 +71,14 @@ public sealed class RangeReportUseCase(
     public Task<RangeReport> GenerateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct = default) =>
         service.GenerateAsync(fromDate, toDate, ct);
 
+    public Task<RangeReport> GenerateAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        ReportEvidenceSnapshot snapshot,
+        ReportEvidenceStamp evidence,
+        CancellationToken ct = default) =>
+        service.GenerateAsync(fromDate, toDate, snapshot, evidence, ct);
+
     public Task<RangeReport> GenerateWeekAsync(DateOnly anyDateInWeek, CancellationToken ct = default)
     {
         var (from, to) = WeekContaining(anyDateInWeek);

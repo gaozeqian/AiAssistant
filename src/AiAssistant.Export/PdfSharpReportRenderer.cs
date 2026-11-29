@@ -243,6 +243,11 @@ public static class PdfSharpReportRenderer
             var isSingleDay = IsSingleDay(report);
             BeginPage();
             DrawTitle(report);
+            if (report.Evidence is { } evidence)
+            {
+                DrawParagraph(evidence.IsPreview ? "预览：区间尚未结束。" : "正式版：基于已结束区间的本地记录快照。");
+            }
+
             DrawKpis(report);
 
             DrawHeading("活动概览");
@@ -288,8 +293,8 @@ public static class PdfSharpReportRenderer
 
             if (sections.Timeline.Count > 0)
             {
-                DrawHeading("时间线");
-                DrawList(sections.Timeline);
+                DrawHeading("时间线与时段证据");
+                DrawList(sections.Timeline, limit: int.MaxValue);
             }
 
             if (sections.Standup.Count > 0)
@@ -590,10 +595,10 @@ public static class PdfSharpReportRenderer
             _y += 6;
         }
 
-        private void DrawList(IReadOnlyList<string> items)
+        private void DrawList(IReadOnlyList<string> items, int limit = 30)
         {
             var brush = new XSolidBrush(BodyColor);
-            foreach (var item in items.Take(30))
+            foreach (var item in items.Take(limit))
             {
                 EnsureSpace(15);
                 _graphics.DrawString(

@@ -18,13 +18,12 @@ public sealed record ReportProgress(
     string Message);
 
 /// <summary>
-/// Single-consumer persistent report worker. Manual, startup and scheduled triggers all enter the same
-/// idempotent report_jobs queue (ADR-0010). Automatic checks always target the previous local date:
-/// a report is created only when that date has activity, and is regenerated as a new version when
-/// activity arrived after the latest report was generated.
+/// 手动、启动补查和定时触发共用单消费者持久化队列。自动校验仅覆盖上一日和最近到期的已结束周。
 /// </summary>
 public sealed class ReportJobWorker : IAsyncDisposable
 {
+    private static readonly TimeSpan EvidenceRecheckInterval = TimeSpan.FromMinutes(5);
+
     private readonly IReportJobQueue _queue;
     private readonly IReportGenerationRunner _runner;
     private readonly IReportRepository _reports;
@@ -36,8 +35,8 @@ public sealed class ReportJobWorker : IAsyncDisposable
     private readonly ILogger<ReportJobWorker> _logger;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _workerTask;
-    private DateOnly? _lastScheduledDate;
-    private DateOnly? _lastWeeklyDate;
+    private (DateOnly Target, DateTimeOffset At)? _lastDailyCheck;
+    private (DateOnly Target, DateTimeOffset At)? _lastWeeklyCheck;
     private bool _started;
 
     public ReportJobWorker(
@@ -84,7 +83,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
         {
             try
             {
-                await EvaluatePreviousDayAsync(ReportTriggerSource.StartupCatchUp, ct);
+                await EvaluateDailyIfDueAsync(ReportTriggerSource.StartupCatchUp, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -95,7 +94,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
 
             try
             {
-                await EvaluateWeeklyCatchUpAsync(ct);
+                await EvaluateWeeklyIfDueAsync(ReportTriggerSource.StartupCatchUp, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -133,8 +132,8 @@ public sealed class ReportJobWorker : IAsyncDisposable
         {
             try
             {
-                await EvaluateScheduledIfDueAsync(ct);
-                await EvaluateWeeklyIfDueAsync(ct);
+                await EvaluateDailyIfDueAsync(ReportTriggerSource.ScheduledDaily, ct);
+                await EvaluateWeeklyIfDueAsync(ReportTriggerSource.ScheduledWeekly, ct);
                 var job = await _queue.ClaimNextPendingAsync(ct);
                 if (job is null)
                 {
@@ -227,7 +226,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
         }
     }
 
-    private async Task EvaluatePreviousDayAsync(ReportTriggerSource triggerSource, CancellationToken ct)
+    private async Task EvaluateDailyIfDueAsync(ReportTriggerSource triggerSource, CancellationToken ct)
     {
         var settings = _scheduleSettings.Load();
         if (!settings.Enabled)
@@ -235,238 +234,98 @@ public sealed class ReportJobWorker : IAsyncDisposable
             return;
         }
 
-        var now = _clock.Now();
-        await EvaluateDateAsync(now.LocalDate.AddDays(-1), triggerSource, ct);
+        var now = _clock.LocalNow;
+        var today = DateOnly.FromDateTime(now.DateTime);
+        var target = today.AddDays(-1);
+        if (triggerSource != ReportTriggerSource.StartupCatchUp &&
+            _lastDailyCheck?.Target != target && TimeOnly.FromDateTime(now.DateTime) < settings.DailyLocalTime)
+        {
+            return;
+        }
+
+        if (WasRecentlyChecked(_lastDailyCheck, target, now))
+        {
+            return;
+        }
+
+        _lastDailyCheck = (target, now);
+        var latest = await _reports.GetLatestAsync(target, ct);
+        var snapshot = await _events.ReadReportSnapshotAsync(target, target, ct);
+        var evidence = ReportEvidenceStamp.From(snapshot, target, today);
+        if (latest is null ? snapshot.Events.Count == 0 : ReportEvidenceStamp.FromDailyStats(latest.StatsJson) == evidence)
+        {
+            return;
+        }
+
+        await EnqueueAutomaticAsync(target, triggerSource, ReportJobKind.Daily, ct);
     }
 
-    private async Task EvaluateScheduledIfDueAsync(CancellationToken ct)
+    private async Task EvaluateWeeklyIfDueAsync(ReportTriggerSource triggerSource, CancellationToken ct)
     {
         var settings = _scheduleSettings.Load();
-        if (!settings.Enabled)
+        if (_weeklyReports is null || !settings.WeeklyEnabled)
         {
             return;
         }
 
-        var now = _clock.Now();
-        var localTime = TimeOnly.FromDateTime(now.ToCapturedLocalTime().DateTime);
-        if (localTime < settings.DailyLocalTime || _lastScheduledDate == now.LocalDate)
+        var now = _clock.LocalNow;
+        var today = DateOnly.FromDateTime(now.DateTime);
+        // 周日尚未闭周，周日配置统一顺延到周一零点。
+        var dueDay = settings.WeeklyDay == DayOfWeek.Sunday ? DayOfWeek.Monday : settings.WeeklyDay;
+        var dueTime = settings.WeeklyDay == DayOfWeek.Sunday ? TimeOnly.MinValue : settings.WeeklyLocalTime;
+        var daysSince = ((int)today.DayOfWeek - (int)dueDay + 7) % 7;
+        var lastDueDate = today.AddDays(-daysSince);
+        if (daysSince == 0 && TimeOnly.FromDateTime(now.DateTime) < dueTime)
         {
-            return;
-        }
-
-        await EvaluateDateAsync(now.LocalDate.AddDays(-1), ReportTriggerSource.ScheduledDaily, ct);
-        // Mark only after a successful check: a transient storage failure must retry on the next tick.
-        _lastScheduledDate = now.LocalDate;
-    }
-
-    /// <summary>
-    /// Weekly reports skip the daily job queue: they are generated inline and stored versioned.
-    /// The trigger targets the previous completed week (anchor = yesterday) so a Sunday-evening run
-    /// summarises the week that just ended.
-    /// </summary>
-    /// <summary>
-    /// Startup compensation for weekly reports: finds the most recent scheduled occurrence and, if the
-    /// week it targets has no report yet, enqueues one. This covers "app was closed at the scheduled
-    /// time" — the daily path has the same guarantee through <see cref="EvaluatePreviousDayAsync"/>.
-    /// </summary>
-    private async Task EvaluateWeeklyCatchUpAsync(CancellationToken ct)
-    {
-        if (_weeklyReports is null)
-        {
-            return;
-        }
-
-        var settings = _scheduleSettings.Load();
-        if (!settings.WeeklyEnabled)
-        {
-            return;
-        }
-
-        var now = _clock.Now();
-        var localTime = TimeOnly.FromDateTime(now.ToCapturedLocalTime().DateTime);
-        var daysSince = ((int)now.LocalDate.DayOfWeek - (int)settings.WeeklyDay + 7) % 7;
-        var lastDueDate = now.LocalDate.AddDays(-daysSince);
-        if (daysSince == 0 && localTime < settings.WeeklyLocalTime)
-        {
-            // 今天就是触发日但还没到点：最近一次是上周。
             lastDueDate = lastDueDate.AddDays(-7);
         }
 
-        // 触发日当天生成的是"前一天所在的那一周"。
-        var weekStart = RangeReportUseCase.WeekContaining(lastDueDate.AddDays(-1)).From;
-        if (await _weeklyReports.ListVersionsAsync(weekStart, ct) is { Count: > 0 })
+        if (!_options.EnableStartupCatchUp && _lastWeeklyCheck is null && lastDueDate != today)
         {
             return;
         }
 
-        var weekEnd = weekStart.AddDays(6);
-        if (!await HasRangeActivityAsync(weekStart, weekEnd, ct))
-        {
-            _logger.LogInformation(
-                "Skipping weekly catch-up for {From}..{To}: no activity records.",
-                weekStart,
-                weekEnd);
-            return;
-        }
-
-        if (await HasActiveJobAsync(weekStart, forceOverwrite: false, ReportJobKind.Weekly, ct))
+        var from = RangeReportUseCase.WeekContaining(lastDueDate).From.AddDays(-7);
+        if (WasRecentlyChecked(_lastWeeklyCheck, from, now))
         {
             return;
         }
 
-        var enqueued = await _queue.EnqueueAsync(
-            new ReportJobRequest(weekStart, ReportTriggerSource.StartupCatchUp, ForceOverwrite: false, ReportJobKind.Weekly),
-            ct);
-        _logger.LogInformation(
-            "Queued weekly catch-up for week {WeekStart} (job={JobId}, deduplicated={Deduplicated}).",
-            weekStart,
-            enqueued.JobId,
-            enqueued.DeduplicatedExistingPendingJob);
+        _lastWeeklyCheck = (from, now);
+        var to = from.AddDays(6);
+        var latest = await _weeklyReports.GetLatestAsync(from, ct);
+        var snapshot = await _events.ReadReportSnapshotAsync(from, to, ct);
+        var evidence = ReportEvidenceStamp.From(snapshot, to, today);
+        if (latest is null ? snapshot.Events.Count == 0 : WeeklyReportUseCase.ToRangeReport(latest)?.Evidence == evidence)
+        {
+            return;
+        }
+
+        await EnqueueAutomaticAsync(from, triggerSource, ReportJobKind.Weekly, ct);
     }
 
-    private async Task EvaluateWeeklyIfDueAsync(CancellationToken ct)
-    {
-        if (_weeklyReports is null)
-        {
-            return;
-        }
+    private static bool WasRecentlyChecked(
+        (DateOnly Target, DateTimeOffset At)? lastCheck,
+        DateOnly target,
+        DateTimeOffset now) =>
+        lastCheck is { } previous && previous.Target == target &&
+        now >= previous.At && now - previous.At < EvidenceRecheckInterval;
 
-        var settings = _scheduleSettings.Load();
-        if (!settings.WeeklyEnabled)
-        {
-            return;
-        }
-
-        var now = _clock.Now();
-        if (now.LocalDate.DayOfWeek != settings.WeeklyDay)
-        {
-            return;
-        }
-
-        var localTime = TimeOnly.FromDateTime(now.ToCapturedLocalTime().DateTime);
-        if (localTime < settings.WeeklyLocalTime || _lastWeeklyDate == now.LocalDate)
-        {
-            return;
-        }
-
-        try
-        {
-            // 周报和日报走同一条队列：重试次数、退避与失败记录都由 report_jobs 负责。
-            var weekStart = RangeReportUseCase.WeekContaining(now.LocalDate.AddDays(-1)).From;
-            if (await HasActiveJobAsync(weekStart, forceOverwrite: false, ReportJobKind.Weekly, ct))
-            {
-                return;
-            }
-
-            var enqueued = await _queue.EnqueueAsync(
-                new ReportJobRequest(
-                    weekStart,
-                    ReportTriggerSource.ScheduledWeekly,
-                    ForceOverwrite: false,
-                    ReportJobKind.Weekly),
-                ct);
-            _lastWeeklyDate = now.LocalDate;
-            _logger.LogInformation(
-                "Queued scheduled weekly report for week {WeekStart} (job={JobId}, deduplicated={Deduplicated}).",
-                weekStart,
-                enqueued.JobId,
-                enqueued.DeduplicatedExistingPendingJob);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // Keep the day unmarked so the next tick retries, mirroring the daily path.
-            _logger.LogWarning("Scheduled weekly report failed with {ExceptionType}.", ex.GetType().Name);
-        }
-    }
-
-    private async Task EvaluateDateAsync(
-        DateOnly targetDate,
+    private async Task EnqueueAutomaticAsync(
+        DateOnly target,
         ReportTriggerSource triggerSource,
-        CancellationToken ct)
-    {
-        var latest = await _reports.GetLatestAsync(targetDate, ct);
-        var forceOverwrite = false;
-        if (latest is null)
-        {
-            if (!await HasActivityAsync(targetDate, fromUtc: null, ct))
-            {
-                _logger.LogInformation(
-                    "Skipping {TriggerSource} daily report for {Date}: no activity records.",
-                    triggerSource,
-                    targetDate);
-                return;
-            }
-        }
-        else
-        {
-            // The latest version was persisted at GeneratedAtUtc; activity captured afterwards
-            // is not in it and requires an appended version.
-            var boundary = latest.GeneratedAtUtc.AddTicks(1);
-            if (!await HasActivityAsync(targetDate, boundary, ct))
-            {
-                return;
-            }
-
-            forceOverwrite = true;
-        }
-
-        if (await HasActiveJobAsync(targetDate, forceOverwrite, ReportJobKind.Daily, ct))
-        {
-            return;
-        }
-
-        var enqueued = await _queue.EnqueueAsync(
-            new ReportJobRequest(targetDate, triggerSource, forceOverwrite),
-            ct);
-        _logger.LogInformation(
-            "Queued {TriggerSource} daily report for {Date} (job={JobId}, force={ForceOverwrite}, deduplicated={Deduplicated}).",
-            triggerSource,
-            targetDate,
-            enqueued.JobId,
-            forceOverwrite,
-            enqueued.DeduplicatedExistingPendingJob);
-    }
-
-    private async Task<bool> HasActivityAsync(DateOnly targetDate, DateTimeOffset? fromUtc, CancellationToken ct)
-    {
-        await foreach (var _ in _events.QueryAsync(
-                           new EventQuery(LocalDate: targetDate, FromUtc: fromUtc, Limit: 1),
-                           ct))
-        {
-            return true;
-        }
-
-        return false;
-    }
-
-    private async Task<bool> HasRangeActivityAsync(DateOnly from, DateOnly to, CancellationToken ct)
-    {
-        await foreach (var _ in _events.QueryAsync(
-                           new EventQuery(FromLocalDate: from, ToLocalDate: to, Limit: 1),
-                           ct))
-        {
-            return true;
-        }
-
-        return false;
-    }
-
-    private async Task<bool> HasActiveJobAsync(
-        DateOnly targetDate,
-        bool forceOverwrite,
         ReportJobKind kind,
         CancellationToken ct)
     {
-        var jobs = await _queue.ListRecentJobsAsync(200, ct);
-        return jobs.Any(job =>
-            job.Kind == kind &&
-            job.TargetDate == targetDate &&
-            job.Status is ReportJobStatus.Pending or ReportJobStatus.Running &&
-            (job.ForceOverwrite || !forceOverwrite));
+        // 让生成器重新核对实际证据；普通请求由队列去重，无需强制生成。
+        var enqueued = await _queue.EnqueueAsync(new ReportJobRequest(target, triggerSource, ForceOverwrite: false, kind), ct);
+        _logger.LogInformation(
+            "Queued {TriggerSource} {Kind} report for {Date} (job={JobId}, deduplicated={Deduplicated}).",
+            triggerSource,
+            kind,
+            target,
+            enqueued.JobId,
+            enqueued.DeduplicatedExistingPendingJob);
     }
 
     private void Raise(ReportJob job, string message) =>

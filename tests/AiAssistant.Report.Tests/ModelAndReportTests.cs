@@ -97,7 +97,7 @@ public sealed class ReportGenerationTests
     }
 
     [Fact]
-    public async Task Generator_AllInvalidModelOutputs_FailWithoutPersistingEmptyReport()
+    public async Task Generator_AllInvalidModelOutputs_PersistsVerifiedStatisticsWithDegradedNotice()
     {
         var events = new InMemoryEventRepository([Event("e1", BaseUtc, "Rider", "Main.cs", "工作")]);
         var model = new ScriptedModelGateway { AlwaysInvalidReduce = true };
@@ -106,21 +106,70 @@ public sealed class ReportGenerationTests
 
         var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
 
-        Assert.False(outcome.Succeeded);
-        Assert.Null(outcome.Report);
-        Assert.NotNull(outcome.FailureReason);
-        Assert.Empty(await reports.ListVersionsAsync(Date, CancellationToken.None));
+        Assert.True(outcome.Succeeded);
+        Assert.Equal("extractive", outcome.Report!.ModelId);
+        Assert.Contains("模型摘要未能生成或验证", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("Main.cs", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Single(await reports.ListVersionsAsync(Date, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Generator_LateEntryAndClosedPeriodProduceNewVersionsEvenWithAnEarlierEventTime()
+    {
+        var items = new List<ActivityEvent> { Event("first", BaseUtc.AddHours(6), "Rider", "早上活动") };
+        var reports = new InMemoryReportRepository();
+        var clock = new MutableReportClock(BaseUtc.AddHours(12));
+        var runner = CreateRunner(new InMemoryEventRepository(items), new ScriptedModelGateway(), reports, clock);
+        var request = new ReportJobRequest(Date, ReportTriggerSource.Manual);
+
+        var preview = (await runner.GenerateAsync(request, CancellationToken.None)).Report!;
+        Assert.True(ReportEvidenceStamp.FromDailyStats(preview.StatsJson)!.IsPreview);
+        clock.UtcNow = BaseUtc.AddDays(1);
+        var closed = (await runner.GenerateAsync(request, CancellationToken.None)).Report!;
+        Assert.Equal(2, closed.Version);
+        Assert.False(ReportEvidenceStamp.FromDailyStats(closed.StatsJson)!.IsPreview);
+        items.Add(Event("late", BaseUtc.AddHours(2), "Rider", "迟到入库的事项"));
+        var refreshed = await runner.GenerateAsync(request, CancellationToken.None);
+        Assert.Equal(3, refreshed.Report!.Version);
+        Assert.Contains("迟到入库的事项", refreshed.Report.Markdown, StringComparison.Ordinal);
+        Assert.True((await runner.GenerateAsync(request, CancellationToken.None)).SkippedExisting);
+    }
+
+    [Fact]
+    public async Task Generator_PartialMapFailureDoesNotChangeFullStatisticsOrHideLateHours()
+    {
+        var items = Enumerable.Range(0, 28).Select(index => Event($"e{index}", BaseUtc.AddMinutes(index * 40),
+            "Rider", $"工作事项-{index}")).ToArray();
+        var failed = CreateRunner(new InMemoryEventRepository(items), new ScriptedModelGateway { FailMapCall = 2 }, new InMemoryReportRepository());
+        var healthy = CreateRunner(new InMemoryEventRepository(items), new ScriptedModelGateway(), new InMemoryReportRepository());
+        var request = new ReportJobRequest(Date, ReportTriggerSource.Manual);
+        var report = (await failed.GenerateAsync(request, CancellationToken.None)).Report!;
+        var full = (await healthy.GenerateAsync(request, CancellationToken.None)).Report!;
+        using var failedStats = JsonDocument.Parse(report.StatsJson);
+        using var healthyStats = JsonDocument.Parse(full.StatsJson);
+        Assert.Equal(28, failedStats.RootElement.GetProperty("EventCount").GetInt32());
+        Assert.Equal(28, failedStats.RootElement.GetProperty("SegmentCount").GetInt32());
+        Assert.Equal(healthyStats.RootElement.GetProperty("ActiveMinutes").GetInt32(), failedStats.RootElement.GetProperty("ActiveMinutes").GetInt32());
+        Assert.Contains("摘要缺口", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("工作事项-27", report.Markdown, StringComparison.Ordinal);
+    }
+
+    private sealed class MutableReportClock(DateTimeOffset initial) : IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = initial;
+        public TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
     }
 
     private static ReportGenerationRunner CreateRunner(
         IEventRepository events,
         IModelGateway model,
-        IReportRepository reports) =>
+        IReportRepository reports,
+        IClock? clock = null) =>
         new(
             events,
             model,
             reports,
-            new SystemClock(),
+            clock ?? new MutableReportClock(BaseUtc.AddDays(1)),
             new SensitiveDataRedactor(),
             new ReportGenerationOptions { MaxStructuredRetries = 1 },
             NullLogger<ReportGenerationRunner>.Instance);
@@ -139,6 +188,7 @@ public sealed class ReportGenerationTests
         public int MapCalls { get; private set; }
         public int ReduceCalls { get; private set; }
         public bool AlwaysInvalidReduce { get; init; }
+        public int FailMapCall { get; init; }
         public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "fake model");
         public string ChatModelId => "gemma4:12b";
         public string EmbeddingModelId => "embeddinggemma-2:740m";
@@ -148,6 +198,11 @@ public sealed class ReportGenerationTests
             if (request.Purpose == "report-map")
             {
                 MapCalls++;
+                if (MapCalls == FailMapCall)
+                {
+                    throw new InvalidOperationException("test map failure");
+                }
+
                 return Task.FromResult(Result("完成模型网关与日报面板开发。"));
             }
 
@@ -310,17 +365,14 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
-    public async Task Worker_Startup_Regenerates_WhenActivityArrivedAfterLatestReport()
+    public async Task Worker_Startup_QueuesNormalRefresh_WhenLateEventOccurredBeforeLatestReport()
     {
         var reportTime = new DateTimeOffset(2026, 11, 19, 18, 0, 0, TimeSpan.Zero);
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
-        var reports = new InMemoryReportRepository([Report(TargetDate, reportTime)]);
-        var events = new FakeEventRepository(
-        [
-            Event("e1", reportTime.AddHours(-2)),
-            Event("e2", reportTime.AddHours(2))
-        ]);
+        var original = Event("e1", reportTime.AddHours(-2));
+        var reports = new InMemoryReportRepository([Report(TargetDate, reportTime, original)]);
+        var events = new FakeEventRepository([original, Event("late", reportTime.AddHours(-3))]);
         var worker = CreateWorker(queue, runner, reports, events, new FixedClock(LocalMorning));
 
         await worker.StartAsync(CancellationToken.None);
@@ -329,18 +381,19 @@ public sealed class ReportWorkerTests
         await worker.DisposeAsync();
 
         var job = Assert.Single(queue.Jobs);
-        Assert.True(job.ForceOverwrite);
+        Assert.False(job.ForceOverwrite);
         Assert.Equal(ReportTriggerSource.StartupCatchUp, job.TriggerSource);
     }
 
     [Fact]
-    public async Task Worker_Startup_SkipsRegeneration_WhenNoActivityAfterLatestReport()
+    public async Task Worker_Startup_SkipsRegeneration_WhenEvidenceMatches()
     {
         var reportTime = new DateTimeOffset(2026, 11, 19, 21, 0, 0, TimeSpan.Zero);
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
-        var reports = new InMemoryReportRepository([Report(TargetDate, reportTime)]);
-        var events = new FakeEventRepository([Event("e1", reportTime.AddHours(-1))]);
+        var original = Event("e1", reportTime.AddHours(-1));
+        var reports = new InMemoryReportRepository([Report(TargetDate, reportTime, original)]);
+        var events = new FakeEventRepository([original]);
         var worker = CreateWorker(queue, runner, reports, events, new FixedClock(LocalMorning));
 
         await worker.StartAsync(CancellationToken.None);
@@ -349,6 +402,49 @@ public sealed class ReportWorkerTests
 
         Assert.Empty(queue.Jobs);
         Assert.Equal(0, runner.Calls);
+    }
+
+    [Fact]
+    public async Task Worker_RechecksPreviousDay_AndQueuesLateEvidenceAfterThrottle()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var original = Event("original", LocalMorning.AddDays(-1));
+        var late = Event("late", LocalMorning.AddDays(-1).AddHours(-1));
+        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning, original)]);
+        var events = new FakeEventRepository([original]);
+        var clock = new FixedClock(LocalMorning);
+        await using var worker = CreateWorker(queue, runner, reports, events, clock);
+
+        await worker.StartAsync(CancellationToken.None);
+        events.SetEvents([original, late]);
+        var polls = queue.ClaimCalls;
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await WaitUntilAsync(() => queue.ClaimCalls > polls + 1);
+        Assert.Equal(1, events.SnapshotReads);
+        Assert.Empty(queue.Jobs);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(TargetDate, job.TargetDate);
+        Assert.Equal(ReportTriggerSource.ScheduledDaily, job.TriggerSource);
+        Assert.False(job.ForceOverwrite);
+    }
+
+    [Fact]
+    public async Task Worker_QueuesRefresh_WhenAllPreviousDayEvidenceWasRemoved()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var reports = new InMemoryReportRepository([Report(TargetDate, LocalMorning, Event("removed", LocalMorning.AddDays(-1)))]);
+        await using var worker = CreateWorker(queue, runner, reports, new FakeEventRepository([]), new FixedClock(LocalMorning));
+
+        await worker.StartAsync(CancellationToken.None);
+
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(TargetDate, job.TargetDate);
+        Assert.False(job.ForceOverwrite);
     }
 
     [Fact]
@@ -408,14 +504,15 @@ public sealed class ReportWorkerTests
     {
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
-        var clock = new FixedClock(new DateTimeOffset(2026, 11, 30, 9, 0, 0, TimeSpan.Zero));
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
         var weeklyRepository = new InMemoryWeeklyRepository();
-        var weekly = new WeeklyReportUseCase(
-            new RangeReportUseCase(new FakeRangeReportService(), clock),
-            weeklyRepository,
-            clock);
         var events = new FakeEventRepository(
             [Event("e1", new DateTimeOffset(2026, 11, 26, 10, 0, 0, TimeSpan.Zero))]);
+        var weekly = new WeeklyReportUseCase(
+            new RangeReportUseCase(new SnapshotRangeReportService(), clock),
+            weeklyRepository,
+            clock,
+            events);
         var worker = CreateWorker(
             queue,
             runner,
@@ -431,7 +528,7 @@ public sealed class ReportWorkerTests
             weekly: weekly);
 
         await worker.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => weeklyRepository.Reports.Count > 0);
+        await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
         await worker.DisposeAsync();
 
         var job = Assert.Single(queue.Jobs);
@@ -442,20 +539,21 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
-    public async Task Worker_StartupCatchUp_SkipsWeekThatAlreadyHasReport()
+    public async Task Worker_StartupCatchUp_SkipsWeekThatAlreadyHasMatchingReport()
     {
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
         var clock = new FixedClock(new DateTimeOffset(2026, 11, 30, 9, 0, 0, TimeSpan.Zero));
         var weekStart = new DateOnly(2026, 11, 23);
         var weeklyRepository = new InMemoryWeeklyRepository();
-        weeklyRepository.Seed(weekStart);
-        var weekly = new WeeklyReportUseCase(
-            new RangeReportUseCase(new FakeRangeReportService(), clock),
-            weeklyRepository,
-            clock);
         var events = new FakeEventRepository(
             [Event("e1", new DateTimeOffset(2026, 11, 26, 10, 0, 0, TimeSpan.Zero))]);
+        var weekly = new WeeklyReportUseCase(
+            new RangeReportUseCase(new SnapshotRangeReportService(), clock),
+            weeklyRepository,
+            clock,
+            events);
+        await weekly.GenerateAsync(weekStart, forceOverwrite: false, ReportTriggerSource.Manual);
         var worker = CreateWorker(
             queue,
             runner,
@@ -477,14 +575,208 @@ public sealed class ReportWorkerTests
         Assert.Empty(queue.Jobs);
     }
 
+    [Fact]
+    public async Task Worker_SundaySchedule_FinalizesAtMondayMidnightAndRefreshesOnLateEvidence()
+    {
+        var sundayEvening = new DateTimeOffset(2026, 11, 29, 18, 0, 0, TimeSpan.Zero);
+        var sunday = DateOnly.FromDateTime(sundayEvening.DateTime);
+        var weekStart = sunday.AddDays(-6);
+        var original = Event("original", sundayEvening.AddHours(-5));
+        var endOfSunday = Event("end-of-sunday", sundayEvening.AddHours(5));
+        var late = Event("late", sundayEvening.AddHours(-7));
+        var events = new FakeEventRepository([original]);
+        var clock = new FixedClock(sundayEvening);
+        var queue = new FakeReportQueue();
+        var repository = new InMemoryWeeklyRepository();
+        var service = new SnapshotRangeReportService();
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), repository, clock, events);
+        var preview = await weekly.GenerateAsync(sunday, forceOverwrite: false, ReportTriggerSource.Manual);
+        Assert.True(Assert.IsType<ReportEvidenceStamp>(WeeklyReportUseCase.ToRangeReport(preview)?.Evidence).IsPreview);
+        Assert.Equal(1, events.SnapshotReads);
+
+        await using var worker = CreateWorker(
+            queue,
+            new FakeRunner(),
+            new InMemoryReportRepository(),
+            events,
+            clock,
+            settings: new ReportScheduleSettings(new TimeOnly(0, 30), false, true, DayOfWeek.Sunday, new TimeOnly(18, 0)),
+            weekly: weekly);
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.ClaimCalls > 0);
+        Assert.Empty(queue.Jobs);
+        Assert.Single(repository.Reports);
+
+        events.SetEvents([original, endOfSunday]);
+        clock.Advance(TimeSpan.FromHours(6));
+        await WaitUntilAsync(() => queue.Jobs.Count(job => job.Status == ReportJobStatus.Completed) == 1);
+        var finalized = WeeklyReportUseCase.ToRangeReport(repository.Reports[1]);
+        Assert.NotNull(finalized);
+        Assert.False(Assert.IsType<ReportEvidenceStamp>(finalized.Evidence).IsPreview);
+        Assert.Equal(2, finalized.TotalEvents);
+        Assert.Equal(sunday, finalized.ToDate);
+
+        events.SetEvents([original, endOfSunday, late]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await WaitUntilAsync(() => queue.Jobs.Count(job => job.Status == ReportJobStatus.Completed) == 2);
+        var updated = WeeklyReportUseCase.ToRangeReport(repository.Reports[2]);
+        Assert.NotNull(updated);
+        Assert.False(Assert.IsType<ReportEvidenceStamp>(updated.Evidence).IsPreview);
+        Assert.Equal(3, updated.TotalEvents);
+        Assert.All(queue.Jobs, job =>
+        {
+            Assert.Equal(weekStart, job.TargetDate);
+            Assert.Equal(ReportTriggerSource.ScheduledWeekly, job.TriggerSource);
+            Assert.False(job.ForceOverwrite);
+        });
+
+        var reads = events.SnapshotReads;
+        var polls = queue.ClaimCalls;
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await WaitUntilAsync(() => events.SnapshotReads > reads && queue.ClaimCalls > polls + 1);
+        Assert.Collection(queue.Jobs, AssertCompleted, AssertCompleted);
+        Assert.Equal(3, service.Calls);
+
+        static void AssertCompleted(ReportJob job) => Assert.Equal(ReportJobStatus.Completed, job.Status);
+    }
+
+    [Theory]
+    [InlineData(DayOfWeek.Monday, 30)]
+    [InlineData(DayOfWeek.Wednesday, 2)]
+    public async Task Worker_WeeklySchedule_TargetsLatestClosedWeek(DayOfWeek scheduledDay, int dayOfMonth)
+    {
+        var month = dayOfMonth == 30 ? 11 : 12;
+        var clock = new FixedClock(new DateTimeOffset(2026, month, dayOfMonth, 9, 0, 0, TimeSpan.Zero));
+        var weekStart = new DateOnly(2026, 11, 23);
+        var events = new FakeEventRepository(
+        [
+            Event("previous-week", new DateTimeOffset(2026, 11, 29, 23, 0, 0, TimeSpan.Zero)),
+            Event("current-week", new DateTimeOffset(2026, 11, 30, 7, 0, 0, TimeSpan.Zero))
+        ]);
+        var queue = new FakeReportQueue();
+        var repository = new InMemoryWeeklyRepository();
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(new SnapshotRangeReportService(), clock), repository, clock, events);
+        await using var worker = CreateWorker(
+            queue,
+            new FakeRunner(),
+            new InMemoryReportRepository(),
+            events,
+            clock,
+            options: new ReportScheduleOptions { EnableStartupCatchUp = false, PollInterval = TimeSpan.FromMilliseconds(10) },
+            settings: new ReportScheduleSettings(new TimeOnly(0, 30), false, true, scheduledDay, new TimeOnly(8, 0)),
+            weekly: weekly);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Any(job => job.Status == ReportJobStatus.Completed));
+
+        Assert.Equal(weekStart, Assert.Single(queue.Jobs).TargetDate);
+        Assert.Equal(1, WeeklyReportUseCase.ToRangeReport(Assert.Single(repository.Reports))?.TotalEvents);
+    }
+
+    [Fact]
+    public async Task WeeklyReport_FinalizesPreview_WhenWeekClosesWithUnchangedEvidence()
+    {
+        var sunday = new DateTimeOffset(2026, 11, 29, 23, 59, 0, TimeSpan.Zero);
+        var clock = new FixedClock(sunday);
+        var date = DateOnly.FromDateTime(sunday.DateTime);
+        var events = new FakeEventRepository([Event("original", sunday)]);
+        var service = new SnapshotRangeReportService();
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), new InMemoryWeeklyRepository(), clock, events);
+
+        var preview = await weekly.GenerateAsync(date, forceOverwrite: false, ReportTriggerSource.Manual);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var finalized = await weekly.GenerateAsync(date, forceOverwrite: false, ReportTriggerSource.Manual);
+
+        var previewEvidence = Assert.IsType<ReportEvidenceStamp>(WeeklyReportUseCase.ToRangeReport(preview)?.Evidence);
+        var finalEvidence = Assert.IsType<ReportEvidenceStamp>(WeeklyReportUseCase.ToRangeReport(finalized)?.Evidence);
+        Assert.True(previewEvidence.IsPreview);
+        Assert.False(finalEvidence.IsPreview);
+        Assert.Equal(previewEvidence.Fingerprint, finalEvidence.Fingerprint);
+        Assert.Equal(2, finalized.Version);
+        Assert.Equal(2, service.Calls);
+    }
+
+    [Fact]
+    public async Task WeeklyReport_ReplacesEmptyVersionWhenEvidenceArrives_AndReplacesRemovedEvidence()
+    {
+        var weekStart = new DateOnly(2026, 11, 23);
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 30, 9, 0, 0, TimeSpan.Zero));
+        var events = new FakeEventRepository([]);
+        var repository = new InMemoryWeeklyRepository();
+        var service = new SnapshotRangeReportService();
+        var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), repository, clock, events);
+
+        var empty = await weekly.GenerateAsync(weekStart, forceOverwrite: false, ReportTriggerSource.Manual);
+        events.SetEvents([Event("late", new DateTimeOffset(2026, 11, 29, 23, 0, 0, TimeSpan.Zero))]);
+        var updated = await weekly.GenerateAsync(weekStart, forceOverwrite: false, ReportTriggerSource.Manual);
+        var unchanged = await weekly.GenerateWithOutcomeAsync(weekStart, forceOverwrite: false, ReportTriggerSource.Manual);
+        events.SetEvents([]);
+        var removed = await weekly.GenerateAsync(weekStart, forceOverwrite: false, ReportTriggerSource.Manual);
+
+        Assert.Equal(1, empty.Version);
+        Assert.Equal(2, updated.Version);
+        Assert.Equal(1, WeeklyReportUseCase.ToRangeReport(updated)?.TotalEvents);
+        Assert.Equal(updated.Id, unchanged.Report.Id);
+        Assert.False(unchanged.Created);
+        Assert.Equal(3, removed.Version);
+        Assert.Equal(0, WeeklyReportUseCase.ToRangeReport(removed)?.TotalEvents);
+        Assert.Equal(3, service.Calls);
+        Assert.Equal(4, events.SnapshotReads);
+    }
+
+    [Fact]
+    public async Task WeeklyReport_ConcurrentRequestsForSameEvidenceStoreOnlyOneVersion()
+    {
+        var weekStart = new DateOnly(2026, 11, 23);
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 30, 9, 0, 0, TimeSpan.Zero));
+        var events = new FakeEventRepository([Event("record", new DateTimeOffset(2026, 11, 29, 23, 0, 0, TimeSpan.Zero))]);
+        var repository = new InMemoryWeeklyRepository();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new SnapshotRangeReportService { BlockFirstUntil = release.Task };
+        using var weekly = new WeeklyReportUseCase(new RangeReportUseCase(service, clock), repository, clock, events);
+
+        var manual = weekly.GenerateWithOutcomeAsync(weekStart, false, ReportTriggerSource.Manual);
+        var scheduled = weekly.GenerateWithOutcomeAsync(weekStart, false, ReportTriggerSource.ScheduledWeekly);
+        release.SetResult();
+        var outputs = await Task.WhenAll(manual, scheduled);
+
+        Assert.Single(outputs, item => item.Created);
+        Assert.Equal(outputs[0].Report.Id, outputs[1].Report.Id);
+        Assert.Single(repository.Reports);
+        Assert.Equal(1, service.Calls);
+    }
+
+    private sealed class SnapshotRangeReportService : IRangeReportService
+    {
+        public int Calls { get; private set; }
+        public Task? BlockFirstUntil { get; init; }
+
+        public Task<RangeReport> GenerateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct) =>
+            throw new InvalidOperationException("周报生成应使用已经读取的证据快照。");
+
+        public async Task<RangeReport> GenerateAsync(
+            DateOnly fromDate,
+            DateOnly toDate,
+            ReportEvidenceSnapshot snapshot,
+            ReportEvidenceStamp evidence,
+            CancellationToken ct)
+        {
+            Calls++;
+            if (Calls == 1 && BlockFirstUntil is { } gate)
+            {
+                await gate.WaitAsync(ct);
+            }
+
+            var stats = snapshot.Events.GroupBy(item => item.Timestamp.LocalDate)
+                .Select(group => new DailyActivityStat(group.Key, group.Count(), 0, new Dictionary<string, int>()))
+                .ToArray();
+            return new RangeReport(fromDate, toDate, "# 周报", "{}", stats, "test", false, null) { Evidence = evidence };
+        }
+    }
+
     private sealed class InMemoryWeeklyRepository : IWeeklyReportRepository
     {
         public List<WeeklyReport> Reports { get; } = [];
-
-        public void Seed(DateOnly weekStart) =>
-            Reports.Add(new WeeklyReport(
-                $"seed-{weekStart:yyyyMMdd}", weekStart, weekStart.AddDays(6), 1, "# 周报", "{}", "test",
-                ReportTriggerSource.ScheduledWeekly, DateTimeOffset.UtcNow));
 
         public Task<WeeklyReport?> GetLatestAsync(DateOnly weekStart, CancellationToken ct) =>
             Task.FromResult(Reports
@@ -544,13 +836,16 @@ public sealed class ReportWorkerTests
             "Rider",
             "Main.cs");
 
-    private static DailyReport Report(DateOnly date, DateTimeOffset generatedAtUtc) =>
+    private static DailyReport Report(DateOnly date, DateTimeOffset generatedAtUtc, params ActivityEvent[] events) =>
         new(
             $"rpt_{date:yyyyMMdd}",
             date,
             1,
             "# report",
-            "{}",
+            JsonSerializer.Serialize(new
+            {
+                Evidence = new ReportEvidenceStamp(ReportEvidenceSnapshot.Create(events, CancellationToken.None).Fingerprint, IsPreview: false)
+            }),
             "fake",
             ModelEndpointTier.LocalOffline,
             false,
@@ -570,24 +865,42 @@ public sealed class ReportWorkerTests
 
     private sealed class FixedClock(DateTimeOffset utcNow) : IClock
     {
-        public DateTimeOffset UtcNow { get; } = utcNow;
+        private long _utcTicks = utcNow.UtcTicks;
+
+        public DateTimeOffset UtcNow => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
 
         public TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+
+        public void Advance(TimeSpan duration) => Interlocked.Add(ref _utcTicks, duration.Ticks);
     }
 
     private sealed class FakeReportQueue : IReportJobQueue
     {
         private readonly Lock _sync = new();
-        public List<ReportJob> Jobs { get; } = [];
+        private readonly List<ReportJob> _jobs = [];
+        private int _claimCalls;
+
+        public int ClaimCalls => Volatile.Read(ref _claimCalls);
+
+        public IReadOnlyList<ReportJob> Jobs
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _jobs.ToArray();
+                }
+            }
+        }
 
         public Task<EnqueueResult> EnqueueAsync(ReportJobRequest request, CancellationToken ct)
         {
             lock (_sync)
             {
                 var existing = !request.ForceOverwrite
-                    ? Jobs.FirstOrDefault(job => job.TargetDate == request.TargetDate &&
-                                                 job.Kind == request.Kind &&
-                                                 job.Status is ReportJobStatus.Pending or ReportJobStatus.Running)
+                    ? _jobs.FirstOrDefault(job => job.TargetDate == request.TargetDate &&
+                                                  job.Kind == request.Kind &&
+                                                  job.Status is ReportJobStatus.Pending or ReportJobStatus.Running)
                     : null;
                 if (existing is not null)
                 {
@@ -595,13 +908,13 @@ public sealed class ReportWorkerTests
                 }
 
                 var job = new ReportJob(
-                    $"job_{Jobs.Count + 1}",
+                    $"job_{_jobs.Count + 1}",
                     request.TargetDate,
                     request.TriggerSource,
                     request.ForceOverwrite,
                     DateTimeOffset.UtcNow,
                     kind: request.Kind);
-                Jobs.Add(job);
+                _jobs.Add(job);
                 return Task.FromResult(new EnqueueResult(job.Id, false));
             }
         }
@@ -612,13 +925,15 @@ public sealed class ReportWorkerTests
         {
             lock (_sync)
             {
-                var job = Jobs.FirstOrDefault(item => item.Status == ReportJobStatus.Pending);
+                Interlocked.Increment(ref _claimCalls);
+                var job = _jobs.FirstOrDefault(item => item.Status == ReportJobStatus.Pending);
                 job?.MarkRunning(DateTimeOffset.UtcNow);
                 return Task.FromResult(job);
             }
         }
 
         public Task UpdateAsync(ReportJob job, CancellationToken ct) => Task.CompletedTask;
+
         public Task<IReadOnlyList<ReportJob>> ListRecentJobsAsync(int limit, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<ReportJob>>(Jobs.TakeLast(limit).ToArray());
     }
@@ -638,6 +953,21 @@ public sealed class ReportWorkerTests
 
     private sealed class FakeEventRepository(IReadOnlyList<ActivityEvent> events) : IEventRepository
     {
+        private IReadOnlyList<ActivityEvent> _events = events;
+        private int _snapshotReads;
+
+        public int SnapshotReads => Volatile.Read(ref _snapshotReads);
+
+        public void SetEvents(IReadOnlyList<ActivityEvent> items) => Volatile.Write(ref _events, items);
+
+        public Task<ReportEvidenceSnapshot> ReadReportSnapshotAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+        {
+            var snapshot = ReportEvidenceSnapshot.Create(Volatile.Read(ref _events).Where(
+                item => item.Timestamp.LocalDate >= fromDate && item.Timestamp.LocalDate <= toDate), ct);
+            Interlocked.Increment(ref _snapshotReads);
+            return Task.FromResult(snapshot);
+        }
+
         public Task AppendBatchAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct) => Task.CompletedTask;
 
         public Task AppendWithMediaBatchAsync(IReadOnlyList<EventWithMediaWrite> items, CancellationToken ct) =>
@@ -648,7 +978,7 @@ public sealed class ReportWorkerTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             await Task.Yield();
-            var matches = events.Where(item => query.LocalDate is null || item.Timestamp.LocalDate == query.LocalDate);
+            var matches = Volatile.Read(ref _events).Where(item => query.LocalDate is null || item.Timestamp.LocalDate == query.LocalDate);
             if (query.FromLocalDate is { } fromLocalDate)
             {
                 matches = matches.Where(item => item.Timestamp.LocalDate >= fromLocalDate);
@@ -671,10 +1001,10 @@ public sealed class ReportWorkerTests
         }
 
         public Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct) =>
-            Task.FromResult(events.FirstOrDefault(item => item.Id == eventId));
+            Task.FromResult(Volatile.Read(ref _events).FirstOrDefault(item => item.Id == eventId));
 
         public Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<DateOnly>>(events.Select(item => item.Timestamp.LocalDate).Distinct().ToArray());
+            Task.FromResult<IReadOnlyList<DateOnly>>(Volatile.Read(ref _events).Select(item => item.Timestamp.LocalDate).Distinct().ToArray());
 
         public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) => Task.FromResult(false);
 

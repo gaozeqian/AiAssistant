@@ -117,7 +117,55 @@ public sealed class SqliteEventRepository : IEventRepository
         [EnumeratorCancellation] CancellationToken ct)
     {
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await foreach (var item in QueryEventsAsync(conn, null, query, ct))
+        {
+            yield return item;
+        }
+    }
+
+    public async Task<ReportEvidenceSnapshot> ReadReportSnapshotAsync(
+        DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+    {
+        const int pageSize = 10_000;
+        var query = new EventQuery(
+            Limit: pageSize, FromLocalDate: fromDate, ToLocalDate: toDate, Descending: true);
+        var events = new List<ActivityEvent>();
+
+        await using (var conn = await _connectionFactory.OpenConnectionAsync(ct))
+        {
+            // 延迟事务在首次读取时固定 WAL 快照，不占用写锁。
+            await using var transaction = conn.BeginTransaction(deferred: true);
+            while (true)
+            {
+                var start = events.Count;
+                await foreach (var item in QueryEventsAsync(conn, transaction, query, ct))
+                {
+                    events.Add(item);
+                }
+
+                if (events.Count - start < pageSize)
+                {
+                    break;
+                }
+
+                var last = events[^1];
+                query = query with { Before = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id) };
+            }
+
+            await transaction.CommitAsync(ct);
+        }
+
+        return ReportEvidenceSnapshot.Create(events, ct);
+    }
+
+    private static async IAsyncEnumerable<ActivityEvent> QueryEventsAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        EventQuery query,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
 
         var clauses = new List<string>();
         if (query.LocalDate.HasValue)
@@ -162,8 +210,7 @@ public sealed class SqliteEventRepository : IEventRepository
             cmd.Parameters.AddWithValue("$kw", $"%{query.SearchKeyword.Trim()}%");
         }
 
-        // Keyset paging: strictly "older than the cursor row". Newly captured events sort before
-        // the cursor, so they cannot shift the page and cause duplicates or gaps.
+        // 只读取严格早于游标的行；跨页数据一致性由调用方持有的读事务保证。
         if (query.Before is { } cursor)
         {
             clauses.Add("(e.occurred_at_utc < $beforeUtc OR (e.occurred_at_utc = $beforeUtc AND e.id < $beforeId))");

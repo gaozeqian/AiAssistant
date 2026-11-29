@@ -6,4 +6,12 @@ namespace AiAssistant.Application.Ports;
 public interface IRangeReportService
 {
     Task<RangeReport> GenerateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct);
+
+    async Task<RangeReport> GenerateAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        ReportEvidenceSnapshot snapshot,
+        ReportEvidenceStamp evidence,
+        CancellationToken ct) =>
+        (await GenerateAsync(fromDate, toDate, ct)) with { Evidence = evidence };
 }

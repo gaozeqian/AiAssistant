@@ -124,7 +124,7 @@
                           ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
                           automation:AutomationProperties.Name="自动周报时间" />
             </StackPanel>
-            <TextBlock Text="到点自动生成上一周的周报，无活动则跳过。"
+            <TextBlock Text="自动生成最近已结束的周报。周日设定顺延至周一 00:00；没有记录且未生成过的周期会跳过。"
                        FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="*,Auto">
               <TextBlock Text="{Binding WeeklyScheduleStatus}" FontSize="{DynamicResource FontSizeCaption}"

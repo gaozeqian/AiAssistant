@@ -129,6 +129,24 @@ public sealed class SkiaReportRasterizerTests
     }
 
     [Fact]
+    public void PeriodEvidenceParsingKeepsLaterDatesAndCoverageWarnings()
+    {
+        var index = string.Join('\n', Enumerable.Range(1, 40).Select(i => $"- 时段证据 {i}"));
+        var sections = RangeReportMarkdownSections.Parse($"""
+            # 周报
+            ## 逐日时段证据
+            ### 2026-11-16
+            {index}
+            ### 2026-11-22
+            - 周日晚间证据
+            - 摘要缺口：晚间未验证
+            """);
+        Assert.Equal(44, sections.Timeline.Count);
+        Assert.Contains("周日晚间证据", sections.Timeline);
+        Assert.Contains("摘要缺口：晚间未验证", sections.Timeline);
+    }
+
+    [Fact]
     public void PdfWithoutText_DoesNotEmbedFonts()
     {
         using var stream = new MemoryStream();
