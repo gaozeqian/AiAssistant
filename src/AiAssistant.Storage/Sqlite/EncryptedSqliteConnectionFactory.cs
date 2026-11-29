@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Exceptions;
@@ -27,6 +28,13 @@ public sealed class EncryptedSqliteConnectionFactory
 
     /// <summary>How long a media-directory scan is trusted before it is repeated.</summary>
     private const int MediaBytesCacheTtlMs = 2_000;
+
+    /// <summary>
+    /// 已经切到 WAL 的数据库文件。WAL 是写在文件头里的持久属性，不是连接级设置，因此除首次
+    /// 之外不需要每条连接再执行一次（那条 PRAGMA 会取写锁并读页 1）。按路径记录，因为备份与
+    /// 校验会打开各自独立的临时库。
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _walInitialized = new(StringComparer.Ordinal);
 
     private long _mediaBytesAtScan;
     private long _acceptedSinceScan;
@@ -70,6 +78,7 @@ public sealed class EncryptedSqliteConnectionFactory
             throw new StorageAuthenticationException("Master key encoding is not hexadecimal; refusing to build a PRAGMA key.");
         }
 
+        var normalizedPath = Path.GetFullPath(databasePath);
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -86,17 +95,31 @@ public sealed class EncryptedSqliteConnectionFactory
 
             // Configure SQLite3MC cipher & apply key before any schema access
             await ExecutePragmaAsync(connection, $"PRAGMA key = '{passphrase}';", ct);
-            await ExecutePragmaAsync(connection, "PRAGMA busy_timeout = 5000;", ct);
-            await ExecutePragmaAsync(connection, "PRAGMA foreign_keys = ON;", ct);
 
-            // Force immediate page 1 decryption & verification; fails with SQLITE_NOTADB (26) if wrong key or corrupt header
+            // busy_timeout 与 foreign_keys 是连接级设置，每条连接都必须重设；journal_mode 不是。
+            // 合并成一条命令只是省往返，不改变语义。
+            var needsWal = !_walInitialized.ContainsKey(normalizedPath);
+            await ExecutePragmaAsync(
+                connection,
+                needsWal
+                    ? "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;"
+                    : "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+                ct);
+
+            // Force immediate page 1 decryption & verification; fails with SQLITE_NOTADB (26) if wrong key or corrupt header.
+            // 这条检查不能省：密钥错误时在这里得到明确的 StorageAuthenticationException，而不是在后续
+            // 某条业务查询上得到一个指向错误位置的消息。
             await using (var checkCmd = connection.CreateCommand())
             {
                 checkCmd.CommandText = "SELECT count(*) FROM sqlite_schema;";
                 _ = await checkCmd.ExecuteScalarAsync(ct);
             }
 
-            await ExecutePragmaAsync(connection, "PRAGMA journal_mode = WAL;", ct);
+            if (needsWal)
+            {
+                _walInitialized.TryAdd(normalizedPath, 0);
+            }
+
             TryLoadSqliteVecExtension(connection);
 
             return connection;
