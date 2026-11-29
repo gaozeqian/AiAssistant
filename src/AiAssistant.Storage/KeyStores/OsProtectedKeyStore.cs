@@ -245,8 +245,22 @@ public sealed class OsProtectedKeyStore : IKeyStore, IDisposable
             var hex = Convert.ToHexStringLower(generated);
             // 不加 -U：并发创建时保持先写者胜出，避免覆盖他方 KEK，
             // 否则已用旧 KEK 封装的 envelope 会出现认证标签不匹配。
-            var add = RunProcess("/usr/bin/security", ["add-generic-password", "-s", "AiAssistant", "-a", account, "-w", hex]);
+            // 密码走 stdin 而不是 -w 参数：进程参数对同机所有进程可见，明文 KEK 会泄露。
+            var add = RunProcess(
+                "/usr/bin/security",
+                ["add-generic-password", "-s", "AiAssistant", "-a", account, "-w"],
+                hex);
             if (add.ExitCode == 0)
+            {
+                kek = generated;
+                return true;
+            }
+
+            // 少数 security 版本要求 -w 紧跟参数值；仅在 stdin 形式被拒绝时才回退。
+            var legacyAdd = RunProcess(
+                "/usr/bin/security",
+                ["add-generic-password", "-s", "AiAssistant", "-a", account, "-w", hex]);
+            if (legacyAdd.ExitCode == 0)
             {
                 kek = generated;
                 return true;
@@ -320,6 +334,9 @@ public sealed class OsProtectedKeyStore : IKeyStore, IDisposable
             return (-1, string.Empty);
         }
 
+        // stderr 必须并行排空。只读 stdout 时，子进程一旦写满 stderr 管道缓冲就会阻塞在
+        // write(2) 上，父进程又在等待子进程退出，两者互锁到超时。
+        var errorDrain = process.StandardError.ReadToEndAsync();
         if (stdIn is not null)
         {
             process.StandardInput.Write(stdIn);
@@ -327,9 +344,36 @@ public sealed class OsProtectedKeyStore : IKeyStore, IDisposable
         }
 
         var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit(3000);
+        if (!process.WaitForExit(3000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(1000);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+            {
+                // 进程已退出或不支持 Kill：结果按失败处理即可。
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "Storage.KeyStores.OsProtectedKeyStore.RunProcess",
+                    ex);
+            }
+
+            ObserveQuietly(errorDrain);
+            return (-1, string.Empty);
+        }
+
+        ObserveQuietly(errorDrain);
         return (process.ExitCode, output);
     }
+
+    /// <summary>Observes a background read so a failed child process cannot surface as an unobserved task.</summary>
+    private static void ObserveQuietly(Task task) =>
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     private static byte[] AesGcmWrap(byte[] kek, byte[] plaintext, byte[] aad)
     {

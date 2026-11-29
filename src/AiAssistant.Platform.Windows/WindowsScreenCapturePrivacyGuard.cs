@@ -55,14 +55,17 @@ internal sealed class WindowsScreenCapturePrivacyGuard(
 
             var threadId = Win32Native.GetWindowThreadProcessId(hwnd, out var pid);
             var appName = WindowsWindowActivitySource.TryResolveProcessName(pid);
-            // 代理窗口的进程名不能代表显示内容所属的应用。
-            if (threadId == 0 || appName is null ||
-                string.Equals(appName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+            // 进程名或线程归属无法解析时，窗口内容无法归属给任何应用，按失败关闭处理：
+            // 返回 false 会终止 EnumWindows，本轮采集被整轮阻止。
+            if (threadId == 0 || appName is null)
             {
                 return false;
             }
 
             var title = ReadTitle(hwnd, pid, titleBuffer);
+            // ApplicationFrameHost 是 UWP 应用的代理宿主，进程名不代表显示内容所属的应用，
+            // 但窗口标题仍可参与黑名单判定。此处绝不能返回 false —— 那会中止整个枚举，
+            // 使 Windows 10/11 上只要存在任一 UWP 窗口就永久阻断截屏。
             return Win32Native.GetWindowThreadProcessId(hwnd, out var currentPid) == threadId &&
                    currentPid == pid && inspectWindow(appName, title);
         }, 0);

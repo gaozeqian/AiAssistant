@@ -25,10 +25,67 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
         TriggerDone = Marshal.GetFunctionPointerForDelegate(OnTriggerDoneCallback)
     };
 
-    private static PipeWireScreenCastStream? FromData(IntPtr data) =>
-        data == IntPtr.Zero ? null : GCHandle.FromIntPtr(data).Target as PipeWireScreenCastStream;
+    /// <summary>
+    /// Resolves the managed owner behind a native callback. The handle can already be freed when a
+    /// callback is still in flight during <see cref="Stop"/>, so this must never throw.
+    /// </summary>
+    private static PipeWireScreenCastStream? FromData(IntPtr data)
+    {
+        if (data == IntPtr.Zero)
+        {
+            return null;
+        }
 
-    private static void OnDestroy(IntPtr data) => FromData(data)?._logger.LogDebug("PipeWire stream destroyed.");
+        try
+        {
+            var handle = GCHandle.FromIntPtr(data);
+            return handle.IsAllocated ? handle.Target as PipeWireScreenCastStream : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A managed exception escaping a native callback unwinds into libpipewire's C frames and the
+    /// runtime aborts the whole process. Every callback body is therefore funneled through here.
+    /// </summary>
+    private static void Guarded(PipeWireScreenCastStream stream, string callback, Action body)
+    {
+        try
+        {
+            body();
+        }
+        catch (Exception ex)
+        {
+            LogCallbackFailure(stream, callback, ex);
+        }
+    }
+
+    private static void LogCallbackFailure(PipeWireScreenCastStream stream, string callback, Exception ex)
+    {
+        try
+        {
+            stream._lastError = $"{callback}:{ex.GetType().Name}";
+            stream._logger.LogDebug("PipeWire {Callback} callback failed ({ExceptionType}).", callback, ex.GetType().Name);
+        }
+        catch
+        {
+            // Logging must not re-enter the native boundary either.
+        }
+    }
+
+    private static void OnDestroy(IntPtr data)
+    {
+        var stream = FromData(data);
+        if (stream is null)
+        {
+            return;
+        }
+
+        Guarded(stream, nameof(OnDestroy), () => stream._logger.LogDebug("PipeWire stream destroyed."));
+    }
 
     private static void OnStateChanged(IntPtr data, int oldState, int state, IntPtr error)
     {
@@ -38,9 +95,14 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
             return;
         }
 
-        Volatile.Write(ref stream._streamState, state);
-        if (state == PipeWireNative.StreamStateError)
+        Guarded(stream, nameof(OnStateChanged), () =>
         {
+            Volatile.Write(ref stream._streamState, state);
+            if (state != PipeWireNative.StreamStateError)
+            {
+                return;
+            }
+
             stream._lastError = error == IntPtr.Zero ? "stream error" : Marshal.PtrToStringUTF8(error);
             stream._logger.LogWarning("PipeWire stream error: {ErrorType}.", stream._lastError);
             lock (stream._sync)
@@ -48,7 +110,7 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
                 stream._waiter?.TrySetResult(null);
                 stream._waiter = null;
             }
-        }
+        });
     }
 
     private static void OnParamChanged(IntPtr data, uint id, IntPtr param)
@@ -59,15 +121,7 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
             return;
         }
 
-        try
-        {
-            stream.ApplyNegotiatedFormat(param);
-        }
-        catch (Exception ex)
-        {
-            stream._lastError = ex.GetType().Name;
-            stream._logger.LogDebug("PipeWire format update skipped ({ExceptionType}).", ex.GetType().Name);
-        }
+        Guarded(stream, nameof(OnParamChanged), () => stream.ApplyNegotiatedFormat(param));
     }
 
     private void ApplyNegotiatedFormat(IntPtr param)
@@ -95,14 +149,16 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
     private static void OnProcess(IntPtr data)
     {
         // Never let managed exceptions cross the native callback boundary: the runtime aborts the process.
+        // This runs once per video frame, so it keeps an inline try/catch instead of the Guarded helper
+        // to avoid a closure allocation on the hot path.
+        var stream = FromData(data);
+        if (stream is null || stream._stream == IntPtr.Zero)
+        {
+            return;
+        }
+
         try
         {
-            var stream = FromData(data);
-            if (stream is null || stream._stream == IntPtr.Zero)
-            {
-                return;
-            }
-
             while (true)
             {
                 var buffer = PipeWireNative.StreamDequeueBuffer(stream._stream);
@@ -123,7 +179,7 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
         }
         catch (Exception ex)
         {
-            FromData(data)?._logger.LogDebug("PipeWire buffer skipped ({ExceptionType}).", ex.GetType().Name);
+            LogCallbackFailure(stream, nameof(OnProcess), ex);
         }
     }
 

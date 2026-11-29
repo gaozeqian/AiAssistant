@@ -59,9 +59,11 @@ final class OnDemandAudioPlayback: @unchecked Sendable {
 
     /// Stops any in-flight utterance; used on helper shutdown and when speech is cancelled.
     func stop() {
-        renderQueue.sync {
-            stopActive()
-        }
+        // Never hop onto renderQueue synchronously here. render() owns that serial queue for the
+        // whole utterance (it waits on `finished`), so renderQueue.sync would block the caller —
+        // the IPC loop — for up to 30 s and starve the heartbeat, which makes the host kill and
+        // restart the helper. stopActive() is already serialized by stateLock.
+        stopActive()
     }
 
     private func render(_ buffer: AVAudioPCMBuffer) {
@@ -89,7 +91,22 @@ final class OnDemandAudioPlayback: @unchecked Sendable {
             finished.signal()
         }
         player.play()
-        _ = finished.wait(timeout: .now() + .seconds(30))
+
+        // Bounded wait instead of one 30 s block: when stop() supersedes this utterance the
+        // completion handler may never fire, and the queue must not stay occupied that long.
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if finished.wait(timeout: .now() + 0.1) == .success {
+                break
+            }
+
+            stateLock.lock()
+            let stillActive = activePlayer === player
+            stateLock.unlock()
+            if !stillActive {
+                break
+            }
+        }
 
         stopActive()
     }

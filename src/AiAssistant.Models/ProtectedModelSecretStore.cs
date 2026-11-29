@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Exceptions;
 
 namespace AiAssistant.Models;
 
@@ -29,7 +31,7 @@ public sealed class ProtectedModelSecretStore : IDisposable
     public async Task<string?> GetAsync(string name, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var all = await LoadAllAsync(ct);
+        var all = await LoadAllAsync(forMutation: false, ct);
         return all.TryGetValue(name, out var value) ? value : null;
     }
 
@@ -40,7 +42,9 @@ public sealed class ProtectedModelSecretStore : IDisposable
         await _gate.WaitAsync(ct);
         try
         {
-            var all = await LoadAllUnlockedAsync(ct);
+            // A mutation must never start from a silently emptied snapshot: the following save would
+            // rewrite the file without every secret that failed to decrypt.
+            var all = await LoadAllUnlockedAsync(forMutation: true, ct);
             all[name] = value;
             await SaveAllUnlockedAsync(all, ct);
         }
@@ -56,7 +60,7 @@ public sealed class ProtectedModelSecretStore : IDisposable
         await _gate.WaitAsync(ct);
         try
         {
-            var all = await LoadAllUnlockedAsync(ct);
+            var all = await LoadAllUnlockedAsync(forMutation: true, ct);
             if (!all.Remove(name))
             {
                 return false;
@@ -74,16 +78,16 @@ public sealed class ProtectedModelSecretStore : IDisposable
     /// <summary>Lists secret names only; values are never returned.</summary>
     public async Task<IReadOnlyList<string>> ListNamesAsync(CancellationToken ct)
     {
-        var all = await LoadAllAsync(ct);
+        var all = await LoadAllAsync(forMutation: false, ct);
         return all.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray();
     }
 
-    private async Task<Dictionary<string, string>> LoadAllAsync(CancellationToken ct)
+    private async Task<Dictionary<string, string>> LoadAllAsync(bool forMutation, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            return await LoadAllUnlockedAsync(ct);
+            return await LoadAllUnlockedAsync(forMutation, ct);
         }
         finally
         {
@@ -91,7 +95,12 @@ public sealed class ProtectedModelSecretStore : IDisposable
         }
     }
 
-    private async Task<Dictionary<string, string>> LoadAllUnlockedAsync(CancellationToken ct)
+    /// <summary>
+    /// Reads the whole secret document. <paramref name="forMutation"/> distinguishes a read that may
+    /// degrade (an unavailable store simply resolves to no secret) from a read-modify-write, which
+    /// must fail loudly instead of persisting an empty document over the user's existing secrets.
+    /// </summary>
+    private async Task<Dictionary<string, string>> LoadAllUnlockedAsync(bool forMutation, CancellationToken ct)
     {
         if (!File.Exists(_filePath))
         {
@@ -99,9 +108,12 @@ public sealed class ProtectedModelSecretStore : IDisposable
         }
 
         var payload = await File.ReadAllBytesAsync(_filePath, ct);
-        if (payload.Length < 33 || !payload.AsSpan(0, 4).SequenceEqual(Magic))
+        if (payload.Length < 32 || !payload.AsSpan(0, 4).SequenceEqual(Magic))
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return Corrupted(
+                forMutation,
+                new StorageIntegrityException(
+                    "Model secret store has an invalid header; refusing to treat it as an empty store."));
         }
 
         var key = await _keyStore.GetOrCreateMasterKeyAsync("model-endpoint-secrets-v1", ct);
@@ -114,9 +126,18 @@ public sealed class ProtectedModelSecretStore : IDisposable
             return JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext)
                    ?? new Dictionary<string, string>(StringComparer.Ordinal);
         }
-        catch (CryptographicException)
+        catch (CryptographicException ex)
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return Corrupted(
+                forMutation,
+                new StorageAuthenticationException(
+                    "Failed to decrypt the model secret store; the file or the OS key changed.", ex));
+        }
+        catch (JsonException ex)
+        {
+            return Corrupted(
+                forMutation,
+                new StorageIntegrityException("Model secret store does not contain valid JSON.", ex));
         }
         finally
         {
@@ -127,6 +148,21 @@ public sealed class ProtectedModelSecretStore : IDisposable
 
             CryptographicOperations.ZeroMemory(key);
         }
+    }
+
+    /// <summary>
+    /// Read paths stay tolerant so a damaged envelope cannot block application startup; write paths
+    /// surface the failure because continuing would overwrite recoverable data.
+    /// </summary>
+    private static Dictionary<string, string> Corrupted(bool forMutation, Exception failure)
+    {
+        if (forMutation)
+        {
+            throw failure;
+        }
+
+        SuppressedExceptionLog.Trace("Models.ProtectedModelSecretStore.LoadAllUnlockedAsync", failure);
+        return new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     private async Task SaveAllUnlockedAsync(Dictionary<string, string> values, CancellationToken ct)

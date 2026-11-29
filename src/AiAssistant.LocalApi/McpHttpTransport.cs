@@ -130,7 +130,9 @@ internal static class McpHttpTransport
             .Append("Connection: close\r\n");
         if (!string.IsNullOrEmpty(sessionId))
         {
-            builder.Append(CultureInfo.InvariantCulture, $"Mcp-Session-Id: {sessionId}\r\n");
+            // The session id can come straight from the client's request headers. Writing it back
+            // verbatim would let CR/LF split the response and inject arbitrary headers or bodies.
+            builder.Append(CultureInfo.InvariantCulture, $"Mcp-Session-Id: {SanitizeHeaderValue(sessionId)}\r\n");
         }
 
         if (!string.IsNullOrEmpty(extraHeaders))
@@ -147,6 +149,10 @@ internal static class McpHttpTransport
 
         await stream.FlushAsync(ct);
     }
+
+    /// <summary>Drops CR/LF (and other control characters) so a reflected header value cannot split the response.</summary>
+    private static string SanitizeHeaderValue(string value) =>
+        new string(value.Where(ch => ch >= 0x20 && ch != 0x7F).ToArray()).Trim();
 
     private static int FindHeaderEnd(ReadOnlySpan<byte> data)
     {

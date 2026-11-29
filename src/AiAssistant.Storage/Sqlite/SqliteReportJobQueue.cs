@@ -15,7 +15,9 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
     {
         var dateStr = request.TargetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        // IMMEDIATE：先去重再插入是读改写，DEFERRED 会先拿共享锁再升级写锁，
+        // 两个并发入队者会互相持锁升级失败（SQLITE_BUSY），也无法保证去重。
+        await using var tx = conn.BeginTransaction(deferred: false);
 
         if (!request.ForceOverwrite)
         {
@@ -63,7 +65,8 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
     public async Task<int> RecoverInterruptedJobsAsync(CancellationToken ct)
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        // 崩溃恢复同样是先 SELECT 再 UPDATE；启动补查与工作线程可能并发进入，DEFERRED 会锁升级。
+        await using var tx = conn.BeginTransaction(deferred: false);
 
         var runningJobs = new List<ReportJob>();
         await using (var cmd = conn.CreateCommand())
@@ -96,7 +99,9 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
     {
         var now = clock.UtcNow.ToUniversalTime();
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        // 认领任务是 SELECT 后立即 UPDATE：DEFERRED 事务会先拿共享读锁再升级为写锁，
+        // 并发认领时两个连接互相持读锁等待升级，SQLite 直接判定死锁。
+        await using var tx = conn.BeginTransaction(deferred: false);
 
         ReportJob? next = null;
         await using (var cmd = conn.CreateCommand())
