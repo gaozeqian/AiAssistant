@@ -24,6 +24,8 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
     private readonly string _filePath;
     private readonly Lock _sync = new();
     private ReportScheduleSettings _settings;
+    private DateTime _loadedStamp = DateTime.MinValue;
+    private bool _loadedFromDisk;
 
     public ReportScheduleSettingsStore(string directory)
     {
@@ -36,17 +38,41 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
     /// <summary>
     /// 每次都读盘：文件只有几十字节，代价远低于"桌面与 CLI 各持一份快照"带来的不一致。
     /// 读失败（被占用、正在替换、JSON 损坏）时保留上一次成功读到的值，不让设置突然回落到默认。
+    /// 调度循环每秒调用一次，因此用文件修改时间戳短路：未变化时只做一次 stat，不再打开并解析 JSON。
     /// </summary>
     public ReportScheduleSettings Load()
     {
         lock (_sync)
         {
-            if (TryLoadPersisted(out var settings))
+            var stamp = ReadFileStamp();
+            if (_loadedFromDisk && stamp == _loadedStamp)
             {
-                _settings = settings;
+                return _settings;
             }
 
+            if (!TryLoadPersisted(out var settings))
+            {
+                // 保留上一次成功读到的值；不记录时间戳，下一轮继续重试。
+                return _settings;
+            }
+
+            _settings = settings;
+            _loadedStamp = stamp;
+            _loadedFromDisk = true;
             return _settings;
+        }
+    }
+
+    private DateTime ReadFileStamp()
+    {
+        try
+        {
+            return File.Exists(_filePath) ? File.GetLastWriteTimeUtc(_filePath) : DateTime.MinValue;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 取不到时间戳时按"已变化"处理，交给 TryLoadPersisted 决定是否采用新值。
+            return DateTime.MinValue;
         }
     }
 

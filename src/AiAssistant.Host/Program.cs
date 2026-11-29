@@ -55,11 +55,24 @@ public static class Program
             {
                 // Closing the window hides it (capture keeps running); launching again should
                 // surface the existing window instead of starting a second recorder.
-                if (CliSupport.IsGuiInvocation(args) &&
-                    Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath))
+                if (CliSupport.IsGuiInvocation(args))
                 {
-                    Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
-                    return 0;
+                    if (OperatingSystem.IsWindows())
+                    {
+                        // 命名互斥体是 Windows 上"已有实例"的权威判据：激活管道要等窗口初始化后
+                        // 才监听，只探测管道会把正在启动的首实例误判为不存在，从而启动第二个采集进程。
+                        if (!Desktop.SingleInstance.TryBecomePrimary(runtime.InstanceSocketPath))
+                        {
+                            Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath);
+                            Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
+                            return 0;
+                        }
+                    }
+                    else if (Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath))
+                    {
+                        Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
+                        return 0;
+                    }
                 }
 
                 var result = CliCommandRouter

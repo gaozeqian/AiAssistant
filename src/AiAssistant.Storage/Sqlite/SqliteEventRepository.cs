@@ -297,6 +297,55 @@ public sealed class SqliteEventRepository : IEventRepository
         return await reader.ReadAsync(ct) ? ReadEvent(reader) : null;
     }
 
+    /// <summary>
+    /// One connection and one IN query per chunk. Retrieval asks for a whole candidate set at once;
+    /// resolving it row by row re-opened (and re-decrypted) the encrypted database per hit.
+    /// </summary>
+    public async Task<IReadOnlyList<ActivityEvent>> GetByIdsAsync(
+        IReadOnlyList<string> eventIds, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(eventIds);
+        var ids = eventIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            return [];
+        }
+
+        var found = new Dictionary<string, ActivityEvent>(ids.Length, StringComparer.Ordinal);
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        foreach (var chunk in ids.Chunk(400))
+        {
+            await using var cmd = conn.CreateCommand();
+            var placeholders = string.Join(", ", chunk.Select((_, index) => $"$id{index}"));
+            cmd.CommandText = $"""
+                SELECT
+                    e.id, e.occurred_at_utc, e.ended_at_utc, e.local_date, e.time_zone_id, e.utc_offset_minutes,
+                    e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.phash, e.privacy, e.metadata_json,
+                    c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
+                FROM events e
+                LEFT JOIN content_refs c ON e.content_id = c.content_id
+                WHERE e.id IN ({placeholders});
+                """;
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                cmd.Parameters.AddWithValue($"$id{index}", chunk[index]);
+            }
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var item = ReadEvent(reader);
+                found[item.Id] = item;
+            }
+        }
+
+        // Keep the caller's ranking order; ids that no longer exist are simply absent.
+        return ids.Where(found.ContainsKey).Select(id => found[id]).ToArray();
+    }
+
     public async Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct)
     {
         var dates = new List<DateOnly>();

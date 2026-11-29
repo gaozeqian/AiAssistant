@@ -34,17 +34,4 @@ internal sealed class VoiceFeedbackPlayer(
             logger.LogDebug("Voice feedback playback skipped ({ExceptionType}).", ex.GetType().Name);
         }
     }
-
-    public async Task PlaySafelyAsync(string text, CancellationToken ct)
-    {
-        try
-        {
-            await PlayAsync(text, ct);
-        }
-        catch (OperationCanceledException ex)
-        {
-            // Session stopped while feedback was playing.
-            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Voice.VoiceFeedbackPlayer.PlaySafelyAsync", ex);
-        }
-    }
 }

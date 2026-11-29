@@ -105,10 +105,13 @@ public sealed class HybridSearchService(
                 if (embedding.Vectors.Count > 0)
                 {
                     var hits = await vectors.SearchAsync(embedding.Vectors[0], options.CandidateLimit, ct);
+                    // One batched lookup instead of one encrypted-database round trip per hit.
+                    var loaded = await events.GetByIdsAsync(hits.Select(hit => hit.EventId).ToArray(), ct);
+                    var byId = loaded.ToDictionary(item => item.Id, StringComparer.Ordinal);
                     for (var rank = 0; rank < hits.Count; rank++)
                     {
-                        var item = await events.GetByIdAsync(hits[rank].EventId, ct);
-                        if (item is null || item.Timestamp.LocalDate < fromDate || item.Timestamp.LocalDate > toDate)
+                        if (!byId.TryGetValue(hits[rank].EventId, out var item) ||
+                            item.Timestamp.LocalDate < fromDate || item.Timestamp.LocalDate > toDate)
                         {
                             continue;
                         }

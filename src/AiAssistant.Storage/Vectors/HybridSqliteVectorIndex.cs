@@ -93,13 +93,26 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
                 nameof(queryEmbedding));
         }
 
+        var queryArray = queryEmbedding.ToArray();
+
+        // Native vec0 first: it is the index the write path already maintains, and it answers a KNN
+        // query without materialising every vector in managed memory.
+        if (connectionFactory.IsNativeSqliteVecLoaded)
+        {
+            var native = await TrySearchNativeAsync(conn, queryArray, topK, ct);
+            if (native.Count > 0)
+            {
+                return native;
+            }
+        }
+
         // Encrypted SIMD scan over event_vectors guarantees identical cosine scores across all OS/RIDs
-        // while keeping every vector page encrypted inside SQLite3MC.
+        // while keeping every vector page encrypted inside SQLite3MC. It is also the fallback when the
+        // vec0 table is missing or empty (for example an index built while the extension was absent).
         var hits = new List<VectorSearchHit>();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT event_id, embedding_blob FROM event_vectors;";
 
-        var queryArray = queryEmbedding.ToArray();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -122,6 +135,51 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             .OrderByDescending(h => h.Score)
             .Take(topK)
             .ToArray();
+    }
+
+    /// <summary>
+    /// KNN through the vec0 virtual table. Returns an empty list when the table is absent, so the
+    /// caller can fall back to the encrypted mirror scan instead of failing the search.
+    /// </summary>
+    private static async Task<IReadOnlyList<VectorSearchHit>> TrySearchNativeAsync(
+        SqliteConnection conn,
+        float[] query,
+        int topK,
+        CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT event_id, distance
+                FROM vec_events
+                WHERE embedding MATCH $query
+                ORDER BY distance
+                LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$query", MemoryMarshal.AsBytes(query.AsSpan()).ToArray());
+            cmd.Parameters.AddWithValue("$limit", topK);
+
+            var hits = new List<VectorSearchHit>(topK);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                // vec0 reports L2 distance; 1/(1+d) keeps the ordering and stays inside (0, 1].
+                var distance = reader.GetDouble(1);
+                hits.Add(new VectorSearchHit(reader.GetString(0), (float)(1.0 / (1.0 + distance))));
+            }
+
+            return hits;
+        }
+        catch (SqliteException ex)
+        {
+            // Missing vec0 table (index built without the native extension) or a dimension mismatch
+            // on a stale virtual table: the mirror scan below is authoritative.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Storage.Vectors.HybridSqliteVectorIndex.TrySearchNativeAsync",
+                ex);
+            return [];
+        }
     }
 
     public async Task RebuildAsync(

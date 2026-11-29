@@ -275,8 +275,33 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         var stagedDb = Path.Combine(stagingDir, PayloadDatabaseEntry);
         var dbPath = connectionFactory.Options.DatabasePath;
         Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
-        DeleteDatabaseSidecars(dbPath);
-        File.Copy(stagedDb, dbPath, overwrite: true);
+
+        // 覆盖前先留一份原库（含 WAL/SHM）用于回滚。旧 WAL 属于旧库，必须先移出再替换，
+        // 否则 SQLite 会把旧日志重放到新库上；但只有在能回滚的前提下才允许删除它。
+        var rollbackDir = BackupCurrentDatabase(dbPath);
+        // 先把新库写到同目录临时文件，再用一次原子替换顶替：直接 Copy 到目标文件时，
+        // 磁盘写满会在中途留下半截数据库，回滚也救不回原库内容。
+        var incoming = $"{dbPath}.restore-incoming";
+        try
+        {
+            File.Copy(stagedDb, incoming, overwrite: true);
+            DeleteDatabaseSidecars(dbPath);
+            File.Move(incoming, dbPath, overwrite: true);
+        }
+        catch
+        {
+            TryDeleteFile(incoming);
+            RestoreCurrentDatabase(dbPath, rollbackDir);
+            throw;
+        }
+        finally
+        {
+            if (rollbackDir is not null)
+            {
+                TryDeleteDirectory(rollbackDir);
+            }
+        }
+
         ReplaceDirectoryContents(Path.Combine(stagingDir, "media"), connectionFactory.Options.MediaDirectory);
         var stagedKeystore = Path.Combine(stagingDir, "keystore");
         if (Directory.Exists(stagedKeystore))
@@ -412,6 +437,55 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
             if (File.Exists(sidecar))
             {
                 File.Delete(sidecar);
+            }
+        }
+    }
+
+    /// <summary>Copies the live database and its WAL/SHM sidecars so a failed restore can be undone.</summary>
+    private string? BackupCurrentDatabase(string dbPath)
+    {
+        if (!File.Exists(dbPath))
+        {
+            return null;
+        }
+
+        var rollbackDir = Path.Combine(connectionFactory.Options.DataDirectory, "restore-rollback");
+        TryDeleteDirectory(rollbackDir);
+        Directory.CreateDirectory(rollbackDir);
+        File.Copy(dbPath, Path.Combine(rollbackDir, Path.GetFileName(dbPath)), overwrite: true);
+        foreach (var suffix in new[] { "-wal", "-shm" })
+        {
+            var sidecar = $"{dbPath}{suffix}";
+            if (File.Exists(sidecar))
+            {
+                File.Copy(sidecar, Path.Combine(rollbackDir, Path.GetFileName(sidecar)), overwrite: true);
+            }
+        }
+
+        return rollbackDir;
+    }
+
+    /// <summary>Puts the pre-restore database back; only called when the staged copy failed midway.</summary>
+    private static void RestoreCurrentDatabase(string dbPath, string? rollbackDir)
+    {
+        if (rollbackDir is null)
+        {
+            return;
+        }
+
+        var backupDb = Path.Combine(rollbackDir, Path.GetFileName(dbPath));
+        if (!File.Exists(backupDb))
+        {
+            return;
+        }
+
+        File.Copy(backupDb, dbPath, overwrite: true);
+        foreach (var suffix in new[] { "-wal", "-shm" })
+        {
+            var backupSidecar = Path.Combine(rollbackDir, $"{Path.GetFileName(dbPath)}{suffix}");
+            if (File.Exists(backupSidecar))
+            {
+                File.Copy(backupSidecar, $"{dbPath}{suffix}", overwrite: true);
             }
         }
     }

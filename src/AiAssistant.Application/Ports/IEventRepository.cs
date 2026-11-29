@@ -64,6 +64,27 @@ public interface IEventRepository
 
     Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct);
 
+    /// <summary>
+    /// Batch identity lookup for retrieval: one round trip instead of N. The default implementation
+    /// preserves the per-id fallback so non-SQLite repositories keep working unchanged.
+    /// </summary>
+    async Task<IReadOnlyList<ActivityEvent>> GetByIdsAsync(IReadOnlyList<string> eventIds, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(eventIds);
+        var found = new List<ActivityEvent>(eventIds.Count);
+        foreach (var eventId in eventIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var item = await GetByIdAsync(eventId, ct);
+            if (item is not null)
+            {
+                found.Add(item);
+            }
+        }
+
+        return found;
+    }
+
     Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct);
 
     Task<bool> DeleteEventAsync(string eventId, CancellationToken ct);

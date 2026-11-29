@@ -95,12 +95,11 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
         ct.ThrowIfCancellationRequested();
         var detection = GetDetectionSession();
         var (tensor, width, height, scaleX, scaleY) = image.ToDetectionTensor(_options.MaxSideLength);
-        var input = NamedOnnxValue.CreateFromTensor(
-            detection.InputMetadata.Keys.First(),
-            new DenseTensor<float>(tensor, [1, 3, height, width]));
-
         IReadOnlyList<RapidOcrBox> boxes;
-        using (var results = detection.Run([input]))
+        using (var input = new OnnxInput(NamedOnnxValue.CreateFromTensor(
+                   detection.InputMetadata.Keys.First(),
+                   new DenseTensor<float>(tensor, [1, 3, height, width]))))
+        using (var results = detection.Run([input.Value]))
         {
             var output = results[0].AsTensor<float>();
             var dimensions = output.Dimensions;
@@ -134,11 +133,11 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
                 box,
                 _options.RecHeight,
                 _options.RecMaxWidth);
-            var recognitionInput = NamedOnnxValue.CreateFromTensor(
+            using var recognitionInput = new OnnxInput(NamedOnnxValue.CreateFromTensor(
                 recognition.InputMetadata.Keys.First(),
-                new DenseTensor<float>(recognitionTensor, [1, 3, _options.RecHeight, recognitionWidth]));
+                new DenseTensor<float>(recognitionTensor, [1, 3, _options.RecHeight, recognitionWidth])));
 
-            using var recognitionResults = recognition.Run([recognitionInput]);
+            using var recognitionResults = recognition.Run([recognitionInput.Value]);
             var logits = recognitionResults[0].AsTensor<float>();
             var dimensions = logits.Dimensions;
             if (dimensions.Length < 3)
@@ -185,5 +184,17 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
         };
         return new InferenceSession(modelPath, sessionOptions);
+    }
+
+    /// <summary>
+    /// Disposal scope for an inference input. <see cref="NamedOnnxValue"/> itself is not declared
+    /// IDisposable, but the instance produced by <c>CreateFromTensor</c> owns a native OrtValue;
+    /// without this lease it survives until the finalizer runs, far too late for per-frame OCR.
+    /// </summary>
+    private readonly struct OnnxInput(NamedOnnxValue value) : IDisposable
+    {
+        public NamedOnnxValue Value { get; } = value;
+
+        public void Dispose() => (Value as IDisposable)?.Dispose();
     }
 }

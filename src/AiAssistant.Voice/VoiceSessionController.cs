@@ -34,6 +34,12 @@ public sealed class VoiceSessionOptions
 
     public bool EnableWakeChime { get; init; } = true;
 
+    /// <summary>
+    /// 唤醒提示音上限。提示音必须在开麦前播完，否则扬声器里的「我在」会被麦克风原样收进
+    /// 指令缓冲，ASR 在正文前多出一段自激回声；合成过慢时宁可截断也不能拖住唤醒。
+    /// </summary>
+    public TimeSpan WakeChimeTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>Explicit opt-in; command audio is discarded after processing unless enabled.</summary>
     public bool RecordCommandAudio { get; set; }
 
@@ -316,7 +322,7 @@ public sealed class VoiceSessionController : IVoiceSession
                     switch (State)
                     {
                         case VoiceSessionState.Sleeping:
-                            HandleSleeping(frame, ct);
+                            await HandleSleepingAsync(frame, ct);
                             break;
                         case VoiceSessionState.Listening:
                             await HandleListeningAsync(frame, ct);
@@ -388,7 +394,7 @@ public sealed class VoiceSessionController : IVoiceSession
         EmitInteraction(string.Empty, "这条命令没有执行成功，请再说一次。");
     }
 
-    private void HandleSleeping(AudioFrame frame, CancellationToken ct)
+    private async Task HandleSleepingAsync(AudioFrame frame, CancellationToken ct)
     {
         if (frame.TimestampUtc < _ignoreFramesBeforeUtc)
         {
@@ -410,16 +416,28 @@ public sealed class VoiceSessionController : IVoiceSession
         _lastWakeAt = now;
         _wakeKeyword = detections[0].Keyword;
         _pendingConfirmation = null;
-        BeginListening(_options.CommandWindow);
-        EmitInteraction(string.Empty, "我在听。");
         if (_options.EnableWakeChime)
         {
-            _ = _feedback.PlaySafelyAsync("我在", ct);
+            // 先播完提示音再开麦：否则「我在」会被麦克风收进指令缓冲，ASR 先识别出一段回声。
+            // 提示音有硬上限，合成过慢时截断而不是拖住唤醒。
+            await PlayBoundedAsync("我在", _options.WakeChimeTimeout, ct);
+
+            // 提示音期间积压的帧同样含回声，按时间戳丢弃，只保留提示音结束后的采样。
+            _ignoreFramesBeforeUtc = _clock.UtcNow;
         }
+
+        BeginListening(_options.CommandWindow);
+        EmitInteraction(string.Empty, "我在听。");
     }
 
     private async Task HandleListeningAsync(AudioFrame frame, CancellationToken ct)
     {
+        // 提示音/上一轮反馈期间积压的帧在开麦后才被读出，必须丢弃，否则回声会进入指令缓冲。
+        if (frame.TimestampUtc < _ignoreFramesBeforeUtc)
+        {
+            return;
+        }
+
         if (frame.SampleRateHz == 16_000)
         {
             lock (_sync)
@@ -522,6 +540,8 @@ public sealed class VoiceSessionController : IVoiceSession
             SetState(VoiceSessionState.Responding);
             EmitInteraction(transcript, parsed.Feedback);
             await PlayFeedbackBoundedAsync(parsed.Feedback, ct);
+            // 确认提示音同样会被麦克风收进缓冲，开麦前按时间戳丢弃。
+            _ignoreFramesBeforeUtc = _clock.UtcNow;
             BeginListening(_options.ConfirmationWindow);
             return;
         }
@@ -576,19 +596,22 @@ public sealed class VoiceSessionController : IVoiceSession
     /// Speaks one feedback line with a hard bound. Native synthesis and the output device can both
     /// stall without observing cancellation, so the command loop must not await them forever.
     /// </summary>
-    private async Task PlayFeedbackBoundedAsync(string text, CancellationToken ct)
+    private Task PlayFeedbackBoundedAsync(string text, CancellationToken ct) =>
+        PlayBoundedAsync(text, _options.FeedbackTimeout, ct);
+
+    private async Task PlayBoundedAsync(string text, TimeSpan timeout, CancellationToken ct)
     {
         using var feedbackCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var playback = _feedback.PlayAsync(text, feedbackCts.Token);
         try
         {
-            await playback.WaitAsync(_options.FeedbackTimeout, ct);
+            await playback.WaitAsync(timeout, ct);
         }
         catch (TimeoutException)
         {
             _logger.LogWarning(
                 "Voice feedback exceeded {TimeoutSeconds} seconds and was abandoned.",
-                _options.FeedbackTimeout.TotalSeconds);
+                timeout.TotalSeconds);
         }
         finally
         {
