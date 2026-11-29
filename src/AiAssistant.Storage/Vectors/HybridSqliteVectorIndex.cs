@@ -171,10 +171,11 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
 
             return hits;
         }
-        catch (SqliteException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Missing vec0 table (index built without the native extension) or a dimension mismatch
-            // on a stale virtual table: the mirror scan below is authoritative.
+            // Missing vec0 table (index built without the native extension), a stale virtual table
+            // with another dimension, or an extension build that rejects the KNN statement: the
+            // mirror scan below is authoritative, so retrieval degrades instead of failing.
             AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
                 "Storage.Vectors.HybridSqliteVectorIndex.TrySearchNativeAsync",
                 ex);

@@ -34,11 +34,14 @@ internal sealed class McpServeCommand : ICliCommand
 
         Console.WriteLine($"Local read-only MCP listening on {mcpStatus.Endpoint}");
         using var shutdown = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, eventArgs) =>
+        // Named handler so it can be detached: an anonymous lambda would stay registered on the
+        // process-wide console event and keep the cancelled token source alive after this command ends.
+        ConsoleCancelEventHandler onCancel = (_, eventArgs) =>
         {
             eventArgs.Cancel = true;
             shutdown.Cancel();
         };
+        Console.CancelKeyPress += onCancel;
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, shutdown.Token);
@@ -47,6 +50,10 @@ internal sealed class McpServeCommand : ICliCommand
         {
             // Normal Ctrl+C shutdown.
             SuppressedExceptionLog.Trace("Host.Commands.McpServeCommand", ex);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
         }
 
         return CliResult.Done();

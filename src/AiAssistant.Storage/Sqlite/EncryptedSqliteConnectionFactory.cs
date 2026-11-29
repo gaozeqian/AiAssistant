@@ -19,9 +19,11 @@ public sealed class EncryptedSqliteConnectionFactory
 
     private readonly StorageOptions _options;
     private readonly IKeyStore _keyStore;
-    private bool _vecProbeCompleted;
-    private bool _isSqliteVecAvailable;
-    private string _vecBackendDiagnostic = "NotProbed";
+
+    // 探测结果由首个打开连接的线程写入，随后被检索/诊断线程读取；volatile 保证可见性。
+    private volatile bool _vecProbeCompleted;
+    private volatile bool _isSqliteVecAvailable;
+    private volatile string _vecBackendDiagnostic = "NotProbed";
 
     public EncryptedSqliteConnectionFactory(StorageOptions options, IKeyStore keyStore)
     {

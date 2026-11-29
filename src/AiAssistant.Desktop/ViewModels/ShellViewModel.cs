@@ -375,7 +375,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ExitRequested?.Invoke(this, EventArgs.Empty);
     });
 
-    private void OnRestartRequested() => RestartRequested?.Invoke();
+    /// <summary>
+    /// Model configuration changes are raised from background probing/editing threads; the restart
+    /// handler tears down the shell, so it must run on the UI thread like every other navigation event.
+    /// </summary>
+    private void OnRestartRequested() => RunOnUiThread(() => RestartRequested?.Invoke());
 
     private void OnDataRestartRequested(object? sender, EventArgs e) => RunOnUiThread(() => RestartRequested?.Invoke());
 
