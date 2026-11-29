@@ -25,7 +25,9 @@ public sealed class McpToolCatalog
     public const string ListReports = "list_reports";
     public const string GetReport = "get_report";
 
-    private const int MaxRangeDays = 366;
+    // 366 天会让 activity_stats 把一整年的活动物化成事件对象（数十万条），
+    // 在 10 秒请求预算内既慢又吃内存。统计场景 31 天足够。
+    private const int MaxRangeDays = 31;
     private const int MaxQueryLimit = 100;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -152,8 +154,8 @@ public sealed class McpToolCatalog
                 item.Id,
                 item.Timestamp.LocalDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 item.Timestamp.OccurredAtUtc.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
-                item.AppName,
-                item.WindowTitle,
+                Truncate(item.AppName, 120) ?? string.Empty,
+                Truncate(item.WindowTitle, 200) ?? string.Empty,
                 Truncate(item.Summary ?? item.ExtractedText, 400),
                 item.MediaRef is not null));
         }

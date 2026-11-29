@@ -64,6 +64,8 @@ public sealed partial class DesktopViewModelTests
 
         viewModel.SelectedEvent = new TimelineEventItem(CreateEvent("first", timestamp, "content-1"));
         viewModel.SelectedEvent = new TimelineEventItem(CreateEvent("second", timestamp, "content-2"));
+        // 预览读取现在在后台线程启动，选择变更后读请求的登记会晚一拍。
+        await WaitUntilAsync(() => mediaStore.LastReadContentId == "content-2");
         mediaStore.CompleteRead("content-2");
         await WaitUntilAsync(() => viewModel.PreviewImage is not null);
         var currentPreview = viewModel.PreviewImage;

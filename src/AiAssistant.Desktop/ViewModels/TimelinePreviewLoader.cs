@@ -11,7 +11,15 @@ namespace AiAssistant.Desktop.ViewModels;
 /// </summary>
 internal sealed class TimelinePreviewLoader(TimelineUseCase timeline)
 {
-    public async Task<TimelinePreviewResult> LoadAsync(ActivityEvent activityEvent, CancellationToken ct)
+    /// <summary>
+    /// Decryption, file IO and PNG decoding are CPU/IO bound; running them on the caller's context
+    /// (the UI thread, because the repository has no ConfigureAwait(false) and CA2007 is disabled)
+    /// froze the window for 100-500ms per preview. Only the final Bitmap is handed back to the caller.
+    /// </summary>
+    public Task<TimelinePreviewResult> LoadAsync(ActivityEvent activityEvent, CancellationToken ct) =>
+        Task.Run(() => LoadCoreAsync(activityEvent, ct), ct);
+
+    private async Task<TimelinePreviewResult> LoadCoreAsync(ActivityEvent activityEvent, CancellationToken ct)
     {
         if (activityEvent.MediaRef is null)
         {

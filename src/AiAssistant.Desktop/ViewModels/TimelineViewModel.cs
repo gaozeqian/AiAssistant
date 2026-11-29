@@ -1,9 +1,9 @@
-using System.Collections.ObjectModel;
 using System.Globalization;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.Exceptions;
+using AiAssistant.Desktop.Collections;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -50,9 +50,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         };
     }
 
-    public ObservableCollection<TimelineDateItem> ActiveDates { get; } = [];
+    public BulkObservableCollection<TimelineDateItem> ActiveDates { get; } = [];
 
-    public ObservableCollection<TimelineEventItem> Events { get; } = [];
+    public BulkObservableCollection<TimelineEventItem> Events { get; } = [];
 
     public IAsyncRelayCommand RefreshCommand { get; }
 
@@ -301,11 +301,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             var selected = SelectedDate?.Date ?? today;
 
             _suppressDateSelection = true;
-            ActiveDates.Clear();
-            foreach (var date in orderedDates)
-            {
-                ActiveDates.Add(new TimelineDateItem(date));
-            }
+            ActiveDates.ReplaceAll(orderedDates.Select(date => new TimelineDateItem(date)));
 
             SelectedDate = ActiveDates.FirstOrDefault(item => item.Date == selected) ?? ActiveDates.FirstOrDefault();
             _suppressDateSelection = false;
@@ -373,11 +369,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 TimelineUseCase.DefaultPageSize,
                 ct);
             ct.ThrowIfCancellationRequested();
-            Events.Clear();
-            foreach (var item in page.Events)
-            {
-                Events.Add(new TimelineEventItem(item));
-            }
+            // 一次性 Reset，而不是 Clear + 逐条 Add（200 行会触发 200 次布局）。
+            Events.ReplaceAll(page.Events.Select(item => new TimelineEventItem(item)));
 
             HasMore = page.HasMore;
             SelectedEvent = Events.FirstOrDefault();

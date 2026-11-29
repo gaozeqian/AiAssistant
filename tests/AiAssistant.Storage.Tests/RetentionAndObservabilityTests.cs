@@ -146,6 +146,9 @@ public sealed class RetentionAndObservabilityTests : IDisposable
         Assert.NotEmpty(recent);
         Assert.Contains(recent, e => e.SanitizedMessage.Contains("<path>/Payroll2026.xlsx", StringComparison.Ordinal));
 
+        // 日志写入已改为后台批量落盘：断言文件内容前先 Dispose 触发一次 flush。
+        provider.Dispose();
+
         Assert.True(File.Exists(provider.ActiveLogFilePath));
         Assert.True(File.Exists(provider.PreviousLogFilePath));
         Assert.True(new FileInfo(provider.ActiveLogFilePath).Length <= 4096 + 512);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using AiAssistant.Application.Ports;
 using Microsoft.Extensions.Logging;
 
@@ -24,6 +25,11 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
         "content", "transcript", "audio", "url", "filepath", "fullpath", "path"
     };
 
+    /// <summary>日志写入是旁路：调用方只入队，落盘由单个后台消费者批量完成。</summary>
+    private readonly Channel<string> _pendingLines = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(1024) { FullMode = BoundedChannelFullMode.DropOldest });
+
+    private readonly Task _writerTask;
     private readonly StorageOptions _options;
     private readonly IClock _clock;
     private readonly Lock _sync = new();
@@ -36,6 +42,7 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
         ArgumentNullException.ThrowIfNull(clock);
         _options = options;
         _clock = clock;
+        _writerTask = Task.Run(WriteLoopAsync);
     }
 
     public string ActiveLogFilePath => Path.Combine(_options.LogsDirectory, "diagnostics.jsonl");
@@ -66,7 +73,7 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
             Directory.CreateDirectory(parent);
         }
 
-        // Apply defensive sanitization pass before writing to user-chosen export file
+        // 内容由调用方（诊断预览构建）保证已脱敏；本方法只负责写盘，不再重复脱敏。
         await File.WriteAllTextAsync(destinationPath, confirmedJsonPreview, Encoding.UTF8, ct);
     }
 
@@ -118,7 +125,42 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
     {
         lock (_sync)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
+        }
+
+        _pendingLines.Writer.TryComplete();
+        try
+        {
+            // 有限等待：退出时丢几条日志远好过挂住关闭流程。
+            _writerTask.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException ex)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Storage.Observability.SanitizedStructuredLoggerProvider.Dispose",
+                ex);
+        }
+    }
+
+    /// <summary>
+    /// Single background writer. Batching keeps the file open/write/close cost off the capture,
+    /// worker and UI threads; previously every log line took the global lock and did synchronous IO.
+    /// </summary>
+    private async Task WriteLoopAsync()
+    {
+        // 逐条落盘而不是攒大批次：轮转判定是"写之前文件已超阈值"，攒批会让一次写入
+        // 直接跨过阈值并把日志文件撑到 批量大小 以上。真正的收益来自"不在调用方线程上做 IO"。
+        while (await _pendingLines.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            while (_pendingLines.Reader.TryRead(out var line))
+            {
+                AppendBoundedText(line + "\n");
+            }
         }
     }
 
@@ -161,7 +203,7 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
             }
 
             _recentEntries.Enqueue(entry);
-            AppendBoundedJsonLine(jsonLine);
+            _pendingLines.Writer.TryWrite(jsonLine);
         }
     }
 
@@ -226,7 +268,7 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
         return idx >= 0 && idx + 1 < category.Length ? category[(idx + 1)..] : category;
     }
 
-    private void AppendBoundedJsonLine(string jsonLine)
+    private void AppendBoundedText(string text)
     {
         try
         {
@@ -239,7 +281,7 @@ public sealed partial class SanitizedStructuredLoggerProvider : ILoggerProvider,
                 File.Move(logPath, PreviousLogFilePath, overwrite: true);
             }
 
-            File.AppendAllText(logPath, jsonLine + Environment.NewLine, Encoding.UTF8);
+            File.AppendAllText(logPath, text, Encoding.UTF8);
         }
         catch (Exception ex)
         {

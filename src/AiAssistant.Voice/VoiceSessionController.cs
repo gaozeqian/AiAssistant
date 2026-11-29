@@ -77,6 +77,13 @@ public sealed class VoiceSessionController : IVoiceSession
     private DateTimeOffset _commandDeadline;
     private DateTimeOffset _lastWakeAt = DateTimeOffset.MinValue;
     private DateTimeOffset _ignoreFramesBeforeUtc = DateTimeOffset.MinValue;
+
+    /// <summary>上一次帧故障的时间，用于抑制持续性故障（例如 ASR 原生库加载失败）的日志与播报风暴。</summary>
+    private DateTimeOffset _lastFrameFaultAtUtc = DateTimeOffset.MinValue;
+    private string? _lastFrameFaultType;
+
+    /// <summary>同一类帧故障在该窗口内只记录并播报一次。</summary>
+    private static readonly TimeSpan FrameFaultCooldown = TimeSpan.FromSeconds(30);
     private string _wakeKeyword = "你好时光";
     private ParsedVoiceCommand? _pendingConfirmation;
     private bool _disposed;
@@ -336,8 +343,7 @@ public sealed class VoiceSessionController : IVoiceSession
                 catch (Exception ex)
                 {
                     // One bad command (router, ASR, UI marshalling) must not take the session down.
-                    _logger.LogWarning("Voice frame handling failed with {ExceptionType}.", ex.GetType().Name);
-                    RecoverFromFrameFault();
+                    RecoverFromFrameFault(ex);
                 }
             }
         }
@@ -379,7 +385,11 @@ public sealed class VoiceSessionController : IVoiceSession
     }
 
     /// <summary>Resets the state machine after a single command failed, keeping the session armed.</summary>
-    private void RecoverFromFrameFault()
+    /// <summary>
+    /// 帧循环每帧都调用：持续性故障（模型文件损坏、音频设备被独占）会按帧率刷日志与播报。
+    /// 因此恢复动作照做，但日志与用户提示按 (异常类型, 30s) 节流，首次之后降级为 Debug。
+    /// </summary>
+    private void RecoverFromFrameFault(Exception? fault = null)
     {
         lock (_sync)
         {
@@ -391,6 +401,21 @@ public sealed class VoiceSessionController : IVoiceSession
         _ignoreFramesBeforeUtc = _clock.UtcNow;
         _lastWakeAt = _clock.UtcNow;
         SetState(VoiceSessionState.Sleeping);
+
+        var now = _clock.UtcNow;
+        var faultType = fault?.GetType().Name ?? "Unknown";
+        var isRepeat = string.Equals(faultType, _lastFrameFaultType, StringComparison.Ordinal) &&
+                       now - _lastFrameFaultAtUtc < FrameFaultCooldown;
+        _lastFrameFaultType = faultType;
+        _lastFrameFaultAtUtc = now;
+
+        if (isRepeat)
+        {
+            _logger.LogDebug("Voice frame fault repeated ({ExceptionType}); suppressing user prompt.", faultType);
+            return;
+        }
+
+        _logger.LogWarning("Voice frame handling failed ({ExceptionType}).", faultType);
         EmitInteraction(string.Empty, "这条命令没有执行成功，请再说一次。");
     }
 

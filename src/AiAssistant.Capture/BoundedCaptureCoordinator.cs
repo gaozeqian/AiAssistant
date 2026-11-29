@@ -11,6 +11,12 @@ public sealed class CapturePipelineOptions
 {
     public static TimeSpan MaximumShutdownDrainTimeout { get; } = TimeSpan.FromSeconds(30);
     public int BoundedQueueCapacity { get; init; } = 64;
+
+    /// <summary>
+    /// 待处理媒体的字节预算。条数上限无法反映真实内存：4K 截图 PNG 每帧可达数 MB，
+    /// 64 条在 4K 下就是数百 MB，远超常驻内存目标。超过预算时拒绝入队并记 Overload 缺口。
+    /// </summary>
+    public long MaxPendingMediaBytes { get; init; } = 64L * 1024 * 1024;
     public IReadOnlyList<string> WhitelistedDirectories { get; init; } = [];
     public TimeSpan PeriodicFallbackInterval { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan DuplicateCoalesceWindow { get; init; } = TimeSpan.FromSeconds(10);
@@ -45,6 +51,9 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
 
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>能力不可用或源意外结束时，重试的间隔上限。</summary>
+    private static readonly TimeSpan CapabilityRecheckInterval = TimeSpan.FromSeconds(30);
+
     public static TimeSpan MaximumShutdownDuration { get; } =
         CapturePipelineOptions.MaximumShutdownDrainTimeout + CleanupTimeout * 2;
     private readonly IReadOnlyList<ICaptureSource> _sources;
@@ -57,6 +66,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private readonly CaptureSampleProcessor _sampleProcessor;
     private readonly CaptureControlAuditWriter _controlAudit;
     private readonly int _capacity;
+    private readonly long _maxPendingMediaBytes;
     private readonly TimeSpan _drainTimeout;
 
     private readonly Lock _sync = new();
@@ -85,6 +95,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private QueuedSample? _inFlight;
     private ControlCommand? _controlInFlight;
 
+    private long _queuedMediaBytes;
     private long _persistedEvents;
     private long _coalescedDuplicateFrames;
     private long _droppedByBlacklist;
@@ -119,6 +130,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
         _screenCapture = screenCapture;
         _windowActivitySource = windowActivitySource;
         _capacity = Math.Max(1, options.BoundedQueueCapacity);
+        _maxPendingMediaBytes = Math.Max(0L, options.MaxPendingMediaBytes);
         _drainTimeout = TimeSpan.FromTicks(Math.Clamp(
             options.ShutdownDrainTimeout.Ticks, 0, CapturePipelineOptions.MaximumShutdownDrainTimeout.Ticks));
         _controlAudit = new CaptureControlAuditWriter(eventRepository, clock, logger);
@@ -283,8 +295,21 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                         break;
                     }
 
+                    var sampleBytes = sample.RawMediaBytes?.Length ?? 0;
+                    if (sampleBytes > 0 && _maxPendingMediaBytes > 0 &&
+                        Interlocked.Read(ref _queuedMediaBytes) + sampleBytes > _maxPendingMediaBytes)
+                    {
+                        _controlAudit.RecordGap(CaptureGapMetadata.Overload, sample.Timestamp);
+                        break;
+                    }
+
                     if (_dataChannel.Writer.TryWrite(new QueuedSample(sample, period)))
                     {
+                        if (sampleBytes > 0)
+                        {
+                            Interlocked.Add(ref _queuedMediaBytes, sampleBytes);
+                        }
+
                         if (pending is not null)
                         {
                             _pending.Remove(pending);
@@ -494,6 +519,8 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                     _controlAudit.RecordGap(CaptureGapMetadata.Shutdown, queued.Sample.Timestamp);
                 }
 
+                Interlocked.Exchange(ref _queuedMediaBytes, 0);
+
                 if (_inFlight is { } inFlight)
                 {
                     _controlAudit.RecordGap(CaptureGapMetadata.ShutdownUnconfirmed, inFlight.Sample.Timestamp);
@@ -578,51 +605,78 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     {
         try
         {
-            var capability = source.Capability;
-            if (!capability.IsOperational)
+            // 能力只在启动时评估一次会让"用户刚在系统设置里授权"变成"必须重启应用"；
+            // 源正常结束（FSEvents 流被回收、X11 连接断开）也不能静默退出。
+            // 外层负责重评估与退避重启，内层负责暂停/恢复的轮次切换。
+            var capabilityReported = false;
+            var restartDelay = TimeSpan.FromSeconds(1);
+            while (!stopToken.IsCancellationRequested)
             {
-                _logger.LogInformation("Capture source {SourceKind} skipped: {Status}.", source.Kind, capability.Status);
-                return;
-            }
-
-            while (true)
-            {
-                CancellationToken period;
-                Task? resume;
-                lock (_sync)
+                var capability = source.Capability;
+                if (!capability.IsOperational)
                 {
-                    if (_stopping)
+                    if (!capabilityReported)
                     {
-                        return;
+                        _logger.LogInformation(
+                            "Capture source {SourceKind} not operational ({Status}); re-checking every {Seconds}s.",
+                            source.Kind,
+                            capability.Status,
+                            (int)CapabilityRecheckInterval.TotalSeconds);
+                        capabilityReported = true;
                     }
 
-                    period = _isPaused ? default : _capturePeriod.Token;
-                    resume = _resumeSignal?.Task;
-                }
-
-                if (resume is not null)
-                {
-                    await resume.WaitAsync(stopToken);
+                    await Task.Delay(CapabilityRecheckInterval, stopToken);
                     continue;
                 }
 
-                try
+                capabilityReported = false;
+
+                while (true)
                 {
-                    period.ThrowIfCancellationRequested();
-                    await foreach (var sample in source.CaptureAsync(context, period).WithCancellation(period))
+                    CancellationToken period;
+                    Task? resume;
+                    lock (_sync)
                     {
-                        period.ThrowIfCancellationRequested();
-                        await SubmitSampleAsync(sample, period, period);
+                        if (_stopping)
+                        {
+                            return;
+                        }
+
+                        period = _isPaused ? default : _capturePeriod.Token;
+                        resume = _resumeSignal?.Task;
                     }
 
-                    if (!period.IsCancellationRequested)
+                    if (resume is not null)
                     {
-                        return;
+                        await resume.WaitAsync(stopToken);
+                        continue;
                     }
-                }
-                catch (OperationCanceledException) when (period.IsCancellationRequested)
-                {
-                    // 每个源旧轮次退出后才可启动新轮次，不接收取消后迟到的样本。
+
+                    try
+                    {
+                        period.ThrowIfCancellationRequested();
+                        await foreach (var sample in source.CaptureAsync(context, period).WithCancellation(period))
+                        {
+                            period.ThrowIfCancellationRequested();
+                            await SubmitSampleAsync(sample, period, period);
+                        }
+
+                        if (!period.IsCancellationRequested)
+                        {
+                            // 源在未取消的情况下结束，等于采集已停：记缺口并按退避重启。
+                            RecordSourceFailure(
+                                source.Kind,
+                                new InvalidOperationException("capture source ended without cancellation"));
+                            await Task.Delay(restartDelay, stopToken);
+                            restartDelay = TimeSpan.FromTicks(
+                                Math.Min(restartDelay.Ticks * 2, CapabilityRecheckInterval.Ticks));
+                            break;
+                        }
+                    }
+                    catch (OperationCanceledException) when (period.IsCancellationRequested)
+                    {
+                        // 每个源旧轮次退出后才可启动新轮次，不接收取消后迟到的样本。
+                    }
                 }
             }
         }
@@ -734,6 +788,12 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
         {
             _logger.LogWarning("Capture sample processing failed ({ExceptionType}).", ex.GetType().Name);
             outcome = CaptureSampleOutcome.Failed;
+        }
+
+        var releasedBytes = data.Sample.RawMediaBytes?.Length ?? 0;
+        if (releasedBytes > 0)
+        {
+            Interlocked.Add(ref _queuedMediaBytes, -releasedBytes);
         }
 
         lock (_sync)

@@ -16,6 +16,12 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
 {
     private const string PrimaryIndexName = "events_semantic_v1";
 
+    /// <summary>
+    /// vec0 虚表只需建一次。把它放在每行 upsert 里会让 RebuildAsync 产生 N 次 DDL；
+    /// 并发下的重复 CREATE 由 IF NOT EXISTS 吸收，所以这里用无锁标记即可。
+    /// </summary>
+    private volatile bool _vecTableEnsured;
+
     public async Task<VectorIndexMetadata> GetMetadataAsync(CancellationToken ct)
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
@@ -109,7 +115,9 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         // Encrypted SIMD scan over event_vectors guarantees identical cosine scores across all OS/RIDs
         // while keeping every vector page encrypted inside SQLite3MC. It is also the fallback when the
         // vec0 table is missing or empty (for example an index built while the extension was absent).
-        var hits = new List<VectorSearchHit>();
+        // 有界小顶堆：只保留当前最好的 topK 条，内存 O(topK) 而不是 O(全部向量)。
+        // 之前把整表向量与全部命中都留在内存里，10 万条 768 维就是数百 MB。
+        var hits = new PriorityQueue<VectorSearchHit, float>(topK);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT event_id, embedding_blob FROM event_vectors;";
 
@@ -125,15 +133,26 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             }
 
             var similarity = TensorPrimitives.CosineSimilarity(queryArray, candidateFloats);
-            if (!float.IsNaN(similarity))
+            if (float.IsNaN(similarity))
             {
-                hits.Add(new VectorSearchHit(eventId, similarity));
+                continue;
+            }
+
+            if (hits.Count < topK)
+            {
+                hits.Enqueue(new VectorSearchHit(eventId, similarity), similarity);
+            }
+            else if (hits.TryPeek(out _, out var worst) && similarity > worst)
+            {
+                hits.Dequeue();
+                hits.Enqueue(new VectorSearchHit(eventId, similarity), similarity);
             }
         }
 
         return hits
-            .OrderByDescending(h => h.Score)
-            .Take(topK)
+            .UnorderedItems
+            .Select(item => item.Element)
+            .OrderByDescending(hit => hit.Score)
             .ToArray();
     }
 
@@ -207,6 +226,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             dropVecCmd.Transaction = tx;
             dropVecCmd.CommandText = "DROP TABLE IF EXISTS vec_events;";
             await dropVecCmd.ExecuteNonQueryAsync(ct);
+            _vecTableEnsured = false;
         }
 
         await UpsertModelMetaAsync(conn, tx, targetModel, connectionFactory.VectorBackendDiagnostic, ct);
@@ -274,7 +294,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task UpsertVectorRowAsync(
+    private async Task UpsertVectorRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string eventId,
@@ -304,10 +324,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
 
         if (syncNativeVec0)
         {
-            await using var ensureVecCmd = conn.CreateCommand();
-            ensureVecCmd.Transaction = tx;
-            ensureVecCmd.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS vec_events USING vec0(event_id TEXT PRIMARY KEY, embedding float[{dimensions}]);";
-            await ensureVecCmd.ExecuteNonQueryAsync(ct);
+            await EnsureVecTableAsync(conn, tx, dimensions, ct);
 
             await using var delVecCmd = conn.CreateCommand();
             delVecCmd.Transaction = tx;
@@ -322,5 +339,23 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             insVecCmd.Parameters.AddWithValue("$vec", bytes);
             await insVecCmd.ExecuteNonQueryAsync(ct);
         }
+    }
+
+    private async Task EnsureVecTableAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        int dimensions,
+        CancellationToken ct)
+    {
+        if (_vecTableEnsured)
+        {
+            return;
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS vec_events USING vec0(event_id TEXT PRIMARY KEY, embedding float[{dimensions}]);";
+        await cmd.ExecuteNonQueryAsync(ct);
+        _vecTableEnsured = true;
     }
 }

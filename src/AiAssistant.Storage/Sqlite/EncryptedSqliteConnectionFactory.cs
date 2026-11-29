@@ -25,6 +25,13 @@ public sealed class EncryptedSqliteConnectionFactory
     private volatile bool _isSqliteVecAvailable;
     private volatile string _vecBackendDiagnostic = "NotProbed";
 
+    /// <summary>How long a media-directory scan is trusted before it is repeated.</summary>
+    private const int MediaBytesCacheTtlMs = 2_000;
+
+    private long _mediaBytesAtScan;
+    private long _acceptedSinceScan;
+    private long _mediaBytesScannedAtTicks;
+
     public EncryptedSqliteConnectionFactory(StorageOptions options, IKeyStore keyStore)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -56,6 +63,12 @@ public sealed class EncryptedSqliteConnectionFactory
         var masterKey = await _keyStore.GetOrCreateMasterKeyAsync(_options.MasterKeyId, ct);
         var passphrase = Convert.ToHexStringLower(masterKey);
         CryptographicOperationsZero(masterKey);
+        if (!IsHex(passphrase))
+        {
+            // PRAGMA key 不支持参数化，只能拼接；这里就地保证拼接内容是纯十六进制，
+            // 而不是依赖"上游只会传 hex"这一隐式前提。
+            throw new StorageAuthenticationException("Master key encoding is not hexadecimal; refusing to build a PRAGMA key.");
+        }
 
         var builder = new SqliteConnectionStringBuilder
         {
@@ -100,6 +113,12 @@ public sealed class EncryptedSqliteConnectionFactory
     /// measured: the database and keystore cannot be evicted, so including them would delete every blob
     /// and still reject writes once the database alone exceeded the cap.
     /// </summary>
+    /// <remarks>
+    /// The directory is not re-scanned on every write: that was O(files) per captured frame and became
+    /// the capture hot path at a few thousand screenshots. The scan is cached for
+    /// <see cref="MediaBytesCacheTtlMs"/> and writes accepted since the last scan are accumulated, so a
+    /// burst cannot overshoot the cap by more than its own size.
+    /// </remarks>
     public void EnsureQuotaAllowsWrite(long additionalBytes)
     {
         if (_options.MaxStorageQuotaBytes is not { } maxBytes)
@@ -113,11 +132,34 @@ public sealed class EncryptedSqliteConnectionFactory
             throw new StorageCapacityException(
                 $"Media storage limit exceeded ({usedBytes + additionalBytes} bytes > quota {maxBytes} bytes).");
         }
+
+        Interlocked.Add(ref _acceptedSinceScan, additionalBytes);
     }
 
     /// <summary>Bytes currently occupied by encrypted media; zero when nothing has been written yet.</summary>
-    public long MediaBytesInUse() =>
-        Directory.Exists(_options.MediaDirectory) ? CalculateDirectorySize(_options.MediaDirectory) : 0;
+    public long MediaBytesInUse()
+    {
+        if (!Directory.Exists(_options.MediaDirectory))
+        {
+            return 0;
+        }
+
+        var now = Environment.TickCount64;
+        var scannedAt = Interlocked.Read(ref _mediaBytesScannedAtTicks);
+        if (scannedAt != 0 && now - scannedAt < MediaBytesCacheTtlMs)
+        {
+            return Interlocked.Read(ref _mediaBytesAtScan) + Interlocked.Read(ref _acceptedSinceScan);
+        }
+
+        var actual = CalculateDirectorySize(_options.MediaDirectory);
+        Interlocked.Exchange(ref _mediaBytesAtScan, actual);
+        Interlocked.Exchange(ref _acceptedSinceScan, 0);
+        Interlocked.Exchange(ref _mediaBytesScannedAtTicks, now);
+        return actual;
+    }
+
+    /// <summary>Forces the next <see cref="MediaBytesInUse"/> call to re-scan (after eviction).</summary>
+    public void InvalidateMediaBytesCache() => Interlocked.Exchange(ref _mediaBytesScannedAtTicks, 0);
 
     public static Exception TranslateSqliteException(Exception ex, string path)
     {
@@ -179,13 +221,18 @@ public sealed class EncryptedSqliteConnectionFactory
             connection.EnableExtensions(true);
             connection.LoadExtension(candidatePath, "sqlite3_vec_init");
 
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = "SELECT vec_version();";
-            var version = cmd.ExecuteScalar()?.ToString() ?? "unknown";
+            // vec_version() 只是诊断字符串，没必要每条连接都查一次。首次探测成功（或此前失败、
+            // 本次成功）时读一次即可，之后仅加载扩展。
+            if (!_vecProbeCompleted || !_isSqliteVecAvailable)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "SELECT vec_version();";
+                var version = cmd.ExecuteScalar()?.ToString() ?? "unknown";
+                _vecBackendDiagnostic = $"sqlite-vec ({version}) + EncryptedSqliteMirror";
+            }
 
             _vecProbeCompleted = true;
             _isSqliteVecAvailable = true;
-            _vecBackendDiagnostic = $"sqlite-vec ({version}) + EncryptedSqliteMirror";
         }
         catch (Exception ex)
         {
@@ -240,12 +287,14 @@ public sealed class EncryptedSqliteConnectionFactory
             return 0L;
         }
 
+        // Enumerate through DirectoryInfo: the FileInfo instances it yields already carry the size
+        // from the directory scan, so reading Length does not issue one extra stat per file.
         long total = 0;
-        foreach (var file in Directory.EnumerateFiles(directoryPath, "*", SearchOption.AllDirectories))
+        foreach (var file in new DirectoryInfo(directoryPath).EnumerateFiles("*", SearchOption.AllDirectories))
         {
             try
             {
-                total += new FileInfo(file).Length;
+                total += file.Length;
             }
             catch (Exception ex)
             {
@@ -263,6 +312,9 @@ public sealed class EncryptedSqliteConnectionFactory
         const int HrErrorDiskFull = unchecked((int)0x80070070);
         return ex.HResult is HrErrorHandleDiskFull or HrErrorDiskFull;
     }
+
+    private static bool IsHex(string value) =>
+        value.Length > 0 && value.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static void CryptographicOperationsZero(byte[] bytes) =>
         System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);

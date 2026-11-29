@@ -153,7 +153,14 @@ public sealed partial class DesktopViewModelTests
             return completion.Task.WaitAsync(ct);
         }
 
-        public void CompleteRead(string contentId) => _pending[contentId].TrySetResult(Png.ToArray());
+        public void CompleteRead(string contentId)
+        {
+            // 预览加载在后台线程启动，读请求可能尚未登记（或已被取消）：放过而不是抛。
+            if (_pending.TryGetValue(contentId, out var completion))
+            {
+                completion.TrySetResult(Png.ToArray());
+            }
+        }
 
         public Task<int> IncrementRefAsync(string contentId, CancellationToken ct) => Task.FromResult(1);
 
@@ -162,6 +169,9 @@ public sealed partial class DesktopViewModelTests
         public Task<int> PurgeExpiredAsync(DateTimeOffset nowUtc, CancellationToken ct) => Task.FromResult(0);
 
         public Task<int> PurgeOverQuotaAsync(long maxBytes, CancellationToken ct) => Task.FromResult(0);
+
+
+        public Task<int> PurgeOrphansAsync(CancellationToken ct) => Task.FromResult(0);
     }
 
     private sealed class FakeCapabilityProvider : ICapabilityProvider

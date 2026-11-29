@@ -90,6 +90,10 @@ public sealed class MediaRetentionService : IRetentionService
                 purged += await _mediaStore.PurgeOverQuotaAsync(maxBytes, ct);
             }
 
+            // 上一次清理在"提交行删除"与"擦除文件"之间崩溃会留下孤儿文件：没有任何行再指向它，
+            // 但配额仍然被它占用。每次扫描顺带收一遍。
+            purged += await _mediaStore.PurgeOrphansAsync(ct);
+
             Interlocked.Increment(ref _totalSweeps);
             Interlocked.Add(ref _totalPurgedBlobs, purged);
             Interlocked.Exchange(ref _lastSweepTicksUtc, nowUtc.UtcTicks);

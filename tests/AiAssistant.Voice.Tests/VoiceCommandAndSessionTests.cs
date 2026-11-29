@@ -814,6 +814,9 @@ public sealed class VoiceCommandAndSessionTests
         public Task<int> PurgeExpiredAsync(DateTimeOffset nowUtc, CancellationToken ct) => Task.FromResult(0);
 
         public Task<int> PurgeOverQuotaAsync(long maxBytes, CancellationToken ct) => Task.FromResult(0);
+
+
+        public Task<int> PurgeOrphansAsync(CancellationToken ct) => Task.FromResult(0);
     }
 
     private sealed class CountingNavigator : IVoiceViewNavigator

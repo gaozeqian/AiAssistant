@@ -138,6 +138,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         if (remaining.DeletedFullPath is { } fullPath)
         {
             DeletePhysicalBlobQuietly(fullPath);
+            _connectionFactory.InvalidateMediaBytesCache();
         }
 
         return remaining.RemainingCount;
@@ -179,6 +180,7 @@ public sealed class AesGcmMediaStore : IMediaStore
             SecureEraseAndDelete(fullPath);
         }
 
+        _connectionFactory.InvalidateMediaBytesCache();
         return expired.Count;
     }
 
@@ -258,7 +260,53 @@ public sealed class AesGcmMediaStore : IMediaStore
             SecureEraseAndDelete(Path.Combine(mediaDirectory, victim.RelativePath));
         }
 
+        _connectionFactory.InvalidateMediaBytesCache();
         return victims.Count;
+    }
+
+    /// <summary>
+    /// Deletes blobs whose <c>content_refs</c> row is gone. Runs at startup so a crash between
+    /// "commit the row deletion" and "erase the file" cannot leak disk forever.
+    /// </summary>
+    public async Task<int> PurgeOrphansAsync(CancellationToken ct)
+    {
+        var mediaDirectory = _connectionFactory.Options.MediaDirectory;
+        if (!Directory.Exists(mediaDirectory))
+        {
+            return 0;
+        }
+
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        await using (var conn = await _connectionFactory.OpenConnectionAsync(ct))
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT relative_path FROM content_refs;";
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                referenced.Add(reader.GetString(0));
+            }
+        }
+
+        var deleted = 0;
+        foreach (var file in Directory.EnumerateFiles(mediaDirectory, "*.enc", SearchOption.AllDirectories))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (referenced.Contains(Path.GetRelativePath(mediaDirectory, file)))
+            {
+                continue;
+            }
+
+            SecureEraseAndDelete(file);
+            deleted++;
+        }
+
+        if (deleted > 0)
+        {
+            _connectionFactory.InvalidateMediaBytesCache();
+        }
+
+        return deleted;
     }
 
     /// <summary>Clears every reference to a blob and removes its content_refs row inside the transaction.</summary>

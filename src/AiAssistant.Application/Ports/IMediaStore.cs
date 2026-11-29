@@ -16,6 +16,13 @@ public interface IMediaStore
     /// Structured events survive; their media reference is cleared exactly like an expired purge.
     /// </summary>
     Task<int> PurgeOverQuotaAsync(long maxBytes, CancellationToken ct);
+
+    /// <summary>
+    /// Deletes encrypted blobs that no <c>content_refs</c> row references any more. A crash between
+    /// committing the row deletion and erasing the file leaves an orphan that nothing else would ever
+    /// visit, yet it keeps consuming the media quota.
+    /// </summary>
+    Task<int> PurgeOrphansAsync(CancellationToken ct);
 }
 
 /// <summary>Metadata left on an event whose media was deliberately not written.</summary>
