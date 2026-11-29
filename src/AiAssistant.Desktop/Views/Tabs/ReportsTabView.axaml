@@ -52,36 +52,36 @@
         <!-- 3. 自动生成：日报按天、周报按周，共用同一个设置文件。 -->
         <Expander x:Name="DailyScheduleExpander" Grid.Row="3" HorizontalAlignment="Stretch" Margin="0,12,0,12"
                   IsVisible="{Binding ShowDailyView}"
-                  IsExpanded="{Binding IsDailyScheduleExpanded, Mode=TwoWay}"
+                  IsExpanded="{Binding Schedule.IsDailyExpanded, Mode=TwoWay}"
                   LostFocus="OnScheduleExpanderLostFocus">
           <Expander.Header>
             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
               <TextBlock Text="自动日报" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding ScheduleSummary}" FontSize="{DynamicResource FontSizeCaption}"
+              <TextBlock Text="{Binding Schedule.DailySummary}" FontSize="{DynamicResource FontSizeCaption}"
                          Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
             </StackPanel>
           </Expander.Header>
           <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
             <Grid ColumnDefinitions="*,Auto">
               <TextBlock Text="启用自动日报" VerticalAlignment="Center" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding ScheduleEnabled, Mode=TwoWay}"
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Schedule.DailyEnabled, Mode=TwoWay}"
                             OnContent="开" OffContent="关" VerticalAlignment="Center"
                             automation:AutomationProperties.Name="启用自动日报" />
             </Grid>
             <StackPanel Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="每天" Classes="muted" />
-              <TimePicker SelectedTime="{Binding ScheduleTime, Mode=TwoWay}"
+              <TimePicker SelectedTime="{Binding Schedule.DailyTime, Mode=TwoWay}"
                           ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
                           automation:AutomationProperties.Name="自动日报检查时间" />
             </StackPanel>
             <TextBlock Text="启动时检查前一天；有新活动时追加版本。"
                        FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding ScheduleStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+              <TextBlock Text="{Binding Schedule.DailyStatus}" FontSize="{DynamicResource FontSizeCaption}"
                          Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                          VerticalAlignment="Center" Margin="0,0,8,0" />
               <Button Grid.Column="1" Classes="secondary" Content="保存"
-                      Command="{Binding SaveScheduleCommand}" IsEnabled="{Binding !IsScheduleSaving}"
+                      Command="{Binding Schedule.SaveCommand}" IsEnabled="{Binding !Schedule.IsSaving}"
                       automation:AutomationProperties.Name="保存自动日报设置" />
             </Grid>
           </StackPanel>
@@ -89,26 +89,26 @@
 
         <Expander x:Name="WeeklyScheduleExpander" Grid.Row="3" HorizontalAlignment="Stretch" Margin="0,12,0,12"
                   IsVisible="{Binding IsWeeklyView}"
-                  IsExpanded="{Binding IsWeeklyScheduleExpanded, Mode=TwoWay}"
+                  IsExpanded="{Binding Schedule.IsWeeklyExpanded, Mode=TwoWay}"
                   LostFocus="OnScheduleExpanderLostFocus">
           <Expander.Header>
             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
               <TextBlock Text="自动周报" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding WeeklyScheduleSummary}" FontSize="{DynamicResource FontSizeCaption}"
+              <TextBlock Text="{Binding Schedule.WeeklySummary}" FontSize="{DynamicResource FontSizeCaption}"
                          Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
             </StackPanel>
           </Expander.Header>
           <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
             <Grid ColumnDefinitions="*,Auto">
               <TextBlock Text="启用自动周报" VerticalAlignment="Center" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding WeeklyScheduleEnabled, Mode=TwoWay}"
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Schedule.WeeklyEnabled, Mode=TwoWay}"
                             OnContent="开" OffContent="关" VerticalAlignment="Center"
                             automation:AutomationProperties.Name="启用自动周报" />
             </Grid>
             <StackPanel Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="星期" Classes="muted" />
-              <ComboBox ItemsSource="{Binding WeekdayOptions}"
-                        SelectedItem="{Binding WeeklyScheduleDay, Mode=TwoWay}"
+              <ComboBox ItemsSource="{Binding Schedule.WeekdayOptions}"
+                        SelectedItem="{Binding Schedule.WeeklyDay, Mode=TwoWay}"
                         HorizontalAlignment="Stretch"
                         automation:AutomationProperties.Name="自动周报星期">
                 <ComboBox.ItemTemplate>
@@ -120,18 +120,18 @@
             </StackPanel>
             <StackPanel Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="时间" Classes="muted" />
-              <TimePicker SelectedTime="{Binding WeeklyScheduleTime, Mode=TwoWay}"
+              <TimePicker SelectedTime="{Binding Schedule.WeeklyTime, Mode=TwoWay}"
                           ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
                           automation:AutomationProperties.Name="自动周报时间" />
             </StackPanel>
             <TextBlock Text="自动生成最近已结束的周报。周日设定顺延至周一 00:00；没有记录且未生成过的周期会跳过。"
                        FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding WeeklyScheduleStatus}" FontSize="{DynamicResource FontSizeCaption}"
+              <TextBlock Text="{Binding Schedule.WeeklyStatus}" FontSize="{DynamicResource FontSizeCaption}"
                          Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                          VerticalAlignment="Center" Margin="0,0,8,0" />
               <Button Grid.Column="1" Classes="secondary" Content="保存"
-                      Command="{Binding SaveWeeklyScheduleCommand}" IsEnabled="{Binding !IsScheduleSaving}"
+                      Command="{Binding Schedule.SaveWeeklyCommand}" IsEnabled="{Binding !Schedule.IsSaving}"
                       automation:AutomationProperties.Name="保存自动周报设置" />
             </Grid>
           </StackPanel>

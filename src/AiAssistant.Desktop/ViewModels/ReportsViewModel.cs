@@ -26,21 +26,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _weeklySummaryHealthText = string.Empty;
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
-    private TimeSpan? _scheduleTime;
-    private bool _scheduleEnabled = true;
-    private string _scheduleStatusMessage = string.Empty;
-    private bool _isScheduleSaving;
     private bool _isBusy;
     private bool _isWeeklyView;
     private WeeklyVersionItem? _selectedWeeklyVersion;
     private string _weeklyStatus = "尚未生成周报";
     private string _weeklyMarkdown = string.Empty;
-    private bool _isDailyScheduleExpanded;
-    private bool _isWeeklyScheduleExpanded;
-    private bool _weeklyScheduleEnabled;
-    private WeekdayOption _weeklyScheduleDay = WeekdayOption.All[6];
-    private TimeSpan? _weeklyScheduleTime;
-    private string _weeklyScheduleStatus = string.Empty;
     private double _progressPulseValue;
     private readonly ProgressPulseController _progressPulse;
     private int _viewRevision;
@@ -79,12 +69,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         GenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: false));
         RegenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: true));
         ExportCommand = new AsyncRelayCommand(ExportAsync);
-        SaveScheduleCommand = new AsyncRelayCommand(SaveScheduleAsync);
         WeeklyReportCommand = new AsyncRelayCommand(() => GenerateWeeklyAsync(force: false), () => _weekly is not null);
         WeeklyRegenerateCommand = new AsyncRelayCommand(() => GenerateWeeklyAsync(force: true), () => _weekly is not null);
         WeeklyRefreshCommand = new AsyncRelayCommand(() => RefreshWeeklyAsync(), () => _weekly is not null);
         ExportWeeklyCommand = new AsyncRelayCommand(ExportWeeklyAsync, () => HasWeeklyReport);
-        SaveWeeklyScheduleCommand = new AsyncRelayCommand(SaveWeeklyScheduleAsync);
         // 左栏只放一行「生成 / 强制重生成 / 刷新 / 导出」，由当前视图决定落到日报还是周报。
         ActiveGenerateCommand = new AsyncRelayCommand(
             async () => await (IsWeeklyView ? WeeklyReportCommand : GenerateCommand).ExecuteAsync(null));
@@ -94,15 +82,16 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             async () => await (IsWeeklyView ? WeeklyRefreshCommand : RefreshCommand).ExecuteAsync(null));
         ActiveExportCommand = new AsyncRelayCommand(
             async () => await (IsWeeklyView ? ExportWeeklyCommand : ExportCommand).ExecuteAsync(null));
+        Schedule = new ReportScheduleEditor(scheduleSettings);
         ShowDailyCommand = new RelayCommand(() =>
         {
             IsWeeklyView = false;
-            CollapseScheduleEditors();
+            Schedule.Collapse();
         });
         ShowWeeklyCommand = new RelayCommand(() =>
         {
             IsWeeklyView = true;
-            CollapseScheduleEditors();
+            Schedule.Collapse();
         });
         Versions.CollectionChanged += (_, _) =>
         {
@@ -130,8 +119,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand GenerateCommand { get; }
     public IAsyncRelayCommand RegenerateCommand { get; }
     public IAsyncRelayCommand ExportCommand { get; }
-    public IAsyncRelayCommand SaveScheduleCommand { get; }
-
     /// <summary>生成周报：本周已有版本时直接复用，不重复调用模型。</summary>
     public IAsyncRelayCommand WeeklyReportCommand { get; }
 
@@ -143,9 +130,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public IAsyncRelayCommand ExportWeeklyCommand { get; }
 
-    public IAsyncRelayCommand SaveWeeklyScheduleCommand { get; }
-
     /// <summary>当前视图对应的四个操作：日报/周报共用同一组按钮。</summary>
+    /// <summary>自动日报 / 自动周报的设置块，见 <see cref="ReportScheduleEditor"/>。</summary>
+    public ReportScheduleEditor Schedule { get; }
+
     public IAsyncRelayCommand ActiveGenerateCommand { get; }
 
     public IAsyncRelayCommand ActiveRegenerateCommand { get; }
@@ -255,124 +243,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         { IsPreview: false } => "正式版",
         _ => "旧版 · 覆盖未核实"
     };
-
-    /// <summary>自动周报：周几 + 时间，与自动日报共用同一个设置文件。</summary>
-    /// <summary>自动日报设置块的展开状态：双向绑定到 Expander；保存或切换模式后收起。</summary>
-    public bool IsDailyScheduleExpanded
-    {
-        get => _isDailyScheduleExpanded;
-        set => SetProperty(ref _isDailyScheduleExpanded, value);
-    }
-
-    public bool IsWeeklyScheduleExpanded
-    {
-        get => _isWeeklyScheduleExpanded;
-        set => SetProperty(ref _isWeeklyScheduleExpanded, value);
-    }
-
-    public bool WeeklyScheduleEnabled
-    {
-        get => _weeklyScheduleEnabled;
-        set
-        {
-            if (SetProperty(ref _weeklyScheduleEnabled, value))
-            {
-                OnPropertyChanged(nameof(WeeklyScheduleSummary));
-            }
-        }
-    }
-
-    public WeekdayOption WeeklyScheduleDay
-    {
-        get => _weeklyScheduleDay;
-        set
-        {
-            if (SetProperty(ref _weeklyScheduleDay, value))
-            {
-                OnPropertyChanged(nameof(WeeklyScheduleSummary));
-            }
-        }
-    }
-
-    public TimeSpan? WeeklyScheduleTime
-    {
-        get => _weeklyScheduleTime;
-        set
-        {
-            if (SetProperty(ref _weeklyScheduleTime, value))
-            {
-                OnPropertyChanged(nameof(WeeklyScheduleSummary));
-            }
-        }
-    }
-
-    public string WeeklyScheduleStatus
-    {
-        get => _weeklyScheduleStatus;
-        private set
-        {
-            if (SetProperty(ref _weeklyScheduleStatus, value))
-            {
-                OnPropertyChanged(nameof(WeeklyScheduleSummary));
-            }
-        }
-    }
-
-    public string WeeklyScheduleSummary => !WeeklyScheduleEnabled ? "已关闭"
-        : WeeklyScheduleDay.Day == DayOfWeek.Sunday ? "已启用 · 周日设定顺延至周一 00:00"
-        : $"已启用 · 每周{WeeklyScheduleDay.Label} {WeeklyScheduleTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture) ?? "--:--"}";
-
-    public IReadOnlyList<WeekdayOption> WeekdayOptions { get; } = WeekdayOption.All;
-
-    public bool HasScheduleSettings => _scheduleSettings is not null;
-
-    /// <summary>Local wall-clock time for the automatic previous-day check.</summary>
-    public TimeSpan? ScheduleTime
-    {
-        get => _scheduleTime;
-        set
-        {
-            if (SetProperty(ref _scheduleTime, value))
-            {
-                OnPropertyChanged(nameof(ScheduleSummary));
-            }
-        }
-    }
-
-    public bool ScheduleEnabled
-    {
-        get => _scheduleEnabled;
-        set
-        {
-            if (SetProperty(ref _scheduleEnabled, value))
-            {
-                OnPropertyChanged(nameof(ScheduleSummary));
-            }
-        }
-    }
-
-    public bool IsScheduleSaving
-    {
-        get => _isScheduleSaving;
-        private set => SetProperty(ref _isScheduleSaving, value);
-    }
-
-    public string ScheduleStatusMessage
-    {
-        get => _scheduleStatusMessage;
-        private set
-        {
-            if (SetProperty(ref _scheduleStatusMessage, value))
-            {
-                OnPropertyChanged(nameof(ScheduleSummary));
-            }
-        }
-    }
-
-    /// <summary>折叠状态下的摘要：一眼看出自动日报是否开启、几点执行。</summary>
-    public string ScheduleSummary => ScheduleEnabled
-        ? $"已启用 · 每天 {ScheduleTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture) ?? "--:--"}"
-        : "已关闭";
 
     public DateTimeOffset? SelectedDate
     {
@@ -539,68 +409,12 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public async Task InitializeAsync()
     {
-        LoadScheduleSettings();
-        LoadWeeklyScheduleSettings();
+        Schedule.Load();
+        Schedule.LoadWeekly();
         await Task.WhenAll(RefreshAsync(), RefreshWeeklyAsync());
     }
 
-    private void LoadScheduleSettings()
-    {
-        if (_scheduleSettings is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var settings = _scheduleSettings.Get();
-            ScheduleTime = settings.DailyLocalTime.ToTimeSpan();
-            ScheduleEnabled = settings.Enabled;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            ScheduleStatusMessage = "读取自动日报设置失败。";
-        }
-    }
-
-    private async Task SaveScheduleAsync()
-    {
-        if (_scheduleSettings is null || IsScheduleSaving)
-        {
-            return;
-        }
-
-        if (ScheduleTime is null)
-        {
-            ScheduleStatusMessage = "请选择自动检查时间。";
-            return;
-        }
-
-        IsScheduleSaving = true;
-        try
-        {
-            var time = TimeOnly.FromTimeSpan(ScheduleTime.Value);
-            await _scheduleSettings.SaveAsync(time, ScheduleEnabled);
-            ScheduleStatusMessage = "已保存";
-            IsDailyScheduleExpanded = false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        {
-            ScheduleStatusMessage = "保存自动日报设置失败，请检查数据目录权限。";
-        }
-        finally
-        {
-            IsScheduleSaving = false;
-        }
-    }
-
     /// <summary>切换 日报/周报 时两块都收起，避免下次进入时仍是展开态。</summary>
-    private void CollapseScheduleEditors()
-    {
-        IsDailyScheduleExpanded = false;
-        IsWeeklyScheduleExpanded = false;
-    }
-
     private DateOnly? ReportDate => SelectedDate is { } date ? DateOnly.FromDateTime(date.Date) : null;
 
     internal void SetPurgeInProgress(bool isPurging)
@@ -982,57 +796,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             {
                 ErrorMessage = "周报导出失败，请检查数据库和目标目录。";
             }
-        }
-    }
-
-    private void LoadWeeklyScheduleSettings()
-    {
-        if (_scheduleSettings is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var settings = _scheduleSettings.Get();
-            WeeklyScheduleEnabled = settings.WeeklyEnabled;
-            WeeklyScheduleDay = WeekdayOption.From(settings.WeeklyDay);
-            WeeklyScheduleTime = settings.WeeklyLocalTime.ToTimeSpan();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            WeeklyScheduleStatus = "读取自动周报设置失败。";
-        }
-    }
-
-    private async Task SaveWeeklyScheduleAsync()
-    {
-        if (_scheduleSettings is null || IsScheduleSaving)
-        {
-            return;
-        }
-
-        if (WeeklyScheduleTime is null)
-        {
-            WeeklyScheduleStatus = "请选择自动周报时间。";
-            return;
-        }
-
-        IsScheduleSaving = true;
-        try
-        {
-            var time = TimeOnly.FromTimeSpan(WeeklyScheduleTime.Value);
-            await _scheduleSettings.SaveWeeklyAsync(WeeklyScheduleEnabled, WeeklyScheduleDay.Day, time);
-            WeeklyScheduleStatus = "已保存";
-            IsWeeklyScheduleExpanded = false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        {
-            WeeklyScheduleStatus = "保存自动周报设置失败，请检查数据目录权限。";
-        }
-        finally
-        {
-            IsScheduleSaving = false;
         }
     }
 

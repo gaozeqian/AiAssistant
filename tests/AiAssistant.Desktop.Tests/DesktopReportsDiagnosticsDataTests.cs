@@ -742,20 +742,20 @@ public sealed partial class DesktopViewModelTests
             scheduleSettings: new ReportScheduleSettingsUseCase(store));
 
         await viewModel.InitializeAsync();
-        Assert.True(viewModel.HasScheduleSettings);
-        Assert.Equal(TimeSpan.FromMinutes(30), viewModel.ScheduleTime);
-        Assert.True(viewModel.ScheduleEnabled);
+        Assert.True(viewModel.Schedule.HasSettings);
+        Assert.Equal(TimeSpan.FromMinutes(30), viewModel.Schedule.DailyTime);
+        Assert.True(viewModel.Schedule.DailyEnabled);
 
-        viewModel.ScheduleTime = new TimeSpan(2, 15, 0);
-        viewModel.ScheduleEnabled = false;
-        await viewModel.SaveScheduleCommand.ExecuteAsync(null);
+        viewModel.Schedule.DailyTime = new TimeSpan(2, 15, 0);
+        viewModel.Schedule.DailyEnabled = false;
+        await viewModel.Schedule.SaveCommand.ExecuteAsync(null);
 
         Assert.Equal(new TimeOnly(2, 15), store.Settings.DailyLocalTime);
         Assert.False(store.Settings.Enabled);
         // "已关闭"语义移到了折叠头摘要，块内状态只保留保存结果。
-        Assert.Contains("已关闭", viewModel.ScheduleSummary, StringComparison.Ordinal);
-        Assert.Equal("已保存", viewModel.ScheduleStatusMessage);
-        Assert.False(viewModel.IsDailyScheduleExpanded);
+        Assert.Contains("已关闭", viewModel.Schedule.DailySummary, StringComparison.Ordinal);
+        Assert.Equal("已保存", viewModel.Schedule.DailyStatus);
+        Assert.False(viewModel.Schedule.IsDailyExpanded);
     });
 
     [Fact]

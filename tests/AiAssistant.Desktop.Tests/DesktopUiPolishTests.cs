@@ -381,13 +381,13 @@ public sealed partial class DesktopViewModelTests
             .First(item => item.Name == "DailyScheduleExpander");
         Assert.False(expander.IsExpanded);
 
-        shell.Reports.IsDailyScheduleExpanded = true;
+        shell.Reports.Schedule.IsDailyExpanded = true;
         await WaitUntilAsync(() => expander.IsExpanded);
         Assert.True(expander.IsExpanded);
 
         // 切换 日报/周报 时两块都收起，避免下次进入还是展开态。
         shell.Reports.ShowWeeklyCommand.Execute(null);
-        Assert.False(shell.Reports.IsDailyScheduleExpanded);
+        Assert.False(shell.Reports.Schedule.IsDailyExpanded);
         Assert.False(expander.IsExpanded);
         window.Close();
         await Task.CompletedTask;
