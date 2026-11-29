@@ -400,6 +400,48 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
+    public async Task Worker_GenerationThrows_PutsJobBackToPending_InsteadOfLeavingItRunning()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner { ThrowOnGenerate = true };
+        var events = new FakeEventRepository(
+            [Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero))]);
+        var worker = CreateWorker(queue, runner, new InMemoryReportRepository(), events, new FixedClock(LocalMorning));
+
+        await worker.StartAsync(CancellationToken.None);
+        // 有界重试耗尽后进入 Failed；回归点是它绝不能停在 Running（那会让该日期被永久去重）。
+        await WaitUntilAsync(() => queue.Jobs.Count > 0 && queue.Jobs[0].Status == ReportJobStatus.Failed);
+        await worker.DisposeAsync();
+
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(ReportJobStatus.Failed, job.Status);
+        Assert.NotNull(job.LastError);
+        Assert.Contains("InvalidOperationException", job.LastError!, StringComparison.Ordinal);
+        Assert.True(
+            queue.ClaimCalls >= ReportJob.MaxAttempts,
+            $"job should be retried up to MaxAttempts, claims={queue.ClaimCalls}");
+    }
+
+    [Fact]
+    public async Task Worker_ProgressSubscriberThrows_JobStillCompletes()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var events = new FakeEventRepository(
+            [Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero))]);
+        var worker = CreateWorker(queue, runner, new InMemoryReportRepository(), events, new FixedClock(LocalMorning));
+
+        // 模拟窗口已关闭、Dispatcher 已停止的 UI 订阅者。
+        worker.ProgressChanged += (_, _) => throw new InvalidOperationException("ui dispatcher is gone");
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Count > 0 && queue.Jobs[0].Status == ReportJobStatus.Completed);
+        await worker.DisposeAsync();
+
+        Assert.Equal(ReportJobStatus.Completed, Assert.Single(queue.Jobs).Status);
+    }
+
+    [Fact]
     public async Task Worker_Startup_ChecksPreviousDayBeforeConfiguredTime()
     {
         var queue = new FakeReportQueue();
@@ -1315,9 +1357,17 @@ public sealed class ReportWorkerTests
         private int _calls;
         public int Calls => _calls;
 
+        /// <summary>Simulates a model/store failure that escapes GenerateAsync instead of being reported.</summary>
+        public bool ThrowOnGenerate { get; init; }
+
         public Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct)
         {
             Interlocked.Increment(ref _calls);
+            if (ThrowOnGenerate)
+            {
+                throw new InvalidOperationException("synthetic generation failure");
+            }
+
             var report = new DailyReport(
                 "rpt_1",
                 request.TargetDate,

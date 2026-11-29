@@ -638,6 +638,95 @@ public sealed class EncryptedStorageTests : IDisposable
         return new EventCursor(match.Timestamp.OccurredAtUtc, match.Id);
     }
 
+    /// <summary>
+    /// 中文没有词边界，unicode61 会把整段 CJK 当成一个 token，因此索引写入前按字切分、查询用短语匹配。
+    /// 这条用例锁住"两字词 / 单字 / 删除后失效"三个行为，避免以后把切分器删掉又退回全表 LIKE。
+    /// </summary>
+    [Fact]
+    public async Task ChineseKeywordSearch_FindsSubstring_AndStopsAfterDelete()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        var dir = Path.Combine(_tempRoot, "fts-cjk");
+        var keyStore = new StaticKeyStore(key);
+        var factory = new EncryptedSqliteConnectionFactory(new StorageOptions { DataDirectory = dir }, keyStore);
+        var repo = new SqliteEventRepository(factory, new AesGcmMediaStore(factory, keyStore));
+        await new SqliteDatabaseMaintenanceService(factory).InitializeAsync(CancellationToken.None);
+
+        var ts = OccurredTimestamp.FromInstant(
+            new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc);
+        var id = StableId.NewEventId(ts.OccurredAtUtc);
+        await repo.AppendBatchAsync(
+            [new ActivityEvent(id, ts, SourceKind.WindowActivity, "银行客户端", "今天在世界银行开会讨论转账")],
+            CancellationToken.None);
+
+        Assert.Contains(id, await SearchAsync(repo, ts.LocalDate, "世界"));
+        Assert.Contains(id, await SearchAsync(repo, ts.LocalDate, "世"));
+        Assert.Contains(id, await SearchAsync(repo, ts.LocalDate, "转账"));
+        Assert.DoesNotContain(id, await SearchAsync(repo, ts.LocalDate, "医院"));
+
+        Assert.True(await repo.DeleteEventAsync(id, CancellationToken.None));
+        Assert.DoesNotContain(id, await SearchAsync(repo, ts.LocalDate, "世界"));
+    }
+
+    private static async Task<List<string>> SearchAsync(SqliteEventRepository repo, DateOnly date, string keyword)
+    {
+        var ids = new List<string>();
+        await foreach (var item in repo.QueryAsync(
+                           new EventQuery(LocalDate: date, SearchKeyword: keyword, Limit: 20),
+                           CancellationToken.None))
+        {
+            ids.Add(item.Id);
+        }
+
+        return ids;
+    }
+
+    /// <summary>
+    /// The restore swap must be reversible: a failed copy after the live directory was renamed aside
+    /// has to put the original contents back byte-for-byte. The previous implementation deleted the
+    /// live directory before copying, so a failure there lost every historical screenshot.
+    /// </summary>
+    [Fact]
+    public void SwapDirectoryContents_RollsBackToOriginalBytes()
+    {
+        var live = Path.Combine(_tempRoot, "swap-live");
+        var staged = Path.Combine(_tempRoot, "swap-staged");
+        Directory.CreateDirectory(live);
+        Directory.CreateDirectory(Path.Combine(staged, "20260101"));
+        File.WriteAllText(Path.Combine(live, "old.enc"), "original-bytes");
+        File.WriteAllText(Path.Combine(staged, "20260101", "new.enc"), "staged-bytes");
+
+        var rollback = SqliteDatabaseMaintenanceService.SwapDirectoryContents(staged, live);
+
+        Assert.NotNull(rollback);
+        Assert.False(File.Exists(Path.Combine(live, "old.enc")));
+        Assert.True(File.Exists(Path.Combine(live, "20260101", "new.enc")));
+
+        SqliteDatabaseMaintenanceService.RollbackDirectory(live, rollback);
+
+        Assert.Equal("original-bytes", File.ReadAllText(Path.Combine(live, "old.enc")));
+        Assert.False(Directory.Exists(Path.Combine(live, "20260101")));
+        Assert.False(Directory.Exists(rollback));
+    }
+
+    /// <summary>A backup without media still has to produce an empty media directory, not keep the old one.</summary>
+    [Fact]
+    public void SwapDirectoryContents_MissingSource_ClearsDestination()
+    {
+        var live = Path.Combine(_tempRoot, "swap-live-empty");
+        Directory.CreateDirectory(live);
+        File.WriteAllText(Path.Combine(live, "old.enc"), "original-bytes");
+
+        var rollback = SqliteDatabaseMaintenanceService.SwapDirectoryContents(null, live);
+
+        Assert.NotNull(rollback);
+        Assert.True(Directory.Exists(live));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(live));
+
+        SqliteDatabaseMaintenanceService.RollbackDirectory(live, rollback);
+        Assert.Equal("original-bytes", File.ReadAllText(Path.Combine(live, "old.enc")));
+    }
+
     private static async Task<List<string>> ReadPageAsync(
         SqliteEventRepository repository,
         DateOnly localDate,

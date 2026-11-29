@@ -40,6 +40,12 @@ public sealed class ReportJobWorker : IAsyncDisposable
     /// <summary>入队后这么久报告仍未落地（生成失败）才允许再次入队，避免失败重试把队列打满。</summary>
     private static readonly TimeSpan EvidenceRetryAfterEnqueue = TimeSpan.FromMinutes(30);
 
+    /// <summary>退出时等待在途生成的上限；超时后放弃等待，任务由下次启动的恢复流程复位。</summary>
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>队列空闲时的轮询上限。起始值是 PollInterval，逐次翻倍到这里。</summary>
+    private static readonly TimeSpan MaxIdlePollInterval = TimeSpan.FromSeconds(10);
+
     private readonly IReportJobQueue _queue;
     private readonly IReportGenerationRunner _runner;
     private readonly IReportRepository _reports;
@@ -52,6 +58,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _workerTask;
     private Task? _freshnessTask;
+    private TimeSpan _idleInterval;
 
     public ReportJobWorker(
         IReportJobQueue queue,
@@ -81,6 +88,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
         _weeklyReports = weeklyReports;
         _options = options;
         _logger = logger;
+        _idleInterval = options.PollInterval;
     }
 
     public event EventHandler<ReportProgress>? ProgressChanged;
@@ -107,9 +115,15 @@ public sealed class ReportJobWorker : IAsyncDisposable
         {
             try
             {
-                await Task.WhenAll(running);
+                // Cancellation is cooperative: a model call that ignores the token must not hold the
+                // whole shutdown hostage. The job stays Running and is recovered on next start.
+                await Task.WhenAll(running).WaitAsync(ShutdownTimeout);
             }
             catch (OperationCanceledException ex)
+            {
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Scheduler.ReportJobWorker.DisposeAsync", ex);
+            }
+            catch (TimeoutException ex)
             {
                 AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Scheduler.ReportJobWorker.DisposeAsync", ex);
             }
@@ -122,14 +136,21 @@ public sealed class ReportJobWorker : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
+            // Declared outside the try so the catch can put a claimed-but-failed job back into a
+            // retryable state. Leaving it in Running wedges that date forever: ClaimNextPendingAsync
+            // only takes status 0, and EnqueueAsync deduplicates on status IN (0,1), so every later
+            // request for the same date is treated as "already queued".
+            ReportJob? job = null;
             try
             {
-                var job = await _queue.ClaimNextPendingAsync(ct);
+                job = await _queue.ClaimNextPendingAsync(ct);
                 if (job is null)
                 {
-                    await Task.Delay(_options.PollInterval, ct);
+                    await WaitForWorkAsync(ct);
                     continue;
                 }
+
+                _idleInterval = _options.PollInterval;
 
                 if (job.Kind == ReportJobKind.Weekly)
                 {
@@ -169,8 +190,57 @@ public sealed class ReportJobWorker : IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("Report worker iteration failed with {ExceptionType}.", ex.GetType().Name);
+                await RecoverFromIterationFailureAsync(job, ex);
                 await Task.Delay(_options.PollInterval, ct);
             }
+        }
+    }
+
+    /// <summary>
+    /// Waits for the next wake-up, doubling the interval each empty round up to
+    /// <see cref="MaxIdlePollInterval"/>. Combined with the queue's wake-up signal this removes the
+    /// "open one encrypted connection per second while idle" cost without changing the port contract:
+    /// stores that do not implement <see cref="IReportJobQueueWakeup"/> keep working via timed polling.
+    /// </summary>
+    private async Task WaitForWorkAsync(CancellationToken ct)
+    {
+        var wait = _idleInterval;
+        _idleInterval = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, MaxIdlePollInterval.Ticks));
+
+        if (_queue is IReportJobQueueWakeup wakeup)
+        {
+            await wakeup.WaitForWorkAsync(wait, ct);
+            return;
+        }
+
+        await Task.Delay(wait, ct);
+    }
+
+    /// <summary>
+    /// Puts a job that was already claimed back into a retryable state. A failure to persist the
+    /// failure is logged rather than thrown: the job then stays Running and the next start's
+    /// RecoverInterruptedJobsAsync resets it.
+    /// </summary>
+    private async Task RecoverFromIterationFailureAsync(ReportJob? job, Exception cause)
+    {
+        if (job is null || job.Status != ReportJobStatus.Running)
+        {
+            return;
+        }
+
+        job.RecordFailure($"worker iteration failed ({cause.GetType().Name})", _clock.UtcNow);
+        try
+        {
+            // Independent short budget: the worker token may already be cancelled or the store busy.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _queue.UpdateAsync(job, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "Failed to persist failure state for report job {JobId} ({ExceptionType}).",
+                job.Id,
+                ex.GetType().Name);
         }
     }
 
@@ -502,6 +572,25 @@ public sealed class ReportJobWorker : IAsyncDisposable
             enqueued.DeduplicatedExistingPendingJob);
     }
 
-    private void Raise(ReportJob job, string message) =>
-        ProgressChanged?.Invoke(this, new ReportProgress(job.Id, job.TargetDate, job.Status, message));
+    /// <summary>
+    /// Progress notifications are advisory: a UI subscriber that throws (window already closed,
+    /// dispatcher shut down) must not abort the job and leave it Running.
+    /// </summary>
+    private void Raise(ReportJob job, string message)
+    {
+        var handlers = ProgressChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handlers.Invoke(this, new ReportProgress(job.Id, job.TargetDate, job.Status, message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Report progress observer failed ({ExceptionType}).", ex.GetType().Name);
+        }
+    }
 }

@@ -9,8 +9,45 @@ namespace AiAssistant.Storage.Sqlite;
 /// <summary>
 /// Persistent idempotent report job queue supporting crash recovery (ADR-0010).
 /// </summary>
-public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connectionFactory, IClock clock) : IReportJobQueue
+public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connectionFactory, IClock clock)
+    : IReportJobQueue, IReportJobQueueWakeup
 {
+    private readonly Lock _signalSync = new();
+
+    // TaskCompletionSource 而不是 SemaphoreSlim：本类没有 Dispose 生命周期，引入 IDisposable 字段
+    // 会触发 CA1001，而信号本身不需要释放。
+    private TaskCompletionSource _workSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void SignalWork()
+    {
+        TaskCompletionSource signal;
+        lock (_signalSync)
+        {
+            signal = _workSignal;
+            _workSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        signal.TrySetResult();
+    }
+
+    public async Task WaitForWorkAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        Task wait;
+        lock (_signalSync)
+        {
+            wait = _workSignal.Task;
+        }
+
+        try
+        {
+            await wait.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // 超时是正常路径：worker 借此复查定时调度。
+        }
+    }
+
     public async Task<EnqueueResult> EnqueueAsync(ReportJobRequest request, CancellationToken ct)
     {
         var dateStr = request.TargetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -59,6 +96,7 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
         }
 
         await tx.CommitAsync(ct);
+        SignalWork();
         return new EnqueueResult(jobId, DeduplicatedExistingPendingJob: false);
     }
 

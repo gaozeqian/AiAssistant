@@ -37,6 +37,9 @@ internal static class PortableBackupArchive
         string payloadZipPath,
         CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadZipPath);
         var key = ParseKey(backupKey);
         try
         {
@@ -87,6 +90,9 @@ internal static class PortableBackupArchive
         string destinationDirectory,
         CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
         var key = ParseKey(backupKey);
         try
         {

@@ -27,6 +27,13 @@ public sealed class SingleInstance : IDisposable
     /// <summary>Process-lifetime mutex handles; released by the OS when the process exits.</summary>
     private static readonly List<Mutex> PrimaryMutexes = [];
 
+    /// <summary>
+    /// Process-lifetime lock-file handles for POSIX. Kept open (and therefore locked) for as long as
+    /// the process runs; the kernel releases the advisory lock when the process exits, so a crash
+    /// never leaves a stale "another instance is running" marker behind.
+    /// </summary>
+    private static readonly List<FileStream> PrimaryLocks = [];
+
     private readonly Lock _sync = new();
     private Socket? _listener;
     private NamedPipeServerStream? _pipe;
@@ -45,38 +52,86 @@ public sealed class SingleInstance : IDisposable
     private static string MutexNameFor(string socketPath) =>
         $"Local\\AiAssistant.Instance.{CreateWindowsIdentity(socketPath)}";
 
+    /// <summary>Sidecar lock file used as the POSIX authority for "this data directory is in use".</summary>
+    private static string LockPathFor(string socketPath) =>
+        Path.ChangeExtension(Path.GetFullPath(socketPath), ".lock");
+
     /// <summary>
     /// Claims the per-data-directory instance name before any runtime work starts. Returns false when
     /// another process already owns it, which is the only race-free way to detect a duplicate: the
-    /// activation pipe only exists after the first instance finishes shell initialization.
+    /// activation endpoint only exists after the first instance finishes shell initialization.
+    /// Windows uses a named mutex; Linux/macOS use an exclusive lock on <c>instance.lock</c>, because
+    /// an advisory file lock is the only POSIX primitive with the same atomic, crash-safe semantics.
     /// </summary>
     public static bool TryBecomePrimary(string socketPath)
     {
-        if (!OperatingSystem.IsWindows())
+        ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
+
+        if (OperatingSystem.IsWindows())
         {
+            // createdNew == false means another process owns this name. The handle is intentionally kept
+            // for the process lifetime so later launches keep seeing the same instance.
+            var mutex = new Mutex(initiallyOwned: false, MutexNameFor(socketPath), out var createdNew);
+            if (!createdNew)
+            {
+                mutex.Dispose();
+                return false;
+            }
+
+            lock (PrimaryMutexes)
+            {
+                PrimaryMutexes.Add(mutex);
+            }
+
             return true;
         }
 
-        // createdNew == false means another process owns this name. The handle is intentionally kept
-        // for the process lifetime so later launches keep seeing the same instance.
-        var mutex = new Mutex(initiallyOwned: false, MutexNameFor(socketPath), out var createdNew);
-        if (!createdNew)
+        var lockPath = LockPathFor(socketPath);
+        try
         {
-            mutex.Dispose();
+            var directory = Path.GetDirectoryName(lockPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            // FileShare.None maps to flock(LOCK_EX|LOCK_NB) on Unix: a second opener fails immediately
+            // instead of blocking, which is what a duplicate launch needs.
+            var handle = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            lock (PrimaryLocks)
+            {
+                PrimaryLocks.Add(handle);
+            }
+
+            return true;
+        }
+        catch (IOException ex)
+        {
+            // Held by another process (or the file is on a filesystem without advisory locks).
+            SuppressedExceptionLog.Trace("Desktop.SingleInstance.TryBecomePrimary", ex);
             return false;
         }
-
-        lock (PrimaryMutexes)
+        catch (UnauthorizedAccessException ex)
         {
-            PrimaryMutexes.Add(mutex);
+            // Cannot prove exclusivity, so refuse to start a second recorder against the same store.
+            SuppressedExceptionLog.Trace("Desktop.SingleInstance.TryBecomePrimary", ex);
+            return false;
         }
-
-        return true;
     }
 
     /// <summary>Returns true when an already-running instance accepted the activation request.</summary>
-    public static bool TryActivateExisting(string socketPath)
+    public static bool TryActivateExisting(string socketPath) =>
+        TryActivateExistingAsync(socketPath).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Retries for up to <see cref="ActivationConnectTimeout"/> because the first instance may still be
+    /// initializing its shell and therefore not listening yet. A single connect attempt would treat
+    /// that window as "not running" and start a second recorder.
+    /// </summary>
+    public static async Task<bool> TryActivateExistingAsync(string socketPath, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
+
         if (OperatingSystem.IsWindows())
         {
             return TryActivateExistingWindows(socketPath);
@@ -87,6 +142,23 @@ public sealed class SingleInstance : IDisposable
             return false;
         }
 
+        var payload = Encoding.UTF8.GetBytes(ActivationMessage);
+        var deadlineTicks = Environment.TickCount64 + (long)ActivationConnectTimeout.TotalMilliseconds;
+        for (var attempt = 0; attempt < ActivationConnectAttempts && Environment.TickCount64 < deadlineTicks; attempt++)
+        {
+            if (TrySendActivation(socketPath, payload))
+            {
+                return true;
+            }
+
+            await Task.Delay(ActivationConnectIntervalMs, ct).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    private static bool TrySendActivation(string socketPath, byte[] payload)
+    {
         if (!File.Exists(socketPath))
         {
             return false;
@@ -96,12 +168,27 @@ public sealed class SingleInstance : IDisposable
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Connect(new UnixDomainSocketEndPoint(socketPath));
-            socket.Send(Encoding.UTF8.GetBytes(ActivationMessage));
+            socket.Send(payload);
             return true;
         }
         catch (Exception ex) when (ex is SocketException or IOException or ArgumentException)
         {
-            // Stale socket file from a crashed instance: the caller will start normally.
+            // Stale socket file from a crashed instance, or the listener is not bound yet.
+            return false;
+        }
+    }
+
+    /// <summary>True when something is still listening on the socket path.</summary>
+    private static bool IsSocketAlive(string socketPath)
+    {
+        try
+        {
+            using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            socket.Connect(new UnixDomainSocketEndPoint(socketPath));
+            return true;
+        }
+        catch (Exception ex) when (ex is SocketException or IOException or ArgumentException)
+        {
             return false;
         }
     }
@@ -130,7 +217,10 @@ public sealed class SingleInstance : IDisposable
 
             try
             {
-                if (File.Exists(_socketPath))
+                // A stale socket from a crashed instance must be removed before bind, but a live
+                // instance's socket must not: deleting it would silently break activation for the
+                // process that still owns it. Probe first, delete only when nothing answers.
+                if (File.Exists(_socketPath) && !IsSocketAlive(_socketPath))
                 {
                     File.Delete(_socketPath);
                 }

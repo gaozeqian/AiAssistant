@@ -49,6 +49,13 @@ public static class Program
 
         try
         {
+            // 必须在创建运行时之前应用：AppRuntime.CreateAsync 会读取该变量解析数据目录，
+            // 之后再设置只会影响惰性读取点，命令行参数等于无效。
+            if (CliSupport.TryGetOption(args, "--data-directory", out var dataDirectory))
+            {
+                Environment.SetEnvironmentVariable(EnvironmentNames.DataDirectory, dataDirectory);
+            }
+
             // Blocking is intentional: it keeps the main thread free to own the AppKit/Avalonia loop.
             var runtime = AppRuntime.CreateAsync().GetAwaiter().GetResult();
             try
@@ -57,19 +64,12 @@ public static class Program
                 // surface the existing window instead of starting a second recorder.
                 if (CliSupport.IsGuiInvocation(args))
                 {
-                    if (OperatingSystem.IsWindows())
+                    // 所有平台统一：先用原子判据抢占实例名，再尝试唤醒已存在的实例。
+                    // 只探测激活端点会漏掉「首实例仍在初始化、尚未监听」的窗口，
+                    // 从而启动第二个采集器并争用同一个加密数据库（见 E-01）。
+                    if (!Desktop.SingleInstance.TryBecomePrimary(runtime.InstanceSocketPath))
                     {
-                        // 命名互斥体是 Windows 上"已有实例"的权威判据：激活管道要等窗口初始化后
-                        // 才监听，只探测管道会把正在启动的首实例误判为不存在，从而启动第二个采集进程。
-                        if (!Desktop.SingleInstance.TryBecomePrimary(runtime.InstanceSocketPath))
-                        {
-                            Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath);
-                            Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
-                            return 0;
-                        }
-                    }
-                    else if (Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath))
-                    {
+                        Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath);
                         Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
                         return 0;
                     }
@@ -87,11 +87,6 @@ public static class Program
                 if (CliSupport.HasOption(args, "--show-window"))
                 {
                     Environment.SetEnvironmentVariable(EnvironmentNames.UiE2EShow, "1");
-                }
-
-                if (CliSupport.TryGetOption(args, "--data-directory", out var dataDirectory))
-                {
-                    Environment.SetEnvironmentVariable(EnvironmentNames.DataDirectory, dataDirectory);
                 }
 
                 var launchContext = new Desktop.DesktopLaunchContext(

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using AiAssistant.Application.IO;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Exceptions;
 using AiAssistant.Core.ValueObjects;
@@ -21,6 +22,9 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
     private const string KeystoreReadyMarkerName = "keystore.ready";
     private const string LegacyStagedRestoreFileName = "restore-pending.zip";
     private const string PayloadDatabaseEntry = "database/aiassistant.enc.db";
+
+    /// <summary>Suffix of the directory that holds the pre-restore contents while a swap is in flight.</summary>
+    private const string RestoreRollbackSuffix = ".restore-rollback";
 
     public async Task InitializeAsync(CancellationToken ct)
     {
@@ -89,11 +93,8 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
             Directory.CreateDirectory(parent);
         }
 
-        if (File.Exists(destinationPath))
-        {
-            File.Delete(destinationPath);
-        }
-
+        // 不在这里删除已有备份：备份失败时旧备份是用户唯一的数据救命路径。
+        // 新备份先写同目录临时文件，成功后原子替换。
         var tempDir = CreateTempDirectory("aiassistant-backup");
         try
         {
@@ -112,6 +113,10 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
             try
             {
                 var payloadZip = Path.Combine(tempDir, "payload.zip");
+                // 先建空文件并收紧权限，再写入：若等 ZipArchive 写完再 chmod，明文 master.key
+                // 在整个压缩期间都会保持默认权限。
+                File.WriteAllBytes(payloadZip, []);
+                RestrictToCurrentUser(payloadZip, isDirectory: false);
                 await using (var payloadStream = new FileStream(
                                  payloadZip,
                                  FileMode.Create,
@@ -127,13 +132,15 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
                 }
 
                 RestrictToCurrentUser(payloadZip, isDirectory: false);
+                var stagingPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
                 try
                 {
-                    await PortableBackupArchive.WriteAsync(destinationPath, backupKey, payloadZip, ct);
+                    await PortableBackupArchive.WriteAsync(stagingPath, backupKey, payloadZip, ct);
+                    File.Move(stagingPath, destinationPath, overwrite: true);
                 }
                 catch
                 {
-                    TryDeleteFile(destinationPath);
+                    TryDeleteFile(stagingPath);
                     throw;
                 }
             }
@@ -159,7 +166,7 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
                     throw new StorageIntegrityException("Failed to commit the staged restore.");
                 }
 
-                if (!ApplyStagedRestoreCore(ct))
+                if (!await ApplyStagedRestoreCoreAsync(ct))
                 {
                     throw new StorageIntegrityException("Failed to apply the staged restore.");
                 }
@@ -210,7 +217,7 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
                 var stagedDb = Path.Combine(stagingDir, PayloadDatabaseEntry);
                 Directory.CreateDirectory(Path.GetDirectoryName(stagedDb)!);
                 File.Copy(extractedDb, stagedDb, overwrite: true);
-                ReplaceDirectoryContents(Path.Combine(tempDir, "media"), Path.Combine(stagingDir, "media"));
+                CopyDirectoryIfPresent(Path.Combine(tempDir, "media"), Path.Combine(stagingDir, "media"));
 
                 // Bind the backup's master key to this machine's OS keystore. The staged keystore is
                 // swapped in together with the database, so the next start needs no backup key.
@@ -255,9 +262,9 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
     }
 
     public Task<bool> ApplyStagedRestoreAsync(CancellationToken ct) =>
-        Task.Run(() => ApplyStagedRestoreCore(ct), ct);
+        Task.Run(() => ApplyStagedRestoreCoreAsync(ct), ct);
 
-    private bool ApplyStagedRestoreCore(CancellationToken ct)
+    private async Task<bool> ApplyStagedRestoreCoreAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -278,39 +285,94 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
 
         // 覆盖前先留一份原库（含 WAL/SHM）用于回滚。旧 WAL 属于旧库，必须先移出再替换，
         // 否则 SQLite 会把旧日志重放到新库上；但只有在能回滚的前提下才允许删除它。
-        var rollbackDir = BackupCurrentDatabase(dbPath);
-        // 先把新库写到同目录临时文件，再用一次原子替换顶替：直接 Copy 到目标文件时，
-        // 磁盘写满会在中途留下半截数据库，回滚也救不回原库内容。
+        var rollbackDir = await BackupCurrentDatabaseAsync(dbPath, ct);
         var incoming = $"{dbPath}.restore-incoming";
+        var mediaDir = connectionFactory.Options.MediaDirectory;
+        var keystoreDir = connectionFactory.Options.KeyStoreDirectory;
+        string? mediaRollback = null;
+        string? keystoreRollback = null;
         try
         {
+            // 先把新库写到同目录临时文件，再用一次原子替换顶替：直接 Copy 到目标文件时，
+            // 磁盘写满会在中途留下半截数据库，回滚也救不回原库内容。
             File.Copy(stagedDb, incoming, overwrite: true);
             DeleteDatabaseSidecars(dbPath);
             File.Move(incoming, dbPath, overwrite: true);
+
+            // 媒体与密钥库随数据库一起换，且同样两阶段：先把现网目录整目录 rename 到 rollback，
+            // 复制失败时能逐字节还原。旧实现先 Directory.Delete(recursive) 再复制，
+            // 磁盘满或权限失败会让媒体不可逆丢失，而数据库已经指向新库。
+            mediaRollback = SwapDirectoryContents(Path.Combine(stagingDir, "media"), mediaDir);
+            var stagedKeystore = Path.Combine(stagingDir, "keystore");
+            if (Directory.Exists(stagedKeystore))
+            {
+                keystoreRollback = SwapDirectoryContents(stagedKeystore, keystoreDir);
+            }
         }
         catch
         {
             TryDeleteFile(incoming);
+            RollbackDirectory(mediaDir, mediaRollback);
+            RollbackDirectory(keystoreDir, keystoreRollback);
             RestoreCurrentDatabase(dbPath, rollbackDir);
             throw;
         }
-        finally
-        {
-            if (rollbackDir is not null)
-            {
-                TryDeleteDirectory(rollbackDir);
-            }
-        }
 
-        ReplaceDirectoryContents(Path.Combine(stagingDir, "media"), connectionFactory.Options.MediaDirectory);
-        var stagedKeystore = Path.Combine(stagingDir, "keystore");
-        if (Directory.Exists(stagedKeystore))
-        {
-            ReplaceDirectoryContents(stagedKeystore, connectionFactory.Options.KeyStoreDirectory);
-        }
-
+        TryDeleteDirectory(mediaRollback);
+        TryDeleteDirectory(keystoreRollback);
+        TryDeleteDirectory(rollbackDir);
         TryDeleteDirectory(stagingDir);
         return true;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="destinationDir"/> with the contents of <paramref name="sourceDir"/> in two
+    /// phases: the live directory is renamed aside first, so a failure while copying can put the original
+    /// back byte-for-byte. Returns the rollback directory (null when there was nothing to preserve).
+    /// </summary>
+    internal static string? SwapDirectoryContents(string? sourceDir, string destinationDir)
+    {
+        string? rollbackDir = null;
+        if (Directory.Exists(destinationDir))
+        {
+            rollbackDir = destinationDir + RestoreRollbackSuffix;
+            TryDeleteDirectory(rollbackDir);
+            Directory.Move(destinationDir, rollbackDir);
+        }
+
+        try
+        {
+            CopyDirectoryIfPresent(sourceDir, destinationDir);
+        }
+        catch
+        {
+            // Leave the destination absent rather than half-populated; the caller restores the rollback.
+            TryDeleteDirectory(destinationDir);
+            throw;
+        }
+
+        return rollbackDir;
+    }
+
+    internal static void RollbackDirectory(string destinationDir, string? rollbackDir)
+    {
+        if (rollbackDir is null)
+        {
+            return;
+        }
+
+        TryDeleteDirectory(destinationDir);
+        try
+        {
+            Directory.Move(rollbackDir, destinationDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The original contents stay in the rollback directory; report it instead of losing the path.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Storage.Sqlite.SqliteDatabaseMaintenanceService.RollbackDirectory",
+                ex);
+        }
     }
 
     public Task<bool> DiscardStagedRestoreAsync(CancellationToken ct)
@@ -336,35 +398,26 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         return path;
     }
 
-    private static void RestrictToCurrentUser(string path, bool isDirectory)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+    /// <summary>
+    /// Tightens a backup/restore temporary path to the current user. This is a security control, not a
+    /// nicety: the staging directory holds a plaintext master key inside <c>payload.zip</c> before it is
+    /// encrypted. Failing open would leave it readable by other local users on a multi-user machine, so
+    /// a failure aborts the operation instead of being swallowed.
+    /// </summary>
+    /// <summary>
+    /// Tightens a backup/restore temporary path to the current user. This is a security control, not a
+    /// nicety: the staging directory holds a plaintext master key inside <c>payload.zip</c> before it is
+    /// encrypted. Failing open would leave it readable by other local users on a multi-user machine, so
+    /// a failure aborts the operation instead of being swallowed.
+    /// </summary>
+    private static void RestrictToCurrentUser(string path, bool isDirectory) =>
+        UnixFilePermissions.RestrictToOwner(path, isDirectory, PermissionFailurePolicy.Throw);
 
-        try
-        {
-            File.SetUnixFileMode(
-                path,
-                isDirectory
-                    ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                    : UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-        catch (IOException)
-        {
-            // Best effort: the temporary directory is deleted as soon as the operation finishes.
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDeleteDirectory(string path)
+    private static void TryDeleteDirectory(string? path)
     {
         try
         {
-            if (Directory.Exists(path))
+            if (path is not null && Directory.Exists(path))
             {
                 Directory.Delete(path, recursive: true);
             }
@@ -441,8 +494,14 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         }
     }
 
-    /// <summary>Copies the live database and its WAL/SHM sidecars so a failed restore can be undone.</summary>
-    private string? BackupCurrentDatabase(string dbPath)
+    /// <summary>
+    /// Copies the live database so a failed restore can be undone. The WAL is checkpointed first:
+    /// copying the main file and the WAL as two independent operations can interleave with a write and
+    /// yield "old database + new WAL", which SQLite may open as corrupt — exactly when the rollback is
+    /// the only thing left. After a TRUNCATE checkpoint the main file is self-contained; the sidecars
+    /// are still copied when present so a busy checkpoint degrades to the previous best-effort copy.
+    /// </summary>
+    private async Task<string?> BackupCurrentDatabaseAsync(string dbPath, CancellationToken ct)
     {
         if (!File.Exists(dbPath))
         {
@@ -452,6 +511,22 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         var rollbackDir = Path.Combine(connectionFactory.Options.DataDirectory, "restore-rollback");
         TryDeleteDirectory(rollbackDir);
         Directory.CreateDirectory(rollbackDir);
+
+        try
+        {
+            await using var conn = await connectionFactory.OpenConnectionAsync(ct);
+            await using var checkpoint = conn.CreateCommand();
+            checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            await checkpoint.ExecuteNonQueryAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A busy or read-only store must not block the restore; fall back to copying the sidecars.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Storage.Sqlite.SqliteDatabaseMaintenanceService.BackupCurrentDatabaseAsync",
+                ex);
+        }
+
         File.Copy(dbPath, Path.Combine(rollbackDir, Path.GetFileName(dbPath)), overwrite: true);
         foreach (var suffix in new[] { "-wal", "-shm" })
         {
@@ -504,14 +579,13 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         }
     }
 
-    private static void ReplaceDirectoryContents(string sourceDir, string destinationDir)
+    /// <summary>
+    /// Copies <paramref name="sourceDir"/> into <paramref name="destinationDir"/>, creating an empty
+    /// destination when the source is absent so a backup without media still yields a valid tree.
+    /// </summary>
+    private static void CopyDirectoryIfPresent(string? sourceDir, string destinationDir)
     {
-        if (Directory.Exists(destinationDir))
-        {
-            Directory.Delete(destinationDir, recursive: true);
-        }
-
-        if (!Directory.Exists(sourceDir))
+        if (sourceDir is null || !Directory.Exists(sourceDir))
         {
             Directory.CreateDirectory(destinationDir);
             return;

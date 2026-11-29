@@ -34,12 +34,23 @@ public sealed partial class DataExportTabView : TabViewBase
 
     private async void OnCopyBackupKeyClick(object? sender, RoutedEventArgs e)
     {
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null || string.IsNullOrEmpty(BackupKeyBox.Text))
+        // async void 的异常不会回到调用方，会直接抛到 Dispatcher；剪贴板在 Wayland/X11
+        // 或窗口销毁期间失败是常见情况，必须就地兜住，否则整个应用退出。
+        try
         {
-            return;
-        }
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null || string.IsNullOrEmpty(BackupKeyBox.Text))
+            {
+                return;
+            }
 
-        await clipboard.SetTextAsync(BackupKeyBox.Text);
+            await clipboard.SetTextAsync(BackupKeyBox.Text);
+        }
+        catch (Exception ex)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.DataExportTabView.OnCopyBackupKeyClick",
+                ex);
+        }
     }
 }
