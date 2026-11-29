@@ -21,7 +21,7 @@ public sealed class ModelGatewayTests
         var audit = new InMemoryModelAuditSink();
         var gateway = new AuditedModelGateway(
             new RedactingModelGateway(inner, new SensitiveDataRedactor()),
-            audit);
+            audit, new SystemClock());
 
         var result = await gateway.CompleteAsync(
             new ModelCompletionRequest("system", "password=SuperSecret! 联系 test@example.com，今天完成架构评审"),

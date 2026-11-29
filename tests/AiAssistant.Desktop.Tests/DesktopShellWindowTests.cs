@@ -160,8 +160,8 @@ public sealed partial class DesktopViewModelTests
         var clock = new SystemClock();
         var reports = new ReportsViewModel(
             new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-            TempArtifactDirectory.CreatePath("reports-tz"));
-        var data = new DataManagementViewModel(new FakeDataDeletionService());
+            TempArtifactDirectory.CreatePath("reports-tz"), new SystemClock());
+        var data = new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock());
 
         Assert.NotNull(reports.SelectedDate);
         Assert.NotNull(data.SelectedDate);
@@ -182,15 +182,15 @@ public sealed partial class DesktopViewModelTests
             new FakeCapabilityProvider(),
             new FakeMaintenanceService(),
             coordinator,
-            new FakeReportJobQueue());
-        data = new DataManagementViewModel(new FakeDataDeletionService());
+            new FakeReportJobQueue(), new SystemClock());
+        data = new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock());
         return new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(repository, mediaStore, clock)),
             new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
-            new DiagnosticsViewModel(diagnostics),
+            new DiagnosticsViewModel(diagnostics, new SystemClock()),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("reports-ui")),
+                TempArtifactDirectory.CreatePath("reports-ui"), new SystemClock()),
             voice: null,
             voiceNavigation: null,
             search: null,

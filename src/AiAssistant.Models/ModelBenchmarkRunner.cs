@@ -71,10 +71,10 @@ public sealed record ModelBenchmarkReport(
 /// <summary>Fixed synthetic Chinese benchmark set; no personal activity data is included.</summary>
 public sealed class ModelBenchmarkRunner(
     IModelGateway model,
-    ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
-    IClock? clock = null)
+    IClock clock,
+    ModelEndpointTier tier = ModelEndpointTier.LocalOffline)
 {
-    private readonly IClock _clock = clock ?? new SystemClock();
+    private readonly IClock _clock = clock;
     public static IReadOnlyList<ModelBenchmarkCase> Cases { get; } =
     [
         new(

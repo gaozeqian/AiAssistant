@@ -40,10 +40,10 @@ public sealed class SplitChatEmbeddingGateway(
 }
 
 /// <summary>Explicit runtime consent for public-cloud use; configuration alone is never sufficient.</summary>
-public sealed class PublicCloudConsentGate(IClock? clock = null)
+public sealed class PublicCloudConsentGate(IClock clock)
 {
     private readonly Lock _sync = new();
-    private readonly IClock _clock = clock ?? new SystemClock();
+    private readonly IClock _clock = clock;
     private string? _confirmation;
     private DateTimeOffset? _confirmedAtUtc;
 

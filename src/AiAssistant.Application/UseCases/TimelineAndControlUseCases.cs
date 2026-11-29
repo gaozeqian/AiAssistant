@@ -136,12 +136,12 @@ public sealed class DiagnosticsUseCase(
     IDatabaseMaintenanceService maintenanceService,
     ICaptureCoordinator coordinator,
     IReportJobQueue jobQueue,
+    IClock clock,
     IRetentionService? retentionService = null,
     IDiagnosticLogReader? logReader = null,
     IModelGateway? modelGateway = null,
     IModelAuditSink? modelAuditSink = null,
     IModelCapabilityProber? modelCapabilityProber = null,
-    IClock? clock = null,
     IReportDocumentRenderer? documentRenderer = null)
 {
     private static readonly JsonSerializerOptions PreviewJsonOptions = new()
@@ -149,7 +149,7 @@ public sealed class DiagnosticsUseCase(
         WriteIndented = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
-    private readonly IClock _clock = clock ?? new SystemClock();
+    private readonly IClock _clock = clock ?? throw new ArgumentNullException(nameof(clock));
 
     public async Task<SystemDiagnosticsSnapshot> GetSnapshotAsync(CancellationToken ct = default)
     {

@@ -32,11 +32,11 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
     public SearchViewModel(
         EvidenceSearchUseCase search,
         string exportDirectory,
-        IClock? clock = null)
+        IClock clock)
     {
         _search = search ?? throw new ArgumentNullException(nameof(search));
         _exportDirectory = exportDirectory ?? throw new ArgumentNullException(nameof(exportDirectory));
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         var (from, to) = _search.DefaultRange();
         _fromDate = new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);

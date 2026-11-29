@@ -37,9 +37,10 @@ public sealed partial class DesktopViewModelTests
             new FakeMaintenanceService(),
             coordinator,
             new FakeReportJobQueue(),
+            new SystemClock(),
             retention,
             logs);
-        var viewModel = new DiagnosticsViewModel(useCase);
+        var viewModel = new DiagnosticsViewModel(useCase, new SystemClock());
 
         await viewModel.RefreshCommand.ExecuteAsync(null);
         Assert.Contains("安全擦除过期或超限媒体 3 个", viewModel.RetentionText);
@@ -133,9 +134,11 @@ public sealed partial class DesktopViewModelTests
             new FakeMaintenanceService(),
             new FakeCaptureCoordinator(),
             new FakeReportJobQueue(),
+            new SystemClock(),
             logReader: logs);
         var viewModel = new DiagnosticsViewModel(
             useCase,
+            new SystemClock(),
             exportDirectory: TempArtifactDirectory.CreatePath("diag-export"));
 
         Assert.False(viewModel.CanExportPreview);
@@ -159,8 +162,8 @@ public sealed partial class DesktopViewModelTests
             new FakeCapabilityProvider(),
             new FakeMaintenanceService(),
             new FakeCaptureCoordinator(),
-            queue);
-        var viewModel = new DiagnosticsViewModel(useCase);
+            queue, new SystemClock());
+        var viewModel = new DiagnosticsViewModel(useCase, new SystemClock());
 
         await viewModel.RefreshCommand.ExecuteAsync(null);
 
@@ -177,8 +180,9 @@ public sealed partial class DesktopViewModelTests
             new FakeMaintenanceService(),
             new FakeCaptureCoordinator(),
             new FakeReportJobQueue(),
+            new SystemClock(),
             logReader: new BulkDiagnosticLogReader());
-        var viewModel = new DiagnosticsViewModel(useCase);
+        var viewModel = new DiagnosticsViewModel(useCase, new SystemClock());
 
         await viewModel.RefreshCommand.ExecuteAsync(null);
 
@@ -204,15 +208,16 @@ public sealed partial class DesktopViewModelTests
                 new FakeMaintenanceService(),
                 coordinator,
                 new FakeReportJobQueue(),
-                logReader: new BulkDiagnosticLogReader()));
+                new SystemClock(),
+                logReader: new BulkDiagnosticLogReader()), new SystemClock());
         var shell = new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
             new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
             diagnostics,
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("diag-log-table")),
-            data: new DataManagementViewModel(new FakeDataDeletionService()));
+                TempArtifactDirectory.CreatePath("diag-log-table"), new SystemClock()),
+            data: new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock()));
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
@@ -258,7 +263,8 @@ public sealed partial class DesktopViewModelTests
                 new ActionCapabilityProvider(),
                 new FakeMaintenanceService(),
                 coordinator,
-                new TwentyJobsQueue()),
+                new TwentyJobsQueue(), new SystemClock()),
+                new SystemClock(),
             mcp: new ConfiguredMcpControl(),
             modelConfiguration: new ConfiguredModelsAdmin());
         var shell = new ShellViewModel(
@@ -267,8 +273,8 @@ public sealed partial class DesktopViewModelTests
             diagnostics,
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("diag-layout")),
-            data: new DataManagementViewModel(new FakeDataDeletionService()));
+                TempArtifactDirectory.CreatePath("diag-layout"), new SystemClock()),
+            data: new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock()));
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
@@ -348,7 +354,7 @@ public sealed partial class DesktopViewModelTests
             DateTimeOffset.UtcNow,
             CancellationToken.None);
         var exportDirectory = TempArtifactDirectory.CreatePath("reports");
-        var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock), exportDirectory);
+        var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock), exportDirectory, new SystemClock());
 
         await viewModel.InitializeAsync();
         Assert.True(viewModel.HasReport);
@@ -382,7 +388,7 @@ public sealed partial class DesktopViewModelTests
             DateTimeOffset.UtcNow,
             CancellationToken.None);
         var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock),
-            TempArtifactDirectory.CreatePath("reports-degraded"));
+            TempArtifactDirectory.CreatePath("reports-degraded"), new SystemClock());
 
         await viewModel.InitializeAsync();
 
@@ -409,7 +415,7 @@ public sealed partial class DesktopViewModelTests
             DateTimeOffset.UtcNow,
             CancellationToken.None);
         var viewModel = new ReportsViewModel(new ReportUseCase(new FakeReportJobQueue(), repository, clock),
-            TempArtifactDirectory.CreatePath("reports-healthy"));
+            TempArtifactDirectory.CreatePath("reports-healthy"), new SystemClock());
 
         await viewModel.InitializeAsync();
 
@@ -668,7 +674,7 @@ public sealed partial class DesktopViewModelTests
             Shell = new ShellViewModel(
                 new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), _clock)),
                 new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
-                new DiagnosticsViewModel(new DiagnosticsUseCase(new FakeCapabilityProvider(), new FakeMaintenanceService(), coordinator, new FakeReportJobQueue())),
+                new DiagnosticsViewModel(new DiagnosticsUseCase(new FakeCapabilityProvider(), new FakeMaintenanceService(), coordinator, new FakeReportJobQueue(), new SystemClock()), new SystemClock()),
                 Reports, data: Data);
         }
 
@@ -725,7 +731,7 @@ public sealed partial class DesktopViewModelTests
             CancellationToken.None);
         var viewModel = new ReportsViewModel(
             new ReportUseCase(new FakeReportJobQueue(), repository, clock),
-            TempArtifactDirectory.CreatePath("reports-standup-lowercase"));
+            TempArtifactDirectory.CreatePath("reports-standup-lowercase"), new SystemClock());
 
         await viewModel.InitializeAsync();
 
@@ -750,7 +756,7 @@ public sealed partial class DesktopViewModelTests
             CancellationToken.None);
         var viewModel = new ReportsViewModel(
             new ReportUseCase(new FakeReportJobQueue(), repository, new SystemClock()),
-            TempArtifactDirectory.CreatePath("reports-standup-empty"));
+            TempArtifactDirectory.CreatePath("reports-standup-empty"), new SystemClock());
 
         await viewModel.InitializeAsync();
 
@@ -765,6 +771,7 @@ public sealed partial class DesktopViewModelTests
         var viewModel = new ReportsViewModel(
             new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), new SystemClock()),
             TempArtifactDirectory.CreatePath("reports-schedule"),
+            new SystemClock(),
             scheduleSettings: new ReportScheduleSettingsUseCase(store));
 
         await viewModel.InitializeAsync();
@@ -819,6 +826,7 @@ public sealed partial class DesktopViewModelTests
     {
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: new RecordingMaintenanceService(),
             retention: new RecordingRetentionService(),
             retentionSettings: new RetentionSettingsUseCase(
@@ -855,6 +863,7 @@ public sealed partial class DesktopViewModelTests
     {
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             retention: new RecordingRetentionService(),
             retentionSettings: new RetentionSettingsUseCase(
                 new RecordingRetentionSettingsStore(RetentionSettings.Default)));
@@ -896,6 +905,7 @@ public sealed partial class DesktopViewModelTests
             "aiassistant-backup-progress.zip");
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: maintenance,
             retention: new RecordingRetentionService(),
             retentionSettings: new RetentionSettingsUseCase(
@@ -944,6 +954,7 @@ public sealed partial class DesktopViewModelTests
         var maintenance = new RecordingMaintenanceService { BackupGate = new TaskCompletionSource<bool>() };
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: maintenance,
             retention: new RecordingRetentionService(),
             retentionSettings: new RetentionSettingsUseCase(
@@ -990,6 +1001,7 @@ public sealed partial class DesktopViewModelTests
     {
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: new RecordingMaintenanceService(),
             retention: new RecordingRetentionService(),
             retentionSettings: new RetentionSettingsUseCase(
@@ -1041,6 +1053,7 @@ public sealed partial class DesktopViewModelTests
     {
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: new RecordingMaintenanceService())
         {
             SaveFilePicker = new FakeSaveFilePicker(Path.Combine(
@@ -1080,6 +1093,7 @@ public sealed partial class DesktopViewModelTests
     {
         var data = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: new RecordingMaintenanceService())
         {
             OpenFilePicker = new FakeOpenFilePicker(Path.Combine(
@@ -1123,6 +1137,7 @@ public sealed partial class DesktopViewModelTests
             "aiassistant-restore-test.zip");
         var viewModel = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             maintenance: maintenance)
         {
             SaveFilePicker = new FakeSaveFilePicker(backupPath),
@@ -1186,7 +1201,7 @@ public sealed partial class DesktopViewModelTests
         {
             StageRestoreFailure = new StorageAuthenticationException("Backup key is incorrect.")
         };
-        var viewModel = new DataManagementViewModel(new FakeDataDeletionService(), maintenance: maintenance)
+        var viewModel = new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock(), maintenance: maintenance)
         {
             OpenFilePicker = new FakeOpenFilePicker(Path.Combine(
                 TempArtifactDirectory.CreatePath("wrong-backup-key"),
@@ -1210,6 +1225,7 @@ public sealed partial class DesktopViewModelTests
         var store = new RecordingRetentionSettingsStore(RetentionSettings.Default);
         var viewModel = new DataManagementViewModel(
             new FakeDataDeletionService(),
+            new SystemClock(),
             retention: retention,
             retentionSettings: new RetentionSettingsUseCase(store));
 
@@ -1243,7 +1259,7 @@ public sealed partial class DesktopViewModelTests
     public Task DataManagement_RequiresTwoStepsBeforeDeleting() => RunInHeadlessSession(async () =>
     {
         var deletion = new FakeDataDeletionService();
-        var viewModel = new DataManagementViewModel(deletion);
+        var viewModel = new DataManagementViewModel(deletion, new SystemClock());
 
         await viewModel.DeleteDateCommand.ExecuteAsync(null);
         Assert.True(viewModel.HasPending);
@@ -1416,19 +1432,20 @@ public sealed partial class DesktopViewModelTests
             new FakeCapabilityProvider(),
             new FakeMaintenanceService(),
             coordinator,
-            new FakeReportJobQueue());
+            new FakeReportJobQueue(), new SystemClock());
         return new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(repository, new FakeMediaStore(), clock)),
             new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
-            new DiagnosticsViewModel(diagnostics),
+            new DiagnosticsViewModel(diagnostics, new SystemClock()),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
                 TempArtifactDirectory.CreatePath("reports-ui"),
+                new SystemClock(),
                 scheduleSettings: scheduleSettings),
             voice: voice,
             voiceNavigation: voiceNavigation,
             search: null,
-            data: data ?? new DataManagementViewModel(new FakeDataDeletionService()));
+            data: data ?? new DataManagementViewModel(new FakeDataDeletionService(), new SystemClock()));
     }
 
 

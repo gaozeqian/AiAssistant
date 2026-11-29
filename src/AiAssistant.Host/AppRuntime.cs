@@ -304,8 +304,8 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<IModelGateway>(),
             provider.GetRequiredService<ITextRedactor>(),
             provider.GetRequiredService<ILogger<ActivityRangeReportService>>(),
-            configuration.Policy.DefaultTier,
             provider.GetRequiredService<IClock>(),
+            configuration.Policy.DefaultTier,
             provider.GetRequiredService<ReportGenerationOptions>()));
         services.AddSingleton<IReportRasterizer, SkiaReportRasterizer>();
         services.AddSingleton<IReportDocumentRenderer, SkiaReportDocumentRenderer>();
@@ -446,10 +446,10 @@ public sealed class AppRuntime : IAsyncDisposable
             new CaptureControlViewModel(_services.GetRequiredService<CaptureControlUseCase>()),
             new DiagnosticsViewModel(
                 _services.GetRequiredService<DiagnosticsUseCase>(),
+                Services.Clock,
                 _services.GetRequiredService<ILocalMcpControl>(),
                 Path.Combine(_dataDirectory, "reports"),
-                _services.GetRequiredService<IModelConfigurationAdmin>(),
-                Services.Clock),
+                _services.GetRequiredService<IModelConfigurationAdmin>()),
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),

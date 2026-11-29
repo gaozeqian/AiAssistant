@@ -1,3 +1,4 @@
+using AiAssistant.Application.Ports;
 using AiAssistant.Core.Configuration;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Platform.Linux.PipeWire;
@@ -110,6 +111,7 @@ public sealed class PipeWireTests
     {
         using var stream = new PipeWireScreenCastStream(
             NullLogger<PipeWireScreenCastStream>.Instance,
+            new SystemClock(),
             TimeSpan.FromSeconds(1));
 
         Assert.NotEqual(CapabilityStatus.Supported, stream.Capability.Status);
@@ -145,6 +147,7 @@ public sealed class PipeWireTests
         using var remote = await client.OpenPipeWireRemoteAsync(session.SessionPath, CancellationToken.None);
         using var stream = new PipeWireScreenCastStream(
             NullLogger<PipeWireScreenCastStream>.Instance,
+            new SystemClock(),
             TimeSpan.FromMilliseconds(200));
 
         var started = stream.TryStart(

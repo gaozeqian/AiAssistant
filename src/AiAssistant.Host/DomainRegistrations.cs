@@ -274,8 +274,8 @@ internal static class DomainRegistrations
             documentStyle));
         services.AddSingleton(provider => new ModelBenchmarkRunner(
             provider.GetRequiredService<IModelGateway>(),
-            configuration.Policy.DefaultTier,
-            clock));
+            clock,
+            configuration.Policy.DefaultTier));
 
         // UI-saved schedule wins; environment variables only seed the first launch.
         var scheduleSettingsStore = new ReportScheduleSettingsStore(dataDirectory);

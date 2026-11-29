@@ -48,13 +48,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 
     public DiagnosticsViewModel(
         DiagnosticsUseCase diagnostics,
+        IClock clock,
         ILocalMcpControl? mcp = null,
         string? exportDirectory = null,
-        IModelConfigurationAdmin? modelConfiguration = null,
-        IClock? clock = null)
+        IModelConfigurationAdmin? modelConfiguration = null)
     {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _mcp = mcp;
         _exportDirectory = exportDirectory;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);

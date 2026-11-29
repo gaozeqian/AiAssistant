@@ -56,13 +56,13 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
 
     public DataManagementViewModel(
         IDataDeletionService deletion,
-        IClock? clock = null,
+        IClock clock,
         IDatabaseMaintenanceService? maintenance = null,
         IRetentionService? retention = null,
         RetentionSettingsUseCase? retentionSettings = null)
     {
         _deletion = deletion ?? throw new ArgumentNullException(nameof(deletion));
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _maintenance = maintenance;
         _retention = retention;
         _retentionSettings = retentionSettings;

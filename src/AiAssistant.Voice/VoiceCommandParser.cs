@@ -46,7 +46,7 @@ internal sealed class VoiceCommandParser
     private static readonly string[] NavigationPrefixes =
         ["打开", "查看", "显示", "进入", "切换到", "切到", "回到", "去"];
 
-    public static ParsedVoiceCommand Parse(string? transcript, IClock? clock = null)
+    public static ParsedVoiceCommand Parse(string? transcript, IClock clock)
     {
         var raw = transcript?.Trim() ?? string.Empty;
         var normalized = new string(raw.Where(ch => !char.IsWhiteSpace(ch) && !char.IsPunctuation(ch)).ToArray());
@@ -76,7 +76,7 @@ internal sealed class VoiceCommandParser
             return navigation;
         }
 
-        var today = DateOnly.FromDateTime((clock ?? new SystemClock()).LocalNow.LocalDateTime.Date);
+        var today = DateOnly.FromDateTime((clock).LocalNow.LocalDateTime.Date);
 
         if (Contains(normalized, "周报") && Contains(normalized, "生成", "写", "总结", "做", "出一"))
         {

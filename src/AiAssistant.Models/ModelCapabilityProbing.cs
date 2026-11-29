@@ -98,13 +98,13 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         IReadOnlyList<ModelProbeTarget> targets,
         ModelCapabilityCache cache,
         ILogger<ModelCapabilityProber> logger,
-        Func<ModelEndpointSettings, HttpClient>? clientFactory = null,
-        IClock? clock = null)
+        IClock clock,
+        Func<ModelEndpointSettings, HttpClient>? clientFactory = null)
     {
         _targets = targets;
         _cache = cache;
         _logger = logger;
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         foreach (var target in targets)
         {
             // Keyed by role: chat and embedding may share a tier but never an HttpClient.

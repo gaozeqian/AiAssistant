@@ -28,6 +28,7 @@ public sealed partial class DesktopViewModelTests
             new FakeMaintenanceService(),
             new FakeCaptureCoordinator(),
             new FakeReportJobQueue(),
+            new SystemClock(),
             documentRenderer: renderer);
         var preview = await useCase.BuildSanitizedExportPreviewAsync();
         var directory = TempArtifactDirectory.CreatePath("diag-export-all");

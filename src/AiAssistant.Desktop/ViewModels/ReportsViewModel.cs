@@ -31,14 +31,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable, IReportHos
     public ReportsViewModel(
         ReportUseCase reports,
         string exportDirectory,
-        IClock? clock = null,
+        IClock clock,
         ReportScheduleSettingsUseCase? scheduleSettings = null,
         RangeReportUseCase? range = null,
         WeeklyReportUseCase? weekly = null)
     {
         ArgumentNullException.ThrowIfNull(reports);
         _exportDirectory = exportDirectory ?? throw new ArgumentNullException(nameof(exportDirectory));
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         _selectedDate = _clock.LocalNow.Date;
 

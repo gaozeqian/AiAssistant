@@ -13,18 +13,23 @@ namespace AiAssistant.Voice.Tests;
 [Trait("Category", "Unit")]
 public sealed class VoiceCommandAndSessionTests
 {
+    /// <summary>解析器只关心「今天」是哪天；命令类型断言与具体日期无关，用固定时钟避免墙钟漂移。</summary>
+    private static readonly IClock ParserClock = new FakeClock();
+
+    private static ParsedVoiceCommand Parse(string transcript) => VoiceCommandParser.Parse(transcript, ParserClock);
+
     [Fact]
     public void Parser_MapsFixedCommands_AndMarksExitAsSensitive()
     {
-        Assert.Equal(VoiceCommandKind.GenerateReport, VoiceCommandParser.Parse("请生成今天的日报").Kind);
-        Assert.Equal(VoiceCommandKind.PauseCapture, VoiceCommandParser.Parse("暂停采集").Kind);
-        Assert.Equal(VoiceCommandKind.ResumeCapture, VoiceCommandParser.Parse("恢复记录").Kind);
-        Assert.Equal(VoiceCommandKind.OpenTimeline, VoiceCommandParser.Parse("打开时间线").Kind);
-        Assert.Equal(VoiceCommandKind.OpenReports, VoiceCommandParser.Parse("查看日报").Kind);
-        Assert.True(VoiceCommandParser.Parse("退出应用").RequiresConfirmation);
-        Assert.Equal(VoiceCommandKind.Confirm, VoiceCommandParser.Parse("确认").Kind);
-        Assert.Equal(VoiceCommandKind.Cancel, VoiceCommandParser.Parse("取消").Kind);
-        Assert.Equal(VoiceCommandKind.Unknown, VoiceCommandParser.Parse("今天天气怎么样").Kind);
+        Assert.Equal(VoiceCommandKind.GenerateReport, Parse("请生成今天的日报").Kind);
+        Assert.Equal(VoiceCommandKind.PauseCapture, Parse("暂停采集").Kind);
+        Assert.Equal(VoiceCommandKind.ResumeCapture, Parse("恢复记录").Kind);
+        Assert.Equal(VoiceCommandKind.OpenTimeline, Parse("打开时间线").Kind);
+        Assert.Equal(VoiceCommandKind.OpenReports, Parse("查看日报").Kind);
+        Assert.True(Parse("退出应用").RequiresConfirmation);
+        Assert.Equal(VoiceCommandKind.Confirm, Parse("确认").Kind);
+        Assert.Equal(VoiceCommandKind.Cancel, Parse("取消").Kind);
+        Assert.Equal(VoiceCommandKind.Unknown, Parse("今天天气怎么样").Kind);
     }
 
     [Fact]
@@ -41,51 +46,51 @@ public sealed class VoiceCommandAndSessionTests
             navigator,
             new FakeClock());
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("暂停采集"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("暂停采集"), CancellationToken.None);
         Assert.True(coordinator.IsPaused);
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("生成日报"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("生成日报"), CancellationToken.None);
         Assert.Single(reportQueue.Enqueued);
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开日报"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("打开日报"), CancellationToken.None);
         Assert.Contains(VoiceNavigationTarget.DailyReports, targets);
     }
 
     [Fact]
     public void Parser_OpensFreeFormQuestionOnlyAfterFixedTrigger()
     {
-        var asked = VoiceCommandParser.Parse("问一下昨天做了什么");
+        var asked = Parse("问一下昨天做了什么");
         Assert.Equal(VoiceCommandKind.AskQuestion, asked.Kind);
         Assert.Equal("昨天做了什么", asked.Question);
 
-        var searched = VoiceCommandParser.Parse("搜索迁移记录");
+        var searched = Parse("搜索迁移记录");
         Assert.Equal(VoiceCommandKind.AskQuestion, searched.Kind);
         Assert.Equal("迁移记录", searched.Question);
 
-        Assert.Equal(VoiceCommandKind.Unknown, VoiceCommandParser.Parse("问").Kind);
-        Assert.Equal(VoiceCommandKind.Unknown, VoiceCommandParser.Parse("今天天气怎么样").Kind);
-        Assert.Equal(VoiceCommandKind.PauseCapture, VoiceCommandParser.Parse("暂停采集").Kind);
+        Assert.Equal(VoiceCommandKind.Unknown, Parse("问").Kind);
+        Assert.Equal(VoiceCommandKind.Unknown, Parse("今天天气怎么样").Kind);
+        Assert.Equal(VoiceCommandKind.PauseCapture, Parse("暂停采集").Kind);
     }
 
     [Fact]
     public void Parser_CoversEveryCommonPageAndCaptureAction()
     {
-        Assert.Equal(VoiceCommandKind.OpenTimeline, VoiceCommandParser.Parse("打开时间线").Kind);
-        Assert.Equal(VoiceCommandKind.OpenSearch, VoiceCommandParser.Parse("打开检索").Kind);
-        Assert.Equal(VoiceCommandKind.OpenReports, VoiceCommandParser.Parse("查看日报").Kind);
-        Assert.Equal(VoiceCommandKind.OpenWeeklyReports, VoiceCommandParser.Parse("打开周报").Kind);
-        Assert.Equal(VoiceCommandKind.OpenCapture, VoiceCommandParser.Parse("打开隐私与控制").Kind);
-        Assert.Equal(VoiceCommandKind.OpenVoice, VoiceCommandParser.Parse("打开语音").Kind);
-        Assert.Equal(VoiceCommandKind.OpenData, VoiceCommandParser.Parse("打开数据与导出").Kind);
-        Assert.Equal(VoiceCommandKind.OpenDiagnostics, VoiceCommandParser.Parse("打开本地诊断").Kind);
+        Assert.Equal(VoiceCommandKind.OpenTimeline, Parse("打开时间线").Kind);
+        Assert.Equal(VoiceCommandKind.OpenSearch, Parse("打开检索").Kind);
+        Assert.Equal(VoiceCommandKind.OpenReports, Parse("查看日报").Kind);
+        Assert.Equal(VoiceCommandKind.OpenWeeklyReports, Parse("打开周报").Kind);
+        Assert.Equal(VoiceCommandKind.OpenCapture, Parse("打开隐私与控制").Kind);
+        Assert.Equal(VoiceCommandKind.OpenVoice, Parse("打开语音").Kind);
+        Assert.Equal(VoiceCommandKind.OpenData, Parse("打开数据与导出").Kind);
+        Assert.Equal(VoiceCommandKind.OpenDiagnostics, Parse("打开本地诊断").Kind);
 
-        Assert.Equal(VoiceCommandKind.CaptureSnapshot, VoiceCommandParser.Parse("立即采集").Kind);
-        Assert.Equal(VoiceCommandKind.CaptureSnapshot, VoiceCommandParser.Parse("截个屏").Kind);
-        Assert.Equal(VoiceCommandKind.PauseCapture, VoiceCommandParser.Parse("暂停一下").Kind);
-        Assert.Equal(VoiceCommandKind.ResumeCapture, VoiceCommandParser.Parse("继续").Kind);
+        Assert.Equal(VoiceCommandKind.CaptureSnapshot, Parse("立即采集").Kind);
+        Assert.Equal(VoiceCommandKind.CaptureSnapshot, Parse("截个屏").Kind);
+        Assert.Equal(VoiceCommandKind.PauseCapture, Parse("暂停一下").Kind);
+        Assert.Equal(VoiceCommandKind.ResumeCapture, Parse("继续").Kind);
 
         // "退出采集" is about the capture pump, not the application.
-        Assert.NotEqual(VoiceCommandKind.ExitApplication, VoiceCommandParser.Parse("退出采集").Kind);
+        Assert.NotEqual(VoiceCommandKind.ExitApplication, Parse("退出采集").Kind);
     }
 
     [Fact]
@@ -113,7 +118,7 @@ public sealed class VoiceCommandAndSessionTests
     [Fact]
     public void Parser_HelpListsTheSameCommandsTheParserAccepts()
     {
-        var help = VoiceCommandParser.Parse("你能做什么");
+        var help = Parse("你能做什么");
         Assert.Equal(VoiceCommandKind.Help, help.Kind);
         Assert.Contains("生成周报", help.Feedback, StringComparison.Ordinal);
 
@@ -135,13 +140,13 @@ public sealed class VoiceCommandAndSessionTests
             navigator,
             clock);
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开数据与导出"), CancellationToken.None);
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("打开诊断"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("打开数据与导出"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("打开诊断"), CancellationToken.None);
         Assert.Equal(
             new[] { VoiceNavigationTarget.Data, VoiceNavigationTarget.Diagnostics },
             navigator.Targets);
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("立即采集"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("立即采集"), CancellationToken.None);
         Assert.Equal(1, coordinator.SnapshotCount);
 
         _ = await router.ExecuteAsync(VoiceCommandParser.Parse("生成昨天的日报", clock), CancellationToken.None);
@@ -169,18 +174,18 @@ public sealed class VoiceCommandAndSessionTests
             new FakeClock());
 
         var alreadyRunning = await router.ExecuteAsync(
-            VoiceCommandParser.Parse("恢复采集"),
+            Parse("恢复采集"),
             CancellationToken.None);
         Assert.Contains("正在进行", alreadyRunning.Feedback, StringComparison.Ordinal);
 
-        _ = await router.ExecuteAsync(VoiceCommandParser.Parse("暂停采集"), CancellationToken.None);
+        _ = await router.ExecuteAsync(Parse("暂停采集"), CancellationToken.None);
         var alreadyPaused = await router.ExecuteAsync(
-            VoiceCommandParser.Parse("暂停采集"),
+            Parse("暂停采集"),
             CancellationToken.None);
         Assert.Contains("本来就是暂停", alreadyPaused.Feedback, StringComparison.Ordinal);
 
         var snapshotWhilePaused = await router.ExecuteAsync(
-            VoiceCommandParser.Parse("立即采集"),
+            Parse("立即采集"),
             CancellationToken.None);
         Assert.Contains("已暂停", snapshotWhilePaused.Feedback, StringComparison.Ordinal);
         Assert.Equal(0, coordinator.SnapshotCount);
@@ -217,7 +222,7 @@ public sealed class VoiceCommandAndSessionTests
             new EvidenceSearchUseCase(new FakeEvidenceSearch(evidence), new FakeAnswerer(answer), new FakeClock()));
 
         var outcome = await router.ExecuteAsync(
-            VoiceCommandParser.Parse("问一下迁移进展"),
+            Parse("问一下迁移进展"),
             CancellationToken.None);
 
         Assert.True(outcome.Handled);
@@ -434,7 +439,7 @@ public sealed class VoiceCommandAndSessionTests
         };
 
         var outcome = await router.ExecuteAsync(
-            VoiceCommandParser.Parse("问一下迁移进展"),
+            Parse("问一下迁移进展"),
             CancellationToken.None);
 
         Assert.True(outcome.Handled);

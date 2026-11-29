@@ -427,6 +427,7 @@ public sealed class MultiDaySoakTests : IDisposable
                 maintenance,
                 coordinator,
                 jobQueue,
+                new SystemClock(),
                 retention,
                 logProvider);
             var exportPreview = await diagnostics.BuildSanitizedExportPreviewAsync(ct);

@@ -212,9 +212,9 @@ public sealed class RedactingModelGateway(IModelGateway inner, ITextRedactor red
 public sealed class AuditedModelGateway(
     IModelGateway inner,
     IModelAuditSink auditSink,
-    IClock? clock = null) : IModelGateway
+    IClock clock) : IModelGateway
 {
-    private readonly IClock _clock = clock ?? new SystemClock();
+    private readonly IClock _clock = clock;
 
     public CapabilityState Capability => inner.Capability;
     public string ChatModelId => inner.ChatModelId;

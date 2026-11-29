@@ -20,7 +20,7 @@ internal sealed class McpRequestAuthenticator
     public McpRequestAuthenticator(McpServerOptions options, IClock clock)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _limiter = new SlidingWindowRateLimiter(options.MaxRequestsPerMinute);
     }
 

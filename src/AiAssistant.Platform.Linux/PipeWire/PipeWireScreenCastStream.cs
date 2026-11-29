@@ -41,12 +41,12 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
 
     public PipeWireScreenCastStream(
         ILogger<PipeWireScreenCastStream> logger,
-        TimeSpan? minFrameInterval = null,
-        IClock? clock = null)
+        IClock clock,
+        TimeSpan? minFrameInterval = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         _logger = logger;
-        _clock = clock ?? new SystemClock();
+        _clock = clock;
         _minFrameInterval = minFrameInterval ?? TimeSpan.FromSeconds(1);
         _frameProcessor = new PipeWireFrameProcessor(_minFrameInterval);
     }

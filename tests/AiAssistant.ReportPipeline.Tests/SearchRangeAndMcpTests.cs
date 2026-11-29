@@ -212,7 +212,7 @@ public sealed class RangeReportTests
             events,
             new ScriptedModelGateway("本周完成迁移方案评审，并补齐回滚步骤。"),
             new SensitiveDataRedactor(),
-            NullLogger<ActivityRangeReportService>.Instance);
+            NullLogger<ActivityRangeReportService>.Instance, new SystemClock());
 
         var report = await service.GenerateAsync(from, to, CancellationToken.None);
 
@@ -238,7 +238,7 @@ public sealed class RangeReportTests
             .ToArray();
         var model = new ScriptedModelGateway("一周摘要。");
         var service = new ActivityRangeReportService(new QueryableEventRepository(items), model,
-            new SensitiveDataRedactor(), NullLogger<ActivityRangeReportService>.Instance);
+            new SensitiveDataRedactor(), NullLogger<ActivityRangeReportService>.Instance, new SystemClock());
         var report = await service.GenerateAsync(new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 22), CancellationToken.None);
 
         Assert.Equal(10_002, report.TotalEvents);
@@ -267,6 +267,7 @@ public sealed class RangeReportTests
             model,
             new SensitiveDataRedactor(),
             NullLogger<ActivityRangeReportService>.Instance,
+            new SystemClock(),
             ModelEndpointTier.CorporateIntranet);
 
         var report = await service.GenerateAsync(
@@ -290,7 +291,7 @@ public sealed class RangeReportTests
             events,
             new ScriptedModelGateway("区间总结。"),
             new SensitiveDataRedactor(),
-            NullLogger<ActivityRangeReportService>.Instance);
+            NullLogger<ActivityRangeReportService>.Instance, new SystemClock());
         var report = await service.GenerateAsync(
             new DateOnly(2026, 11, 16),
             new DateOnly(2026, 11, 22),
@@ -525,7 +526,7 @@ public sealed class RangeReportTests
             events,
             new ScriptedModelGateway("unused", operational: false),
             new SensitiveDataRedactor(),
-            NullLogger<ActivityRangeReportService>.Instance);
+            NullLogger<ActivityRangeReportService>.Instance, new SystemClock());
 
         var report = await service.GenerateAsync(
             new DateOnly(2026, 11, 16),
@@ -547,7 +548,7 @@ public sealed class RangeReportTests
             new QueryableEventRepository([]),
             model,
             new SensitiveDataRedactor(),
-            NullLogger<ActivityRangeReportService>.Instance);
+            NullLogger<ActivityRangeReportService>.Instance, new SystemClock());
 
         var report = await service.GenerateAsync(
             new DateOnly(2026, 11, 16),

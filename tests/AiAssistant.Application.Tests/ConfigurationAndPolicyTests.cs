@@ -141,7 +141,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     public async Task PolicyGate_BlocksPublicCloudUntilExplicitConsent_AndCannotBeBypassed()
     {
         var inner = new RecordingGateway();
-        var consent = new PublicCloudConsentGate();
+        var consent = new PublicCloudConsentGate(new SystemClock());
         // schema 1/2 的遗留策略：schema 3 不会再产生 RequirePublicCloudConsent=true，
         // 但该分支仍必须拦住旧文件，所以单独构造策略来验证。
         var policy = new ModelPolicy(
@@ -238,6 +238,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
                    [new ModelProbeTarget(ModelEndpointRole.Chat, endpoint)],
                    cache,
                    NullLogger<ModelCapabilityProber>.Instance,
+                   new SystemClock(),
                    _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress }))
         {
             var first = Assert.Single(await prober.ProbeAllAsync(forceRefresh: false, CancellationToken.None));

@@ -75,7 +75,7 @@ public sealed class EmbeddingAndBenchmarkTests
     public async Task BenchmarkRunner_UsesConfiguredTier()
     {
         var model = new BenchmarkModel();
-        var runner = new ModelBenchmarkRunner(model, ModelEndpointTier.CorporateIntranet);
+        var runner = new ModelBenchmarkRunner(model, new SystemClock(), ModelEndpointTier.CorporateIntranet);
 
         var report = await runner.RunAsync(CancellationToken.None);
 
@@ -86,7 +86,7 @@ public sealed class EmbeddingAndBenchmarkTests
     [Fact]
     public async Task BenchmarkRunner_ScoresJsonComplianceAndExportsMarkdown()
     {
-        var report = await new ModelBenchmarkRunner(new BenchmarkModel()).RunAsync(CancellationToken.None);
+        var report = await new ModelBenchmarkRunner(new BenchmarkModel(), new SystemClock()).RunAsync(CancellationToken.None);
 
         Assert.Equal(3, report.Cases.Count);
         Assert.Equal(1.0, report.SuccessRate);

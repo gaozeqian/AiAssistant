@@ -13,8 +13,8 @@ public sealed class ActivityRangeReportService(
     IModelGateway model,
     ITextRedactor redactor,
     ILogger<ActivityRangeReportService> logger,
+    IClock clock,
     ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
-    IClock? clock = null,
     ReportGenerationOptions? options = null) : IRangeReportService
 {
     private readonly ReportGenerationOptions _options = options ?? new ReportGenerationOptions();
@@ -28,7 +28,7 @@ public sealed class ActivityRangeReportService(
             (fromDate, toDate) = (toDate, fromDate);
         }
 
-        var localToday = (clock ?? new SystemClock()).Now().LocalDate;
+        var localToday = (clock).Now().LocalDate;
         var snapshot = await events.ReadReportSnapshotAsync(fromDate, toDate, ct);
         return await GenerateAsync(fromDate, toDate, snapshot, ReportEvidenceStamp.From(snapshot, toDate, localToday), ct);
     }
@@ -103,7 +103,7 @@ public sealed class ActivityRangeReportService(
 
         var coverage = ReportCoverage.Measure(snapshot.Events, submitted, summarized, failed, skipped);
         var status = activity.Length == 0 ? ReportSummaryStatus.NoEvidence : degradedReason is null
-            ? ReportSummaryStatus.Complete : ReportSummaryStatus.Retryable((clock ?? new SystemClock()).UtcNow);
+            ? ReportSummaryStatus.Complete : ReportSummaryStatus.Retryable((clock).UtcNow);
         var markdown = BuildMarkdown(fromDate, toDate, overview, daily, eventsByDay, activity,
             modelId, degradedReason, evidence.IsPreview, coverage, batches.Length - selected.Length);
         // Redact the typed payload too: it feeds the desktop chart and the persisted/exported JSON.

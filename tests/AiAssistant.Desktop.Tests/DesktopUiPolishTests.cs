@@ -96,7 +96,7 @@ public sealed partial class DesktopViewModelTests
             0.5);
         var search = new SearchViewModel(
             new EvidenceSearchUseCase(new FakeEvidenceSearch(evidence), new FakeAnswerer(), clock),
-            TempArtifactDirectory.CreatePath("search-scroll"));
+            TempArtifactDirectory.CreatePath("search-scroll"), new SystemClock());
         using var shell = new ShellViewModel(
             timeline,
             new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
@@ -104,10 +104,10 @@ public sealed partial class DesktopViewModelTests
                 new FakeCapabilityProvider(),
                 new FakeMaintenanceService(),
                 new FakeCaptureCoordinator(),
-                new FakeReportJobQueue())),
+                new FakeReportJobQueue(), new SystemClock()), new SystemClock()),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("reports-scroll")),
+                TempArtifactDirectory.CreatePath("reports-scroll"), new SystemClock()),
             voice: null,
             voiceNavigation: null,
             search: search);
@@ -234,16 +234,16 @@ public sealed partial class DesktopViewModelTests
             "TestApp", "Synthetic test event", "结构化证据摘录", false, "keyword+vector", 0.5);
         var search = new SearchViewModel(
             new EvidenceSearchUseCase(new FakeEvidenceSearch(evidence), new FakeAnswerer(), clock),
-            TempArtifactDirectory.CreatePath("search-empty"));
+            TempArtifactDirectory.CreatePath("search-empty"), new SystemClock());
         using var shell = new ShellViewModel(
             timeline,
             new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
             new DiagnosticsViewModel(new DiagnosticsUseCase(
                 new FakeCapabilityProvider(), new FakeMaintenanceService(),
-                new FakeCaptureCoordinator(), new FakeReportJobQueue())),
+                new FakeCaptureCoordinator(), new FakeReportJobQueue(), new SystemClock()), new SystemClock()),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("reports-empty")),
+                TempArtifactDirectory.CreatePath("reports-empty"), new SystemClock()),
             voice: null, voiceNavigation: null, search: search);
 
         var window = new MainWindow { DataContext = shell };
