@@ -275,8 +275,9 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
         {
             await _connectionGate.WaitAsync(ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
+            // 关闭期间信号量可能已释放：直接丢弃这个连接，避免 fire-and-forget 任务以异常结束。
             client.Dispose();
             return;
         }

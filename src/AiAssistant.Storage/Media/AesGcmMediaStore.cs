@@ -265,6 +265,12 @@ public sealed class AesGcmMediaStore : IMediaStore
     }
 
     /// <summary>
+    /// relative_path 用 <see cref="Path.Combine(string,string)"/> 生成，Windows 上带反斜杠。
+    /// 备份是可移植的，跨平台恢复后必须按统一分隔符比较，否则每个文件都会被判成孤儿并删除。
+    /// </summary>
+    private static string NormalizeRelativePath(string value) => value.Replace('\\', '/');
+
+    /// <summary>
     /// Deletes blobs whose <c>content_refs</c> row is gone. Runs at startup so a crash between
     /// "commit the row deletion" and "erase the file" cannot leak disk forever.
     /// </summary>
@@ -284,7 +290,7 @@ public sealed class AesGcmMediaStore : IMediaStore
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                referenced.Add(reader.GetString(0));
+                referenced.Add(NormalizeRelativePath(reader.GetString(0)));
             }
         }
 
@@ -292,7 +298,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         foreach (var file in Directory.EnumerateFiles(mediaDirectory, "*.enc", SearchOption.AllDirectories))
         {
             ct.ThrowIfCancellationRequested();
-            if (referenced.Contains(Path.GetRelativePath(mediaDirectory, file)))
+            if (referenced.Contains(NormalizeRelativePath(Path.GetRelativePath(mediaDirectory, file))))
             {
                 continue;
             }

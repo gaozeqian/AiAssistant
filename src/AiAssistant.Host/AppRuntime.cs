@@ -44,10 +44,10 @@ public sealed class AppRuntime : IAsyncDisposable
     /// </summary>
     private async Task ProbeModelsAsync(CancellationToken ct)
     {
-        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        probeCts.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(3));
             var model = _services.GetRequiredService<IModelGateway>();
             _ = await model.ProbeAsync(probeCts.Token);
             var prober = _services.GetService<IModelCapabilityProber>();
@@ -405,6 +405,25 @@ public sealed class AppRuntime : IAsyncDisposable
         }
 
         await maintenance.InitializeAsync(ct);
+
+        // 上一次清理若在"提交行删除"与"擦除文件"之间崩溃，会留下没有任何行引用的 blob。
+        // 只在启动时收一遍：此时采集尚未开始，不存在"文件已写、行未提交"的窗口。
+        try
+        {
+            var orphanedBlobs = await _services.GetRequiredService<IMediaStore>().PurgeOrphansAsync(ct);
+            if (orphanedBlobs > 0)
+            {
+                _services.GetRequiredService<ILogger<AppRuntime>>().LogInformation(
+                    "Purged {Count} orphaned media blobs left by an interrupted cleanup.",
+                    orphanedBlobs);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _services.GetRequiredService<ILogger<AppRuntime>>().LogWarning(
+                "Orphan media sweep skipped after {ExceptionType}.", ex.GetType().Name);
+        }
+
         // 老库升级后 FTS 索引是空的：后台补建，不阻塞启动；补建完成前检索自动回退 LIKE。
         if (_services.GetService<IEventRepository>() is ISearchIndexMaintenance searchIndex)
         {

@@ -668,6 +668,53 @@ public sealed class EncryptedStorageTests : IDisposable
         Assert.DoesNotContain(id, await SearchAsync(repo, ts.LocalDate, "世界"));
     }
 
+    /// <summary>
+    /// 孤儿清扫有两个必须守住的性质：只删没有 content_refs 行指向的 .enc；跨平台恢复后
+    /// relative_path 可能是反斜杠（Windows 生成），不能因此把每个文件都判成孤儿。
+    /// </summary>
+    [Fact]
+    public async Task PurgeOrphans_DeletesOnlyUnreferenced_AndToleratesBackslashPaths()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        var dir = Path.Combine(_tempRoot, "orphans");
+        var keyStore = new StaticKeyStore(key);
+        var factory = new EncryptedSqliteConnectionFactory(new StorageOptions { DataDirectory = dir }, keyStore);
+        var mediaStore = new AesGcmMediaStore(factory, keyStore);
+        await new SqliteDatabaseMaintenanceService(factory).InitializeAsync(CancellationToken.None);
+
+        await mediaStore.PutAsync(
+            new ContentWriteRequest("cnt_keep", ContentKind.ScreenshotPng, "keep-me"u8.ToArray(), DateTimeOffset.UtcNow),
+            CancellationToken.None);
+
+        var mediaDir = factory.Options.MediaDirectory;
+        var orphanPath = Path.Combine(mediaDir, "20260101", "cnt_orphan.enc");
+        Directory.CreateDirectory(Path.GetDirectoryName(orphanPath)!);
+        await File.WriteAllBytesAsync(orphanPath, [1, 2, 3]);
+
+        Assert.Equal(1, await mediaStore.PurgeOrphansAsync(CancellationToken.None));
+        Assert.False(File.Exists(orphanPath));
+
+        string relativePath;
+        await using (var conn = await factory.OpenConnectionAsync(CancellationToken.None))
+        await using (var read = conn.CreateCommand())
+        {
+            read.CommandText = "SELECT relative_path FROM content_refs WHERE content_id = 'cnt_keep';";
+            relativePath = (string)(await read.ExecuteScalarAsync(CancellationToken.None))!;
+        }
+
+        // 模拟「Windows 上做的备份在 Linux 上恢复」：库里的分隔符是反斜杠。
+        await using (var conn = await factory.OpenConnectionAsync(CancellationToken.None))
+        await using (var update = conn.CreateCommand())
+        {
+            update.CommandText = "UPDATE content_refs SET relative_path = $p WHERE content_id = 'cnt_keep';";
+            update.Parameters.AddWithValue("$p", relativePath.Replace('/', '\\'));
+            await update.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(0, await mediaStore.PurgeOrphansAsync(CancellationToken.None));
+        Assert.True(File.Exists(Path.Combine(mediaDir, relativePath)));
+    }
+
     private static async Task<List<string>> SearchAsync(SqliteEventRepository repo, DateOnly date, string keyword)
     {
         var ids = new List<string>();
