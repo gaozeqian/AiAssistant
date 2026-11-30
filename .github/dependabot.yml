@@ -16,6 +16,14 @@ updates:
           - "xunit*"
           - "Microsoft.NET.Test.Sdk"
           - "coverlet.*"
+    ignore:
+      # 大版本升级需要人工评估（Avalonia 12→13、xunit 3→4 都会改变 API/测试宿主）。
+      - dependency-name: "Avalonia*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "xunit*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
     labels:
       - "dependencies"
       - "nuget"

@@ -96,6 +96,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: coverage-${{ matrix.rid }}
           path: artifacts/test-results/coverage/
           if-no-files-found: ignore
@@ -104,6 +105,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: soak-report-${{ matrix.rid }}
           path: artifacts/test-results/soak/*.md
           if-no-files-found: ignore
@@ -112,6 +114,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: benchmark-reports-${{ matrix.rid }}
           path: artifacts/test-results/benchmarks/*.md
           if-no-files-found: ignore
@@ -180,6 +183,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: package-${{ matrix.rid }}
           path: |
             artifacts/dist/**/*.zip
@@ -210,6 +214,7 @@ jobs:
       - name: Upload SBOM Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 14
           name: sbom-cyclonedx
           path: artifacts/dist/*/AiAssistant-*-sbom.cdx.json
 
@@ -231,3 +236,14 @@ jobs:
 
       - name: Verify clean-artifacts help (BSD/GNU compatible entry)
         run: bash tools/clean-artifacts.sh --help
+
+      - name: Verify source tree has no stray files
+        run: |
+          # CONTRIBUTING §7 的自检项：除 artifacts/ 与 .workbuddy-ai/ 之外不应有任何
+          # 未跟踪或被忽略的产物；已跟踪文件的意外修改同样在这里暴露。
+          unexpected="$(git status --ignored --porcelain | grep -v -E '^!! (artifacts|\.workbuddy-ai)/' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::source tree contains unexpected files:"
+            echo "$unexpected"
+            exit 1
+          fi

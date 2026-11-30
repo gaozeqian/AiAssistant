@@ -6,7 +6,7 @@
 
 | 工具 | 版本 | 用途 |
 |---|---|---|
-| .NET SDK | 10.0.x（`global.json` 固定，允许 11+ 前滚） | 全部 .NET 工程 |
+| .NET SDK | 10.0.x（`global.json` 固定，允许 10.0.4xx 前滚，不跨大版本） | 全部 .NET 工程 |
 | Python | 3.10+ | SBOM、deb 兜底、审计脚本 |
 | Swift / Xcode CLT | Swift 6.0+，仅 macOS | `native/AiAssistant.MacHelper` |
 | WiX | `dotnet tool restore` 后可用 | Windows MSI |

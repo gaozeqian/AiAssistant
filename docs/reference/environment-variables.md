@@ -1,8 +1,8 @@
 # 环境变量
 
-> **状态**：living ｜ **最后更新**：2026-11-27 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量或改默认值时
+> **状态**：living ｜ **最后更新**：2026-11-30 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量或改默认值时
 
-本文件是全部环境变量的唯一权威。代码只能通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，禁止字面量散落（审计 R9）。
+本文件是**产品运行时**环境变量的唯一权威；构建/发布期变量（签名、公证、打包输出、SBOM 时间戳）见 `docs/release/release-and-deployment.md`，不在此表。代码只能通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，禁止字面量散落（审计 R9）。
 
 ## 数据与路径
 

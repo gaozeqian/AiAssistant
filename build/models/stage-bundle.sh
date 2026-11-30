@@ -43,6 +43,8 @@ ARTIFACTS_ROOT="${AIASSISTANT_ARTIFACTS_ROOT:-$REPO_ROOT/artifacts}"
 MODELS="$ARTIFACTS_ROOT/cache/models"
 BUNDLE="$MODELS/bundle"
 WITH_WHISPER=0
+# 有意例外：本脚本只清理可重建的下载缓存（artifacts/cache/models），删除后重跑即可恢复，
+# 不属于 CONTRIBUTING §5 所指的"破坏性操作"，因此默认执行而不是 dry-run。
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
