@@ -33,13 +33,15 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
             Width * scale,
             Height * scale,
             SKColorType.Rgba8888,
-            SKAlphaType.Premul));
+            SKAlphaType.Premul))
+            ?? throw new InvalidOperationException("无法创建 PNG 渲染表面（内存不足）。");
         var canvas = surface.Canvas;
         canvas.Clear(Background);
         canvas.Scale(scale);
         Draw(canvas, report, vectorText: false);
         using var image = surface.Snapshot();
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100)
+            ?? throw new InvalidOperationException("PNG 编码失败（编码器不可用或内存不足）。");
         return data.ToArray();
     }
 
@@ -227,7 +229,19 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
     {
         if (!vectorText)
         {
-            canvas.DrawText(text, x, y, align, font, paint);
+            if (!HasMissingGlyphs(text, font))
+            {
+                canvas.DrawText(text, x, y, align, font, paint);
+                return;
+            }
+
+            DrawTextWithFallback(canvas, text, x, y, align, font, paint);
+            return;
+        }
+
+        if (HasMissingGlyphs(text, font))
+        {
+            DrawVectorTextWithFallback(canvas, text, x, y, align, font, paint);
             return;
         }
 
@@ -261,6 +275,126 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
             }
 
             offset += widths[index];
+        }
+
+        canvas.DrawPath(path, paint);
+    }
+
+    /// <summary>
+    /// 单个 <see cref="SKTypeface"/> 不含 emoji、韩文、扩展 B 区汉字时，DrawText 会画 .notdef
+    /// （豆腐块）。逐字符检查一次，只有确实缺字时才走回退路径，正常文本零额外开销。
+    /// </summary>
+    private static bool HasMissingGlyphs(string text, SKFont font)
+    {
+        foreach (var character in text)
+        {
+            if (!char.IsWhiteSpace(character) && font.Typeface.GetGlyph(character) == 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>按字符把文本切成「同一 typeface」的连续段，逐段用对应字体绘制。</summary>
+    private static void DrawTextWithFallback(
+        SKCanvas canvas,
+        string text,
+        float x,
+        float y,
+        SKTextAlign align,
+        SKFont font,
+        SKPaint paint)
+    {
+        var totalWidth = font.MeasureText(text, paint);
+        var cursor = align switch
+        {
+            SKTextAlign.Center => x - (totalWidth / 2),
+            SKTextAlign.Right => x - totalWidth,
+            _ => x
+        };
+
+        var runStart = 0;
+        var runTypeface = font.Typeface;
+        for (var index = 0; index <= text.Length; index++)
+        {
+            SKTypeface? nextTypeface = null;
+            if (index < text.Length)
+            {
+                var character = text[index];
+                nextTypeface = font.Typeface.GetGlyph(character) != 0
+                    ? font.Typeface
+                    : SKFontManager.Default.MatchCharacter(character) ?? font.Typeface;
+            }
+
+            if (index < text.Length && ReferenceEquals(nextTypeface, runTypeface))
+            {
+                continue;
+            }
+
+            if (index > runStart)
+            {
+                var run = text[runStart..index];
+                using var fallbackFont = ReferenceEquals(runTypeface, font.Typeface)
+                    ? null
+                    : new SKFont(runTypeface, font.Size) { Embolden = font.Embolden };
+                var drawFont = fallbackFont ?? font;
+                canvas.DrawText(run, cursor, y, SKTextAlign.Left, drawFont, paint);
+                cursor += drawFont.MeasureText(run, paint);
+            }
+
+            runStart = index;
+            runTypeface = nextTypeface ?? font.Typeface;
+        }
+    }
+
+    /// <summary>PDF 走字形轮廓，缺字时逐字符换用回退字体取轮廓。</summary>
+    private static void DrawVectorTextWithFallback(
+        SKCanvas canvas,
+        string text,
+        float x,
+        float y,
+        SKTextAlign align,
+        SKFont font,
+        SKPaint paint)
+    {
+        var totalWidth = font.MeasureText(text, paint);
+        var offset = align switch
+        {
+            SKTextAlign.Center => x - (totalWidth / 2),
+            SKTextAlign.Right => x - totalWidth,
+            _ => x
+        };
+
+        using var path = new SKPath();
+        foreach (var character in text)
+        {
+            var typeface = font.Typeface.GetGlyph(character) != 0
+                ? font.Typeface
+                : SKFontManager.Default.MatchCharacter(character) ?? font.Typeface;
+            using var fallbackFont = ReferenceEquals(typeface, font.Typeface)
+                ? null
+                : new SKFont(typeface, font.Size) { Embolden = font.Embolden };
+            var glyphFont = fallbackFont ?? font;
+            var glyphs = glyphFont.GetGlyphs(character.ToString());
+            if (glyphs.Length == 0)
+            {
+                continue;
+            }
+
+            using var glyphPath = glyphFont.GetGlyphPath(glyphs[0]);
+            if (glyphPath is not null)
+            {
+                // 重新解析轮廓，避免 PDF 后端把字形关联回源字体（与正常路径保持一致）。
+                using var detached = SKPath.ParseSvgPathData(glyphPath.ToSvgPathData());
+                if (detached is not null)
+                {
+                    path.AddPath(detached, offset, y);
+                }
+            }
+
+            offset += glyphFont.GetGlyphWidths(glyphs)[0];
         }
 
         canvas.DrawPath(path, paint);

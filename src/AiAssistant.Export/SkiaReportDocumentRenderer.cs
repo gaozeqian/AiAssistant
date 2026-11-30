@@ -25,6 +25,9 @@ public sealed class SkiaReportDocumentRenderer : IReportDocumentRenderer
     private const string MutedColor = "#475569";
     private const string FooterColor = "#94A3B8";
 
+    /// <summary>单张 PNG 的像素预算（约 400MB 的 RGBA 缓冲）。</summary>
+    private const long MaxPngPixels = 100_000_000;
+
     public string RenderSvg(ReportDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -59,11 +62,23 @@ public sealed class SkiaReportDocumentRenderer : IReportDocumentRenderer
         var pages = CreateLayout(document);
         const int scale = 2;
         var height = pages.Count * PageHeight;
+
+        // 一张 PNG 要把全部页面画进同一个 surface：20 页 = 95M 像素 ≈ 381MB，Snapshot 与
+        // Encode 再各复制一份。超过预算时给出明确错误，而不是让 SKSurface.Create 返回 null
+        // 后在 surface.Canvas 上抛 NRE。
+        var totalPixels = (long)PageWidth * scale * height * scale;
+        if (totalPixels > MaxPngPixels)
+        {
+            throw new InvalidOperationException(
+                $"文档共 {pages.Count} 页，渲染为单张 PNG 需要 {totalPixels:N0} 像素，超过 {MaxPngPixels:N0} 的上限；请改用 PDF 或 SVG 导出。");
+        }
+
         using var surface = SKSurface.Create(new SKImageInfo(
             PageWidth * scale,
             height * scale,
             SKColorType.Rgba8888,
-            SKAlphaType.Premul));
+            SKAlphaType.Premul))
+            ?? throw new InvalidOperationException("无法创建 PNG 渲染表面（内存不足）。");
         var canvas = surface.Canvas;
         canvas.Clear(SKColors.White);
         canvas.Scale(scale);
@@ -84,7 +99,8 @@ public sealed class SkiaReportDocumentRenderer : IReportDocumentRenderer
         }
 
         using var image = surface.Snapshot();
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100)
+            ?? throw new InvalidOperationException("PNG 编码失败（编码器不可用或内存不足）。");
         return data.ToArray();
     }
 

@@ -31,13 +31,13 @@ public static class PdfSharpReportRenderer
     {
         ArgumentNullException.ThrowIfNull(report);
         pdf = [];
-        if (!EnsureResolver())
-        {
-            return false;
-        }
-
         try
         {
+            if (!EnsureResolver())
+            {
+                return false;
+            }
+
             using var document = new PdfDocument();
             document.Info.Title = "AiAssistant 区间活动报告";
             document.Info.Creator = "AiAssistant";
@@ -88,7 +88,24 @@ public static class PdfSharpReportRenderer
             CultureInfo.InvariantCulture,
             $"共 {report.TotalEvents} 条事件 · 活跃约 {report.TotalActiveMinutes} 分钟 · 模型 {report.ModelId}{(report.Degraded ? "（统计模式）" : string.Empty)}");
 
+    /// <summary>
+    /// Font discovery must never throw: <see cref="FontPath"/> is a <see cref="Lazy{T}"/> with
+    /// ExecutionAndPublication, so an escaping exception would be cached and rethrown for the whole
+    /// process lifetime, turning a transient IO error into "PDF export always fails".
+    /// </summary>
     private static string? FindFont()
+    {
+        try
+        {
+            return FindFontCore();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static string? FindFontCore()
     {
         var configured = Environment.GetEnvironmentVariable(EnvironmentNames.PdfFontPath);
         if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
@@ -100,26 +117,32 @@ public static class PdfSharpReportRenderer
             ?
             [
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "simhei.ttf"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "Deng.ttf")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "Deng.ttf"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "msyh.ttc"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "simsun.ttc")
             ]
             : OperatingSystem.IsMacOS()
                 ?
                 [
                     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    "/Library/Fonts/Arial Unicode.ttf"
+                    "/Library/Fonts/Arial Unicode.ttf",
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/STHeiti Light.ttc"
                 ]
                 :
                 [
                     "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf",
                     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf",
                     "/usr/share/fonts/truetype/arphic/uming.ttf",
-                    "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf"
+                    "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
                 ];
 
         var explicitMatch = candidates.FirstOrDefault(path =>
             File.Exists(path) &&
             (path.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
-             path.EndsWith(".otf", StringComparison.OrdinalIgnoreCase)));
+             path.EndsWith(".otf", StringComparison.OrdinalIgnoreCase) ||
+             path.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase)));
         return explicitMatch ?? ScanForCjkTrueType();
     }
 
@@ -150,10 +173,19 @@ public static class PdfSharpReportRenderer
                 continue;
             }
 
-            IEnumerable<string> files;
+            // 中文/日文字体的主体是 .ttc 集合（NotoSansCJK-Regular.ttc、PingFang.ttc、msyh.ttc），
+            // 只枚举 *.ttf 会让 PDF 在主流 Linux/macOS 上永远找不到字体。
+            // 用 ToArray 立即物化：EnumerateFiles 是惰性的，IO 异常发生在 foreach 而不是调用处。
+            string[] files;
             try
             {
-                files = Directory.EnumerateFiles(root, "*.ttf", SearchOption.AllDirectories).Take(500);
+                files = Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories)
+                    .Where(path =>
+                        path.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
+                        path.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase) ||
+                        path.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
+                    .Take(500)
+                    .ToArray();
             }
             catch (IOException)
             {
