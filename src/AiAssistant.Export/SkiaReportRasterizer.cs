@@ -1,3 +1,4 @@
+using System.Text;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using SkiaSharp;
@@ -286,9 +287,9 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
     /// </summary>
     private static bool HasMissingGlyphs(string text, SKFont font)
     {
-        foreach (var character in text)
+        foreach (var rune in text.EnumerateRunes())
         {
-            if (!char.IsWhiteSpace(character) && font.Typeface.GetGlyph(character) == 0)
+            if (!Rune.IsWhiteSpace(rune) && font.Typeface.GetGlyph(rune.Value) == 0)
             {
                 return true;
             }
@@ -317,35 +318,41 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
 
         var runStart = 0;
         var runTypeface = font.Typeface;
-        for (var index = 0; index <= text.Length; index++)
+        var index = 0;
+        while (index < text.Length)
         {
-            SKTypeface? nextTypeface = null;
-            if (index < text.Length)
+            // 按 Rune 而不是 char 迭代：代理对（emoji 等）不能被拆成两个半个字符。
+            var rune = Rune.GetRuneAt(text, index);
+            var nextTypeface = font.Typeface.GetGlyph(rune.Value) != 0
+                ? font.Typeface
+                : SKFontManager.Default.MatchCharacter(rune.Value) ?? font.Typeface;
+
+            if (!ReferenceEquals(nextTypeface, runTypeface))
             {
-                var character = text[index];
-                nextTypeface = font.Typeface.GetGlyph(character) != 0
-                    ? font.Typeface
-                    : SKFontManager.Default.MatchCharacter(character) ?? font.Typeface;
+                DrawRun(runStart, index);
+                runStart = index;
+                runTypeface = nextTypeface;
             }
 
-            if (index < text.Length && ReferenceEquals(nextTypeface, runTypeface))
+            index += rune.Utf16SequenceLength;
+        }
+
+        DrawRun(runStart, text.Length);
+
+        void DrawRun(int start, int end)
+        {
+            if (end <= start)
             {
-                continue;
+                return;
             }
 
-            if (index > runStart)
-            {
-                var run = text[runStart..index];
-                using var fallbackFont = ReferenceEquals(runTypeface, font.Typeface)
-                    ? null
-                    : new SKFont(runTypeface, font.Size) { Embolden = font.Embolden };
-                var drawFont = fallbackFont ?? font;
-                canvas.DrawText(run, cursor, y, SKTextAlign.Left, drawFont, paint);
-                cursor += drawFont.MeasureText(run, paint);
-            }
-
-            runStart = index;
-            runTypeface = nextTypeface ?? font.Typeface;
+            var run = text[start..end];
+            using var fallbackFont = ReferenceEquals(runTypeface, font.Typeface)
+                ? null
+                : new SKFont(runTypeface, font.Size) { Embolden = font.Embolden };
+            var drawFont = fallbackFont ?? font;
+            canvas.DrawText(run, cursor, y, SKTextAlign.Left, drawFont, paint);
+            cursor += drawFont.MeasureText(run, paint);
         }
     }
 
@@ -368,16 +375,16 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
         };
 
         using var path = new SKPath();
-        foreach (var character in text)
+        foreach (var rune in text.EnumerateRunes())
         {
-            var typeface = font.Typeface.GetGlyph(character) != 0
+            var typeface = font.Typeface.GetGlyph(rune.Value) != 0
                 ? font.Typeface
-                : SKFontManager.Default.MatchCharacter(character) ?? font.Typeface;
+                : SKFontManager.Default.MatchCharacter(rune.Value) ?? font.Typeface;
             using var fallbackFont = ReferenceEquals(typeface, font.Typeface)
                 ? null
                 : new SKFont(typeface, font.Size) { Embolden = font.Embolden };
             var glyphFont = fallbackFont ?? font;
-            var glyphs = glyphFont.GetGlyphs(character.ToString());
+            var glyphs = glyphFont.GetGlyphs(rune.ToString());
             if (glyphs.Length == 0)
             {
                 continue;

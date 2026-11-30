@@ -220,7 +220,8 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
             error = ex.Message;
             _lastError = ex.GetType().Name;
             _logger.LogWarning("PipeWire ScreenCast stream start failed with {ExceptionType}.", ex.GetType().Name);
-            Stop();
+            // 调用方（TryStart）已持有 _lifecycleSync，这里直接走主体，避免依赖锁的重入语义。
+            StopCore();
             return false;
         }
     }
@@ -272,80 +273,86 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
     {
         lock (_lifecycleSync)
         {
-            var threadLoop = _threadLoop;
-            var stream = _stream;
-            var context = _context;
+            StopCore();
+        }
+    }
 
-            // 必须先停线程循环：pw_thread_loop_stop 会 join data-loop 线程，确保没有 OnProcess
-            // 仍在执行。反过来先清零句柄的话，正停在 ConsiderBuffer 里的回调会在 finally 中读到
-            // _stream == 0，把 NULL 传给 pw_stream_queue_buffer —— libpipewire 解引用即 SIGSEGV，
-            // 托管侧无法捕获。
-            if (threadLoop != IntPtr.Zero)
+    /// <summary>Stop 的主体。调用方必须已持有 <see cref="_lifecycleSync"/>。</summary>
+    private void StopCore()
+    {
+        var threadLoop = _threadLoop;
+        var stream = _stream;
+        var context = _context;
+
+        // 必须先停线程循环：pw_thread_loop_stop 会 join data-loop 线程，确保没有 OnProcess
+        // 仍在执行。反过来先清零句柄的话，正停在 ConsiderBuffer 里的回调会在 finally 中读到
+        // _stream == 0，把 NULL 传给 pw_stream_queue_buffer —— libpipewire 解引用即 SIGSEGV，
+        // 托管侧无法捕获。
+        if (threadLoop != IntPtr.Zero)
+        {
+            try
             {
-                try
-                {
-                    PipeWireNative.ThreadLoopStop(threadLoop);
-                }
-                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-                {
-                    // Library already unavailable; nothing left to stop.
-                    AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.PipeWire.PipeWireScreenCastStream.Stop", ex);
-                }
+                PipeWireNative.ThreadLoopStop(threadLoop);
             }
-
-            // 线程已 join，此后不再有回调，可以安全清零与销毁。
-            _threadLoop = IntPtr.Zero;
-            _stream = IntPtr.Zero;
-            _context = IntPtr.Zero;
-            _core = IntPtr.Zero;
-
-            if (stream != IntPtr.Zero)
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
-                PipeWireNative.StreamDestroy(stream);
+                // Library already unavailable; nothing left to stop.
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.PipeWire.PipeWireScreenCastStream.Stop", ex);
             }
+        }
 
-            if (context != IntPtr.Zero)
-            {
-                PipeWireNative.ContextDestroy(context);
-            }
+        // 线程已 join，此后不再有回调，可以安全清零与销毁。
+        _threadLoop = IntPtr.Zero;
+        _stream = IntPtr.Zero;
+        _context = IntPtr.Zero;
+        _core = IntPtr.Zero;
 
-            if (threadLoop != IntPtr.Zero)
-            {
-                PipeWireNative.ThreadLoopDestroy(threadLoop);
-            }
+        if (stream != IntPtr.Zero)
+        {
+            PipeWireNative.StreamDestroy(stream);
+        }
 
-            foreach (var handle in _pinnedHandles)
-            {
-                if (handle.IsAllocated)
-                {
-                    handle.Free();
-                }
-            }
+        if (context != IntPtr.Zero)
+        {
+            PipeWireNative.ContextDestroy(context);
+        }
 
-            _pinnedHandles.Clear();
-            if (_hookPointer != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(_hookPointer);
-                _hookPointer = IntPtr.Zero;
-            }
+        if (threadLoop != IntPtr.Zero)
+        {
+            PipeWireNative.ThreadLoopDestroy(threadLoop);
+        }
 
-            if (_eventsPointer != IntPtr.Zero)
+        foreach (var handle in _pinnedHandles)
+        {
+            if (handle.IsAllocated)
             {
-                Marshal.FreeHGlobal(_eventsPointer);
-                _eventsPointer = IntPtr.Zero;
+                handle.Free();
             }
+        }
 
-            if (_selfHandle.IsAllocated)
-            {
-                _selfHandle.Free();
-            }
+        _pinnedHandles.Clear();
+        if (_hookPointer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_hookPointer);
+            _hookPointer = IntPtr.Zero;
+        }
 
-            Volatile.Write(ref _streamState, PipeWireNative.StreamStateUnconnected);
-            lock (_sync)
-            {
-                _waiter?.TrySetResult(null);
-                _waiter = null;
-            }
+        if (_eventsPointer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_eventsPointer);
+            _eventsPointer = IntPtr.Zero;
+        }
+
+        if (_selfHandle.IsAllocated)
+        {
+            _selfHandle.Free();
+        }
+
+        Volatile.Write(ref _streamState, PipeWireNative.StreamStateUnconnected);
+        lock (_sync)
+        {
+            _waiter?.TrySetResult(null);
+            _waiter = null;
         }
     }
 

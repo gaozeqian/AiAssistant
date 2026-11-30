@@ -105,6 +105,11 @@ internal sealed class PipeWireFrameProcessor
 
         // MaxSize 是整个映射区长度，chunk.Offset 是区内偏移；上界必须是 MaxSize - Offset，
         // 否则 chunk.Size > MaxSize 时尾部会越过映射区，Marshal.Copy 的 AV 无法捕获。
+        if (chunk.Offset > int.MaxValue)
+        {
+            return false;
+        }
+
         var offset = (int)chunk.Offset;
         var available = spaData.MaxSize == 0
             ? (long)chunk.Size

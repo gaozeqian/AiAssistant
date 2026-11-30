@@ -47,8 +47,10 @@ public static class PdfSharpReportRenderer
             pdf = stream.ToArray();
             return pdf.Length > 0;
         }
-        catch (Exception ex) when (ex is PdfSharpException or IOException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // 这个方法的契约是「返回 false 让调用方回退到矢量版」。字体损坏、权限、
+            // PDFsharp 内部错误都应降级，而不是把异常抛给导出流程。
             return false;
         }
     }
@@ -68,7 +70,16 @@ public static class PdfSharpReportRenderer
                 return true;
             }
 
-            GlobalFontSettings.FontResolver = new SingleFontResolver(path);
+            try
+            {
+                GlobalFontSettings.FontResolver = new SingleFontResolver(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // 字体文件在 File.Exists 之后被删除/独占/损坏：视为没有可用字体，走矢量回退。
+                return false;
+            }
+
             _resolverInitialized = true;
             return true;
         }
@@ -99,8 +110,9 @@ public static class PdfSharpReportRenderer
         {
             return FindFontCore();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // 契约是「探测失败就当作没有可用字体」：任何异常都不能逃出去被 Lazy 缓存。
             return null;
         }
     }

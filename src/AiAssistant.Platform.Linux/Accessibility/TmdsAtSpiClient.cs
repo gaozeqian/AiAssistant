@@ -118,6 +118,12 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
             _lastErrorType = null;
             return activeFallback;
         }
+        catch (TimeoutException)
+        {
+            // 单个应用响应慢只跳过本次采集：总线本身没问题，标记连接失败会让所有应用
+            // 一起重连，反而放大故障。
+            return null;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             MarkConnectionFailure(ex);
@@ -155,6 +161,10 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
             var collection = new TextCollectionState();
             await CollectTextAsync(window.Reference, 0, collection, ct);
             return collection.Fragments.Count == 0 ? null : string.Join(" | ", collection.Fragments);
+        }
+        catch (TimeoutException)
+        {
+            return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
