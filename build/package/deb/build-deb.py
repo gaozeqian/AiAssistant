@@ -39,7 +39,7 @@ def add_tree(tar: tarfile.TarFile, root: str, arc_prefix: str, skip_debian: bool
             info.gname = "root"
             if info.isdir():
                 info.mode = 0o755
-            elif rel in ("usr/bin/aiassistant", "usr/lib/aiassistant/AiAssistant.Host"):
+            elif rel in ("usr/bin/aiassistant", "usr/lib/aiassistant/aiassistant"):
                 info.mode = 0o755
             else:
                 info.mode = 0o644

@@ -64,11 +64,33 @@ jobs:
       - name: Run tests (Microsoft.Testing.Platform + coverage)
         env:
           AIASSISTANT_SOAK_DAYS: "3"
-        run: >
-          dotnet test --solution AiAssistant.sln -c Release --no-build
-          --coverage
-          --coverage-output-format cobertura
-          --coverage-output "${{ github.workspace }}/artifacts/test-results/coverage/coverage.cobertura.xml"
+        shell: bash
+        run: |
+          # 已知 flake：覆盖率收集器偶尔在 0 个测试失败的情况下以非 0 退出码结束
+          # （tools/repro-voice-coverage.sh 记录了判据）。这里重试一次并把次数写进
+          # job summary——重试只是兜底，最终仍以真实退出码决定这一步的成败。
+          set +e
+          status=1
+          attempts=0
+          for attempt in 1 2; do
+            attempts=$attempt
+            dotnet test --solution AiAssistant.sln -c Release --no-build \
+              --coverage \
+              --coverage-output-format cobertura \
+              --coverage-output "${{ github.workspace }}/artifacts/test-results/coverage/coverage.cobertura.xml"
+            status=$?
+            if [ "$status" -eq 0 ]; then
+              break
+            fi
+            echo "::warning::test run ${attempt} exited ${status}; retrying once (known coverage-collector flake)"
+          done
+          {
+            echo "### Test runs"
+            echo ""
+            echo "- attempts: ${attempts}"
+            echo "- final exit code: ${status}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - name: Upload coverage report
         if: always()

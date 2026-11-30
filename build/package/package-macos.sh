@@ -109,7 +109,14 @@ if [[ "$REQUIRE_SIGN" -eq 1 ]]; then
     exit 1
   fi
   if [[ -z "$NOTARY_PROFILE" ]]; then
-    echo "warning: no notary profile supplied; self-signed build will not be notarized" >&2
+    if [[ "$DEV_SELF_SIGNED" -eq 1 ]]; then
+      echo "warning: dev self-signed build is not notarized" >&2
+    else
+      # 生产发布必须公证：文档承诺 notarytool 公证 + stapler 装订，缺失时静默跳过
+      # 会产出一个"签名通过但未公证"的包，Gatekeeper 仍会拦截。
+      echo "error: production --require-sign requires AIASSISTANT_NOTARY_PROFILE" >&2
+      exit 1
+    fi
   fi
 fi
 

@@ -11,7 +11,7 @@ on:
         description: "Explicitly build a DEVELOPER self-signed release (imports local trust roots)"
         type: boolean
         required: false
-        default: true
+        default: false
   push:
     tags:
       - "v*"
@@ -32,8 +32,42 @@ env:
   DEV_SELF_SIGNED: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.dev_self_signed }}
 
 jobs:
+  guard:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag and input must match VersionPrefix
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          prefix="$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' Directory.Build.props | head -1)"
+          if [ -z "$prefix" ]; then
+            echo "error: cannot read VersionPrefix from Directory.Build.props" >&2
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ]; then
+            expected="v$prefix"
+            actual="$REF_NAME"
+          else
+            expected="$prefix"
+            actual="$INPUT_VERSION"
+          fi
+          if [ "$actual" != "$expected" ]; then
+            # 版本不一致时 SBOM 会写到 dist/<VersionPrefix>/，而 publish 按 tag 取 dist/<tag>/，
+            # 复制失败让 release 在最后一步中断；在构建前拦下。
+            echo "error: release version '$actual' does not match VersionPrefix '$prefix'" >&2
+            exit 1
+          fi
+          echo "version $actual matches VersionPrefix"
+
   windows:
     name: Windows zip + MSI
+    needs: guard
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -125,6 +159,7 @@ jobs:
 
   macos:
     name: macOS pkg + zip
+    needs: guard
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -196,6 +231,10 @@ jobs:
             echo "Production release requires MACOS_DEVELOPER_ID secret." >&2
             exit 1
           fi
+          if [ -z "$AIASSISTANT_NOTARY_PROFILE" ]; then
+            echo "Production release requires MACOS_NOTARY_PROFILE secret." >&2
+            exit 1
+          fi
           bash build/package/package-macos.sh --version "$APP_VERSION" --require-sign
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -211,6 +250,7 @@ jobs:
 
   linux:
     name: Linux tar.gz + deb
+    needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
