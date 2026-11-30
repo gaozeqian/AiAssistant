@@ -193,6 +193,9 @@ public sealed class SherpaOnnxWakeWordDetector : IWakeWordDetector
 
     private KeywordSpotter GetSpotter()
     {
+        // 调用点已在 _sync 内；在这里再判一次，避免并发 Accept 在 Dispose 之后重建
+        // 一个永不释放的原生 spotter。
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_spotter is not null)
         {
             return _spotter;
@@ -225,6 +228,9 @@ public sealed class SherpaOnnxTtsService : ITtsService
     private OfflineTts? _tts;
     private string? _errorType;
     private bool _disposed;
+
+    /// <summary>关闭时等待在途合成的上限；超时则把句柄留给进程退出。</summary>
+    private static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(5);
 
     public SherpaOnnxTtsService(
         SherpaVoiceOptions options,
@@ -298,21 +304,38 @@ public sealed class SherpaOnnxTtsService : ITtsService
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        if (_disposed)
         {
-            _disposed = true;
+            return;
+        }
+
+        _disposed = true;
+
+        // 同 ASR：超时后 worker 仍可能在 GenerateWithConfig 里，先取得 gate 独占再释放。
+        if (!await _gate.WaitAsync(ShutdownGrace).ConfigureAwait(false))
+        {
+            _logger.LogWarning(
+                "sherpa-onnx TTS dispose timed out after {Seconds}s waiting for an in-flight synthesis; leaving the native handle to process exit.",
+                ShutdownGrace.TotalSeconds);
+            return;
+        }
+
+        try
+        {
             if (_tts is IDisposable disposable)
             {
                 disposable.Dispose();
             }
 
             _tts = null;
+        }
+        finally
+        {
+            _gate.Release();
             _gate.Dispose();
         }
-
-        return ValueTask.CompletedTask;
     }
 
     private OfflineTts GetTts()

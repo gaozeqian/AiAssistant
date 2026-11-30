@@ -37,7 +37,10 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
     private int _streamState = PipeWireNative.StreamStateUnconnected;
     private DateTimeOffset _lastCopiedAt = DateTimeOffset.MinValue;
     private string? _lastError;
-    private bool _disposed;
+    private int _disposed;
+
+    /// <summary>串行化 TryStart 与 Stop：两者都会改写同一组非托管句柄。</summary>
+    private readonly Lock _lifecycleSync = new();
 
     public PipeWireScreenCastStream(
         ILogger<PipeWireScreenCastStream> logger,
@@ -92,8 +95,25 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
         int fallbackHeight,
         out string? error)
     {
+        // 与 Stop 串行化：两者都会改写 _threadLoop/_stream/_context。ResetStreamAsync 在
+        // _streamGate 之外调用 Stop，而 EnsurePipeWireStartedAsync 在锁内调用本方法，两个锁
+        // 不是同一把，因此必须在对象内部再串一层。
+        lock (_lifecycleSync)
+        {
+            return TryStartCore(remote, targetSerial, targetNodeId, fallbackWidth, fallbackHeight, out error);
+        }
+    }
+
+    private bool TryStartCore(
+        SafeFileHandle remote,
+        uint? targetSerial,
+        uint targetNodeId,
+        int fallbackWidth,
+        int fallbackHeight,
+        out string? error)
+    {
         ArgumentNullException.ThrowIfNull(remote);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         error = null;
         if (remote.IsInvalid || remote.IsClosed)
         {
@@ -208,7 +228,7 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
     /// <summary>Returns the freshest frame, waiting up to <paramref name="timeout"/> for the next one.</summary>
     public async Task<PipeWireFrame?> CaptureAsync(TimeSpan maxFrameAge, TimeSpan timeout, CancellationToken ct)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         PipeWireFrame? latest;
         lock (_sync)
         {
@@ -250,84 +270,94 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
 
     public void Stop()
     {
-        var threadLoop = _threadLoop;
-        var stream = _stream;
-        var context = _context;
-        _threadLoop = IntPtr.Zero;
-        _stream = IntPtr.Zero;
-        _context = IntPtr.Zero;
-        _core = IntPtr.Zero;
-
-        if (threadLoop != IntPtr.Zero)
+        lock (_lifecycleSync)
         {
-            try
+            var threadLoop = _threadLoop;
+            var stream = _stream;
+            var context = _context;
+
+            // 必须先停线程循环：pw_thread_loop_stop 会 join data-loop 线程，确保没有 OnProcess
+            // 仍在执行。反过来先清零句柄的话，正停在 ConsiderBuffer 里的回调会在 finally 中读到
+            // _stream == 0，把 NULL 传给 pw_stream_queue_buffer —— libpipewire 解引用即 SIGSEGV，
+            // 托管侧无法捕获。
+            if (threadLoop != IntPtr.Zero)
             {
-                PipeWireNative.ThreadLoopStop(threadLoop);
+                try
+                {
+                    PipeWireNative.ThreadLoopStop(threadLoop);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+                {
+                    // Library already unavailable; nothing left to stop.
+                    AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.PipeWire.PipeWireScreenCastStream.Stop", ex);
+                }
             }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+
+            // 线程已 join，此后不再有回调，可以安全清零与销毁。
+            _threadLoop = IntPtr.Zero;
+            _stream = IntPtr.Zero;
+            _context = IntPtr.Zero;
+            _core = IntPtr.Zero;
+
+            if (stream != IntPtr.Zero)
             {
-                // Library already unavailable; nothing left to stop.
-                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.PipeWire.PipeWireScreenCastStream.Stop", ex);
+                PipeWireNative.StreamDestroy(stream);
             }
-        }
 
-        if (stream != IntPtr.Zero)
-        {
-            PipeWireNative.StreamDestroy(stream);
-        }
-
-        if (context != IntPtr.Zero)
-        {
-            PipeWireNative.ContextDestroy(context);
-        }
-
-        if (threadLoop != IntPtr.Zero)
-        {
-            PipeWireNative.ThreadLoopDestroy(threadLoop);
-        }
-
-        foreach (var handle in _pinnedHandles)
-        {
-            if (handle.IsAllocated)
+            if (context != IntPtr.Zero)
             {
-                handle.Free();
+                PipeWireNative.ContextDestroy(context);
             }
-        }
 
-        _pinnedHandles.Clear();
-        if (_hookPointer != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_hookPointer);
-            _hookPointer = IntPtr.Zero;
-        }
+            if (threadLoop != IntPtr.Zero)
+            {
+                PipeWireNative.ThreadLoopDestroy(threadLoop);
+            }
 
-        if (_eventsPointer != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_eventsPointer);
-            _eventsPointer = IntPtr.Zero;
-        }
+            foreach (var handle in _pinnedHandles)
+            {
+                if (handle.IsAllocated)
+                {
+                    handle.Free();
+                }
+            }
 
-        if (_selfHandle.IsAllocated)
-        {
-            _selfHandle.Free();
-        }
+            _pinnedHandles.Clear();
+            if (_hookPointer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_hookPointer);
+                _hookPointer = IntPtr.Zero;
+            }
 
-        Volatile.Write(ref _streamState, PipeWireNative.StreamStateUnconnected);
-        lock (_sync)
-        {
-            _waiter?.TrySetResult(null);
-            _waiter = null;
+            if (_eventsPointer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_eventsPointer);
+                _eventsPointer = IntPtr.Zero;
+            }
+
+            if (_selfHandle.IsAllocated)
+            {
+                _selfHandle.Free();
+            }
+
+            Volatile.Write(ref _streamState, PipeWireNative.StreamStateUnconnected);
+            lock (_sync)
+            {
+                _waiter?.TrySetResult(null);
+                _waiter = null;
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        // 并发 Dispose（DI 关闭与 WaylandScreenCapture.DisposeAsync 同时发生）只能有一个执行
+        // Stop；否则两线程会各自 ThreadLoopDestroy/ContextDestroy 同一组句柄 → double free。
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         Stop();
     }
 

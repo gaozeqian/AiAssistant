@@ -35,6 +35,12 @@ public interface IAtSpiAccessibilityClient : IAsyncDisposable
 /// </summary>
 public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
 {
+    /// <summary>
+    /// 单次 AT-SPI 调用的上限。被观察应用在自己的主线程响应 a11y 请求，一个卡死的 GTK
+    /// 应用会让 GetChildren 永不返回；不设上限就等于把整个窗口采集挂在它身上。
+    /// </summary>
+    private static readonly TimeSpan AtSpiCallTimeout = TimeSpan.FromSeconds(2);
+
     private const string AccessibleInterface = "org.a11y.atspi.Accessible";
     private const string TextInterface = "org.a11y.atspi.Text";
     private const string PropertiesInterface = "org.freedesktop.DBus.Properties";
@@ -337,10 +343,20 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
             request = writer.CreateMessage();
         }
 
-        return await connection.CallMethodAsync(
-            request,
-            (Message message, object? _) => read(message.GetBodyReader()),
-            null).WaitAsync(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(AtSpiCallTimeout);
+        try
+        {
+            return await connection.CallMethodAsync(
+                request,
+                (Message message, object? _) => read(message.GetBodyReader()),
+                null).WaitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"AT-SPI call {member} timed out after {AtSpiCallTimeout.TotalSeconds:0.#}s.");
+        }
     }
 
     private static List<AtSpiAccessibleObject> ReadChildren(Reader reader)

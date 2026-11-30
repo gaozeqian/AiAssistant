@@ -10,6 +10,9 @@ namespace AiAssistant.Platform.Linux.PipeWire;
 /// </summary>
 internal sealed class PipeWireFrameProcessor
 {
+    /// <summary>单帧拷贝上限，避免畸形 chunk.Size 触发超大分配。</summary>
+    private const long MaxFrameBytes = 512L * 1024 * 1024;
+
     private readonly TimeSpan _minFrameInterval;
     private DateTimeOffset _lastCopiedAt = DateTimeOffset.MinValue;
 
@@ -100,9 +103,20 @@ internal sealed class PipeWireFrameProcessor
             return false;
         }
 
-        var size = (int)Math.Min(chunk.Size, spaData.MaxSize == 0 ? chunk.Size : spaData.MaxSize);
+        // MaxSize 是整个映射区长度，chunk.Offset 是区内偏移；上界必须是 MaxSize - Offset，
+        // 否则 chunk.Size > MaxSize 时尾部会越过映射区，Marshal.Copy 的 AV 无法捕获。
+        var offset = (int)chunk.Offset;
+        var available = spaData.MaxSize == 0
+            ? (long)chunk.Size
+            : Math.Max(0L, (long)spaData.MaxSize - offset);
+        var size = (int)Math.Min(Math.Min(chunk.Size, available), MaxFrameBytes);
+        if (size <= 0)
+        {
+            return false;
+        }
+
         var source = new byte[size];
-        Marshal.Copy(IntPtr.Add(spaData.Data, (int)chunk.Offset), source, 0, size);
+        Marshal.Copy(IntPtr.Add(spaData.Data, offset), source, 0, size);
         if (!PipeWireFrameConverter.TryConvertToBgra32(source, width, height, chunk.Stride, format, out var bgra) ||
             bgra is null)
         {

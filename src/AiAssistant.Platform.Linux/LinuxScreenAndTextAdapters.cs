@@ -170,10 +170,12 @@ public sealed class WaylandScreenCapture(
 
     private async Task ResetStreamAsync()
     {
-        pipeWireStream?.Stop();
+        // Stop 必须与 EnsurePipeWireStartedAsync 的 TryStart 串行：两者改写同一组句柄，
+        // 在锁外调用会与启动路径竞争（句柄泄漏，或触发 PipeWireScreenCastStream 的 NULL 路径）。
         await _streamGate.WaitAsync();
         try
         {
+            pipeWireStream?.Stop();
             _streamStarted = false;
         }
         finally

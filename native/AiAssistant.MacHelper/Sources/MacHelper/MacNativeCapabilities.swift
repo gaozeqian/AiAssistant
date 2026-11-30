@@ -78,13 +78,18 @@ enum MacNativeCapabilities {
             var focusedWinRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWinRef) == .success,
                let winObj = focusedWinRef {
+                // Copy 出参是 +1 引用，Swift 不会为 out 参数插入 release。
+                defer { CFRelease(winObj) }
                 // CFTypeRef returned by kAXFocusedWindowAttribute is an AXUIElement
                 let winElement = unsafeBitCast(winObj, to: AXUIElement.self)
                 var titleRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(winElement, kAXTitleAttribute as CFString, &titleRef) == .success,
-                   let title = titleRef as? String,
-                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    windowTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                   let titleValue = titleRef {
+                    defer { CFRelease(titleValue) }
+                    if let title = titleValue as? String,
+                       !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        windowTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
                 }
             }
         } else {
@@ -237,6 +242,7 @@ enum MacNativeCapabilities {
             var focusedWinRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWinRef) == .success,
                let winObj = focusedWinRef {
+                defer { CFRelease(winObj) }
                 let winElement = unsafeBitCast(winObj, to: AXUIElement.self)
                 var fragments: [String] = []
                 var visited = 0
@@ -299,14 +305,24 @@ enum MacNativeCapabilities {
         visited += 1
 
         var roleRef: CFTypeRef?
-        let role = (AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success)
-            ? (roleRef as? String ?? "")
-            : ""
+        let role: String
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           let roleValue = roleRef {
+            defer { CFRelease(roleValue) }
+            role = roleValue as? String ?? ""
+        } else {
+            role = ""
+        }
 
         var subroleRef: CFTypeRef?
-        let subrole = (AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success)
-            ? (subroleRef as? String ?? "")
-            : ""
+        let subrole: String
+        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+           let subroleValue = subroleRef {
+            defer { CFRelease(subroleValue) }
+            subrole = subroleValue as? String ?? ""
+        } else {
+            subrole = ""
+        }
 
         // Privacy boundary: NEVER inspect password or secure text fields!
         if role == "AXSecureTextField" || subrole == (kAXSecureTextFieldSubrole as String) {
@@ -316,22 +332,28 @@ enum MacNativeCapabilities {
         for attr in [kAXTitleAttribute as CFString, kAXValueAttribute as CFString] {
             var valRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, attr, &valRef) == .success,
-               let text = valRef as? String {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.count > 1 && trimmed.count <= 300 && !output.contains(trimmed) {
-                    output.append(trimmed)
+               let valueRef = valRef {
+                defer { CFRelease(valueRef) }
+                if let text = valueRef as? String {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.count > 1 && trimmed.count <= 300 && !output.contains(trimmed) {
+                        output.append(trimmed)
+                    }
                 }
             }
         }
 
         var childrenRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-           let rawChildren = childrenRef as? [AnyObject] {
-            for childObj in rawChildren {
-                if visited >= 140 { break }
-                if CFGetTypeID(childObj) == AXUIElementGetTypeID() {
-                    let childElement = unsafeBitCast(childObj, to: AXUIElement.self)
-                    collectSafeAccessibleStrings(element: childElement, depth: depth + 1, visited: &visited, output: &output)
+           let childrenValue = childrenRef {
+            defer { CFRelease(childrenValue) }
+            if let rawChildren = childrenValue as? [AnyObject] {
+                for childObj in rawChildren {
+                    if visited >= 140 { break }
+                    if CFGetTypeID(childObj) == AXUIElementGetTypeID() {
+                        let childElement = unsafeBitCast(childObj, to: AXUIElement.self)
+                        collectSafeAccessibleStrings(element: childElement, depth: depth + 1, visited: &visited, output: &output)
+                    }
                 }
             }
         }

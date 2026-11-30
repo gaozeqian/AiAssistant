@@ -14,6 +14,9 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
 {
     private const int MaxBoxesPerFrame = 64;
 
+    /// <summary>关闭时等待在途推理的上限；超时则把 session 留给进程退出。</summary>
+    private static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(5);
+
     private readonly RapidOcrOptions _options;
     private readonly ILogger<RapidOcrTextRecognizer> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -83,11 +86,29 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
         }
 
         _disposed = true;
-        _detection?.Dispose();
-        _recognition?.Dispose();
-        _detection = null;
-        _recognition = null;
-        _gate.Dispose();
+
+        // 采集侧超时后会放弃等待，但 OCR 仍可能在 InferenceSession.Run 里。先取得 gate
+        // 独占再释放 session；取不到就保留，避免在推理中途释放原生句柄。
+        if (!_gate.Wait(ShutdownGrace))
+        {
+            _logger.LogWarning(
+                "RapidOCR dispose timed out after {Seconds}s waiting for an in-flight inference; leaving the sessions to process exit.",
+                ShutdownGrace.TotalSeconds);
+            return;
+        }
+
+        try
+        {
+            _detection?.Dispose();
+            _recognition?.Dispose();
+            _detection = null;
+            _recognition = null;
+        }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
     }
 
     private string RecognizeCore(RapidOcrImage image, CancellationToken ct)

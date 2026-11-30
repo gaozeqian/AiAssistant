@@ -105,11 +105,18 @@ public static class SpaPodCodec
         format = 0;
         if (valueType == PipeWireNative.SpaTypeId)
         {
+            if (value.Length < 4)
+            {
+                return false;
+            }
+
             format = (int)BinaryPrimitives.ReadUInt32LittleEndian(value);
             return true;
         }
 
-        if (valueType == PipeWireNative.SpaTypeChoice && value.Length >= 16)
+        // Choice 的 default 值从 offset 16 开始，读 4 字节要求 Length >= 20；此前写成 16，
+        // 恰好 16 字节的 pod 会抛 ArgumentOutOfRangeException，被 Guarded 吞掉后协商静默失败。
+        if (valueType == PipeWireNative.SpaTypeChoice && value.Length >= 20)
         {
             format = (int)BinaryPrimitives.ReadUInt32LittleEndian(value[16..]);
             return true;

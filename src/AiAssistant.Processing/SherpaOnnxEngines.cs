@@ -48,6 +48,9 @@ public sealed class SherpaOnnxAsrEngine : IAsrEngine
     private OfflineRecognizer? _recognizer;
     private bool _disposed;
 
+    /// <summary>关闭时等待在途原生推理的上限；超时则把句柄留给进程退出，绝不中途释放。</summary>
+    private static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(5);
+
     public SherpaOnnxAsrEngine(SherpaOnnxOptions options, ILogger<SherpaOnnxAsrEngine> logger)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -114,21 +117,40 @@ public sealed class SherpaOnnxAsrEngine : IAsrEngine
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        if (_disposed)
         {
-            _disposed = true;
+            return;
+        }
+
+        _disposed = true;
+
+        // 超时的调用方会放弃等待，但 worker 仍可能在原生 Decode 里。先取得 gate 独占，
+        // 确认没有在途推理再释放 recognizer；取不到就保留句柄交给进程退出——在推理中途
+        // 释放会造成原生 use-after-free，而泄漏在退出路径上无害。
+        if (!await _gate.WaitAsync(ShutdownGrace).ConfigureAwait(false))
+        {
+            _logger.LogWarning(
+                "sherpa-onnx ASR dispose timed out after {Seconds}s waiting for an in-flight decode; leaving the native handle to process exit.",
+                ShutdownGrace.TotalSeconds);
+            return;
+        }
+
+        try
+        {
             if (_recognizer is IDisposable disposable)
             {
                 disposable.Dispose();
             }
 
             _recognizer = null;
+        }
+        finally
+        {
+            _gate.Release();
             _gate.Dispose();
         }
-
-        return ValueTask.CompletedTask;
     }
 
     private OfflineRecognizer GetRecognizer()
@@ -246,6 +268,8 @@ public sealed class SherpaOnnxVadSegmenter : IVadSegmenter
 
     private VoiceActivityDetector GetVad()
     {
+        // 同 KWS：调用点在锁内，这里再判一次防止 Dispose 之后重建原生句柄。
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_vad is not null)
         {
             return _vad;

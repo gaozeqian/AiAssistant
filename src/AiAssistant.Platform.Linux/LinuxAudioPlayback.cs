@@ -27,6 +27,13 @@ public sealed class LinuxAudioPlayback : IAudioPlayback
             pcm[i * 2 + 1] = (byte)((value >> 8) & 0xFF);
         }
 
+        // pa_simple_new 连接服务端可达数百毫秒，pa_simple_drain 要等整段播完。这两步都是
+        // 同步阻塞，但接口返回 Task：不切到线程池就等于让调用方（可能是 UI 线程）冻结。
+        return Task.Run(() => PlayCore(pcm, sampleRateHz), CancellationToken.None);
+    }
+
+    private static void PlayCore(byte[] pcm, int sampleRateHz)
+    {
         try
         {
             var spec = new PulsePlaybackNative.pa_sample_spec
@@ -47,7 +54,7 @@ public sealed class LinuxAudioPlayback : IAudioPlayback
                 out _);
             if (stream == 0)
             {
-                return Task.CompletedTask;
+                return;
             }
 
             try
@@ -65,8 +72,6 @@ public sealed class LinuxAudioPlayback : IAudioPlayback
             // Feedback is optional; missing PulseAudio must not stop voice commands.
             AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.LinuxAudioPlayback.PlayAsync", ex);
         }
-
-        return Task.CompletedTask;
     }
 
     private static partial class PulsePlaybackNative

@@ -118,19 +118,30 @@ public sealed class XdgPortalSessionManager(
         }
 
         _disposed = true;
-        var session = _currentSession;
-        _currentSession = null;
-        if (session is not null)
+
+        // 持锁清理：否则在途的 EnsureSessionAsync 会在我们取走 _currentSession 之后把新会话
+        // 写回去，那个会话既不会被 Close，也没有任何引用。
+        await _gate.WaitAsync();
+        try
         {
-            try
+            var session = _currentSession;
+            _currentSession = null;
+            if (session is not null)
             {
-                await client.CloseSessionAsync(session.SessionPath, CancellationToken.None);
+                try
+                {
+                    await client.CloseSessionAsync(session.SessionPath, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    // Best-effort remote cleanup
+                    AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.Portal.XdgPortalSessionManager.DisposeAsync", ex);
+                }
             }
-            catch (Exception ex)
-            {
-                // Best-effort remote cleanup
-                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.Portal.XdgPortalSessionManager.DisposeAsync", ex);
-            }
+        }
+        finally
+        {
+            _gate.Release();
         }
 
         await client.DisposeAsync();

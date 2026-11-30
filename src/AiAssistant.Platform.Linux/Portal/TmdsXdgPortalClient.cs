@@ -142,10 +142,14 @@ public sealed class TmdsXdgPortalClient : IXdgPortalClient
             message = writer.CreateMessage();
         }
 
+        // 与 AwaitResponseAsync 一致地加超时：portal 后端 hang 住且调用方传 None 时，
+        // 否则这条调用会永久挂起，整条采集管线停摆。
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_requestTimeout);
         return await connection.CallMethodAsync(
             message,
             static (Message reply, object? _) => reply.GetBodyReader().ReadHandle<SafeFileHandle>(),
-            null).WaitAsync(ct);
+            null).WaitAsync(timeout.Token);
     }
 
     public async Task<byte[]> CaptureScreenshotAsync(CancellationToken ct)
@@ -205,7 +209,9 @@ public sealed class TmdsXdgPortalClient : IXdgPortalClient
             message = writer.CreateMessage();
         }
 
-        await connection.CallMethodAsync(message).WaitAsync(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_requestTimeout);
+        await connection.CallMethodAsync(message).WaitAsync(timeout.Token);
     }
 
     public ValueTask DisposeAsync()

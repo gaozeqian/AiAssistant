@@ -38,6 +38,37 @@ internal static partial class X11Native
     [DllImport("libX11.so.6", CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     internal static extern nint XOpenDisplay(string? displayName);
 
+    /// <summary>
+    /// Xlib 的默认错误处理器对 BadWindow/BadMatch/BadDrawable 打印后直接 exit(1)。整屏
+    /// XGetImage 遇到分辨率切换、窗口在查询前消失都会命中，属进程级终止，托管侧无法兜底。
+    /// 安装一个忽略协议错误（返回 0）的处理器；回调内不得抛异常，也不做任何分配。
+    /// </summary>
+    internal delegate int XErrorHandler(nint display, nint errorEvent);
+
+    private static readonly XErrorHandler IgnoreProtocolErrors = static (_, _) => 0;
+    private static int _errorHandlerInstalled;
+
+    [DllImport("libX11.so.6")]
+    internal static extern nint XSetErrorHandler(XErrorHandler handler);
+
+    internal static void EnsureErrorHandlerInstalled()
+    {
+        if (Interlocked.Exchange(ref _errorHandlerInstalled, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = XSetErrorHandler(IgnoreProtocolErrors);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // libX11 不可用时后续 XOpenDisplay 也会失败，这里无需额外处理。
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Linux.X11.X11Native.EnsureErrorHandlerInstalled", ex);
+        }
+    }
+
     [DllImport("libX11.so.6")]
     internal static extern int XCloseDisplay(nint display);
 
@@ -231,6 +262,7 @@ public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
         nint image = 0;
         try
         {
+            X11Native.EnsureErrorHandlerInstalled();
             display = X11Native.XOpenDisplay(null);
             if (display == 0)
             {
@@ -327,6 +359,7 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
         nint namePtr = 0;
         try
         {
+            X11Native.EnsureErrorHandlerInstalled();
             display = X11Native.XOpenDisplay(null);
             if (display == 0)
             {
@@ -336,8 +369,8 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
             var root = X11Native.XDefaultRootWindow(display);
             var activeAtom = X11Native.XInternAtom(display, "_NET_ACTIVE_WINDOW", false);
             if (root == 0 || activeAtom == 0 ||
-                X11Native.XGetWindowProperty(display, root, activeAtom, 0, 1, false, 0, out _, out _, out var count, out _, out propertyData) != 0 ||
-                count == 0 || propertyData == 0)
+                X11Native.XGetWindowProperty(display, root, activeAtom, 0, 1, false, 0, out _, out var activeFormat, out var count, out _, out propertyData) != 0 ||
+                activeFormat != 32 || count == 0 || propertyData == 0)
             {
                 return Task.FromResult<CapturedSample?>(null);
             }
@@ -355,8 +388,8 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
 
             var pid = 0;
             var pidAtom = X11Native.XInternAtom(display, "_NET_WM_PID", false);
-            if (pidAtom != 0 && X11Native.XGetWindowProperty(display, window, pidAtom, 0, 1, false, 0, out _, out _, out count, out _, out propertyData) == 0 &&
-                count > 0 && propertyData != 0)
+            if (pidAtom != 0 && X11Native.XGetWindowProperty(display, window, pidAtom, 0, 1, false, 0, out _, out var pidFormat, out count, out _, out propertyData) == 0 &&
+                pidFormat == 32 && count > 0 && propertyData != 0)
             {
                 var pidValue = nint.Size == 8 ? Marshal.ReadInt64(propertyData) : Marshal.ReadInt32(propertyData);
                 pid = pidValue > 0 && pidValue <= int.MaxValue ? (int)pidValue : 0;
@@ -468,8 +501,8 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
         if (utf8Atom != 0 && netWmNameAtom != 0 &&
             X11Native.XGetWindowProperty(
                 display, window, netWmNameAtom, 0, maxBytes, false, utf8Atom,
-                out _, out var format, out var count, out _, out var data) == 0 &&
-            data != 0 && count > 0 && format == 8)
+                out var actualType, out var format, out var count, out _, out var data) == 0 &&
+            data != 0 && count > 0 && format == 8 && actualType == utf8Atom)
         {
             try
             {
