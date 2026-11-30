@@ -75,15 +75,26 @@ enum MacHelperServer {
             return 12
         }
 
-        // Restrict socket file permissions strictly to the current user (0600)
-        _ = Darwin.chmod(socketPath, mode_t(0o600))
+        // Restrict socket file permissions strictly to the current user (0600).
+        // 失败时不能继续：bind 之后、chmod 之前存在一个 umask 权限窗口，静默忽略会让 socket
+        // 在共享目录里保持更宽的权限。
+        guard Darwin.chmod(socketPath, mode_t(0o600)) == 0 else {
+            return 15
+        }
 
         guard Darwin.listen(serverFd, 1) == 0 else {
             return 13
         }
 
-        let clientFd = Darwin.accept(serverFd, nil, nil)
-        guard clientFd >= 0 else {
+        var clientFd: Int32 = -1
+        while true {
+            clientFd = Darwin.accept(serverFd, nil, nil)
+            if clientFd >= 0 {
+                break
+            }
+            if errno == EINTR {
+                continue
+            }
             return 14
         }
         defer {

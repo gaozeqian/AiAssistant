@@ -65,7 +65,7 @@ public sealed class SkiaReportRasterizer : IReportRasterizer
             Draw(canvas, report, vectorText: true);
             document.EndPage();
 
-            // No embeddable CJK TrueType font: be explicit that the detailed pages are unavailable.
+            // 可检索 PDF 生成失败（缺字体、字体损坏或渲染异常）：明确告知正文不可用。
             canvas = document.BeginPage(Width, Height);
             DrawDegradedNotice(canvas);
             document.EndPage();

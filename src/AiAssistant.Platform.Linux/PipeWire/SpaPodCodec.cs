@@ -76,6 +76,11 @@ public static class SpaPodCodec
         {
             var key = BinaryPrimitives.ReadUInt32LittleEndian(pod[offset..]);
             var valueOffset = offset + 8;
+            // 尾 pod 可能只剩 4 字节：下面要读 valueOffset 处的 8 字节头，先确认没有越界。
+            if (valueOffset + 8 > pod.Length)
+            {
+                return false;
+            }
             var valueSize = BinaryPrimitives.ReadUInt32LittleEndian(pod[valueOffset..]);
             var valueType = BinaryPrimitives.ReadUInt32LittleEndian(pod[(valueOffset + 4)..]);
             if (valueOffset + 8 + (long)valueSize > pod.Length)

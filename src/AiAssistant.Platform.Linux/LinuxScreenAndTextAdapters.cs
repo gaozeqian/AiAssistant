@@ -112,7 +112,7 @@ public sealed class WaylandScreenCapture(
         catch (XdgPortalRequestException)
         {
             await ResetStreamAsync();
-            await sessionManager.InvalidateAsync(clearRestoreToken: true, ct);
+            await sessionManager.InvalidateAsync(clearRestoreToken: true, CancellationToken.None);
             return [];
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

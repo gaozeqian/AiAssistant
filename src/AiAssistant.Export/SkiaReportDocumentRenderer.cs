@@ -28,11 +28,20 @@ public sealed class SkiaReportDocumentRenderer : IReportDocumentRenderer
     /// <summary>单张 PNG 的像素预算（约 400MB 的 RGBA 缓冲）。</summary>
     private const long MaxPngPixels = 100_000_000;
 
+    /// <summary>SVG 画布高度上限：部分渲染器/浏览器会拒绝或截断超高的画布。</summary>
+    private const int MaxSvgHeight = 20_000;
+
     public string RenderSvg(ReportDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
         var pages = CreateLayout(document);
         var totalHeight = pages.Count * PageHeight;
+        if (totalHeight > MaxSvgHeight)
+        {
+            throw new InvalidOperationException(
+                $"文档共 {pages.Count} 页，SVG 高度 {totalHeight} 超过 {MaxSvgHeight} 的上限；请改用 PDF 导出。");
+        }
+
         var builder = new StringBuilder();
         builder.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
         builder.AppendLine(CultureInfo.InvariantCulture,

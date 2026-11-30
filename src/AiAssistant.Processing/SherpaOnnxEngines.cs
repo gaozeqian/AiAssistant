@@ -99,6 +99,13 @@ public sealed class SherpaOnnxAsrEngine : IAsrEngine
             }
         }, ct);
 
+        // 超时后不再 await 这个任务；显式观察一次，避免其异常变成 unobserved。
+        _ = work.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
         try
         {
             return await work.WaitAsync(_options.TranscriptionTimeout, ct);

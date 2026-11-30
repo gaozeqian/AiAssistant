@@ -118,7 +118,7 @@ enum MacNativeCapabilities {
         let semaphore = DispatchSemaphore(value: 0)
         let box = AsyncBox<[MacScreenFrameDto]>()
 
-        Task.detached {
+        let captureTask = Task.detached {
             do {
                 let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 guard !shareable.displays.isEmpty else {
@@ -185,6 +185,9 @@ enum MacNativeCapabilities {
         }
 
         if semaphore.wait(timeout: .now() + .seconds(2)) == .timedOut {
+            // 超时后必须取消：否则每次超时都会留下一个仍在跑 ScreenCaptureKit 的任务，
+            // 持续持有屏幕帧并占用 CPU/GPU。
+            captureTask.cancel()
             return .failure(.internalFailure("ScreenCaptureKit timed out."))
         }
 

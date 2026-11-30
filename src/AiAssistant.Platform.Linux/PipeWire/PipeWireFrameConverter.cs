@@ -34,12 +34,20 @@ public static class PipeWireFrameConverter
             return false;
         }
 
-        var output = new byte[(long)rowBytes * height];
+        var outputBytes = (long)rowBytes * height;
+        if (outputBytes > 512L * 1024 * 1024)
+        {
+            // 畸形协商结果（例如 8K×8K RGBA）不应直接触发 4GB 分配。
+            return false;
+        }
+
+        var output = new byte[outputBytes];
         for (var y = 0; y < height; y++)
         {
             var sourceRow = stride < 0 ? (height - 1 - y) * absoluteStride : y * absoluteStride;
             var input = source.Slice(sourceRow, rowBytes);
-            var target = output.AsSpan(y * rowBytes, rowBytes);
+            // y * rowBytes 在 int 下会溢出成负索引；先提升到 long 再转回。
+            var target = output.AsSpan((int)((long)y * rowBytes), rowBytes);
             if (!ConvertRow(input, target, videoFormat))
             {
                 return false;

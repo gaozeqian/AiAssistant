@@ -356,7 +356,6 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
 
         nint display = 0;
         nint propertyData = 0;
-        nint namePtr = 0;
         try
         {
             X11Native.EnsureErrorHandlerInstalled();
@@ -419,11 +418,6 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
             if (propertyData != 0)
             {
                 _ = X11Native.XFree(propertyData);
-            }
-
-            if (namePtr != 0)
-            {
-                _ = X11Native.XFree(namePtr);
             }
 
             if (display != 0)

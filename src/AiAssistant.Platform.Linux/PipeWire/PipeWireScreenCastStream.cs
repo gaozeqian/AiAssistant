@@ -215,7 +215,7 @@ public sealed partial class PipeWireScreenCastStream : IDisposable
 
             return true;
         }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or InvalidOperationException)
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or InvalidOperationException or OutOfMemoryException)
         {
             error = ex.Message;
             _lastError = ex.GetType().Name;

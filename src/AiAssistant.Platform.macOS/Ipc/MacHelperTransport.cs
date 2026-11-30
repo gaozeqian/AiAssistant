@@ -180,7 +180,11 @@ public sealed class UnixDomainSocketMacHelperClient : IAsyncDisposable
         var outgoing = request with { RequestId = reqId };
 
         var tcs = new TaskCompletionSource<MacIpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[reqId] = tcs;
+        // 索引器赋值会静默覆盖：两个并发请求用同一 id 时，前一个等待者只能等超时。
+        if (!_pending.TryAdd(reqId, tcs))
+        {
+            throw new InvalidOperationException($"Duplicate IPC request id '{reqId}'.");
+        }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeout);

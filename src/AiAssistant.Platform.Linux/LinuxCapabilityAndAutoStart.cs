@@ -213,12 +213,17 @@ public sealed class XdgAutoStartService : IAutoStartService
 
     private static string QuoteExec(string path)
     {
-        if (!path.Any(char.IsWhiteSpace))
+        // Exec 里 % 是 field code，字面量必须写成 %%；换行会截断 .desktop 的键值行。
+        var sanitized = path
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("%", "%%", StringComparison.Ordinal);
+        if (!sanitized.Any(char.IsWhiteSpace))
         {
-            return path;
+            return sanitized;
         }
 
-        return $"\"{path.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
+        return $"\"{sanitized.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
     }
 
     private static string? ResolveDefaultDirectory()
@@ -229,7 +234,8 @@ public sealed class XdgAutoStartService : IAutoStartService
         }
 
         var configHome = Environment.GetEnvironmentVariable(SystemEnvironmentNames.XdgConfigHome);
-        if (string.IsNullOrWhiteSpace(configHome))
+        // XDG 规范要求忽略相对路径，否则会把 autostart 写到进程当前目录下。
+        if (string.IsNullOrWhiteSpace(configHome) || !Path.IsPathRooted(configHome))
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (string.IsNullOrWhiteSpace(home))

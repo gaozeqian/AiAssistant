@@ -204,16 +204,29 @@ public static class PngCodec
     private static uint Crc32(byte[] type, byte[] data)
     {
         var crc = 0xFFFFFFFFu;
-        foreach (var b in type.Concat(data))
+        // 直接遍历两段，避免 Concat 在大 IDAT 上产生逐字节枚举器开销。
+        foreach (var b in type)
         {
-            crc ^= b;
-            for (var i = 0; i < 8; i++)
-            {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
-            }
+            crc = AppendCrc(crc, b);
+        }
+
+        foreach (var b in data)
+        {
+            crc = AppendCrc(crc, b);
         }
 
         return ~crc;
+    }
+
+    private static uint AppendCrc(uint crc, byte value)
+    {
+        crc ^= value;
+        for (var i = 0; i < 8; i++)
+        {
+            crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+        }
+
+        return crc;
     }
 
     private static int Paeth(int a, int b, int c)

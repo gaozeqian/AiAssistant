@@ -170,6 +170,12 @@ public sealed class LinuxPulseAudioCapture(IClock clock) : IAudioCapture
 
     public async IAsyncEnumerable<AudioFrame> ReadFramesAsync([EnumeratorCancellation] CancellationToken ct)
     {
+        if (!OperatingSystem.IsLinux())
+        {
+            // 与 Capability 的守卫保持一致，而不是只靠 DllNotFoundException 兜底。
+            yield break;
+        }
+
         nint stream = 0;
         try
         {

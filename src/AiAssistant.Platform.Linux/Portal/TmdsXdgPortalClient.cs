@@ -214,17 +214,29 @@ public sealed class TmdsXdgPortalClient : IXdgPortalClient
         await connection.CallMethodAsync(message).WaitAsync(timeout.Token);
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        if (_disposed)
         {
-            _disposed = true;
-            _connection?.Dispose();
-            _connection = null;
-            _connectionGate.Dispose();
+            return;
         }
 
-        return ValueTask.CompletedTask;
+        _disposed = true;
+
+        // 持锁关闭：在途 EnsureConnectedAsync 已通过 _disposed 检查时仍在用连接，
+        // 直接 Dispose 会让它抛 ObjectDisposedException。
+        await _connectionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _connection?.Dispose();
+            _connection = null;
+        }
+        finally
+        {
+            _connectionGate.Release();
+        }
+
+        _connectionGate.Dispose();
     }
 
     private static string NewToken(int byteCount) =>

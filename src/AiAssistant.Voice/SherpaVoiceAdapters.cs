@@ -285,6 +285,12 @@ public sealed class SherpaOnnxTtsService : ITtsService
             }
         }, ct);
 
+        _ = work.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
         try
         {
             return await work.WaitAsync(_options.SynthesisTimeout, ct);

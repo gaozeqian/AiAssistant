@@ -418,8 +418,9 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
     private void MarkConnectionFailure(Exception ex)
     {
         _lastErrorType = ex.GetType().Name;
-        _a11yConnection?.Dispose();
-        _a11yConnection = null;
+        // 先原子换出再释放：并发 CallAsync 可能正拿着旧引用，至少避免重复 Dispose。
+        var connection = Interlocked.Exchange(ref _a11yConnection, null);
+        connection?.Dispose();
     }
 }
 

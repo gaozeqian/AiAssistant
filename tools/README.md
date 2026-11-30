@@ -9,6 +9,7 @@
 | `clean-artifacts.sh` | 按保留策略清理 `artifacts/`，默认 dry-run | POSIX |
 | `install-voice-models.sh` | 把已下载的语音模型装到应用数据目录（按 OS 解析默认路径） | macOS / Linux |
 | `install-desktop-entry.sh` | Linux 桌面入口与图标 | Linux |
+| `repro-voice-coverage.sh` | 重复运行 `Voice.Tests` 复现覆盖率收集器崩溃，输出 flake 计数 | POSIX |
 | `mcp/` | 只读本地 MCP 的联调客户端（Python 一致性客户端 + Inspector 冒烟） | 全平台 |
 | `ui-e2e/` | macOS 真实 `.app` 的 AX / OCR / CGEvent 驱动脚本 | macOS |
 

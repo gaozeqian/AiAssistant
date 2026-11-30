@@ -39,7 +39,7 @@ public static class PdfSharpReportRenderer
             }
 
             using var document = new PdfDocument();
-            document.Info.Title = "AiAssistant 区间活动报告";
+            document.Info.Title = IsSingleDay(report) ? "AiAssistant 活动日报" : "AiAssistant 区间活动报告";
             document.Info.Creator = "AiAssistant";
             new DocumentWriter(document).Render(report);
             using var stream = new MemoryStream();
