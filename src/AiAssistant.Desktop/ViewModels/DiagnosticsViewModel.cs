@@ -17,6 +17,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     /// <summary>Diagnostics is an overview, not a job history browser; keep the list scannable.</summary>
     public const int RecentJobDisplayLimit = 5;
 
+    /// <summary>Structured logs are an at-a-glance sample; the full sanitized export carries the rest.</summary>
+    public const int RecentLogDisplayLimit = 5;
+
     /// <summary>Capabilities arrive from a background probe; poll while it runs, not forever.</summary>
     private static readonly TimeSpan ModelProbePollInterval = TimeSpan.FromSeconds(3);
 
@@ -279,7 +282,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             RecentJobsSummary = snapshot.RecentJobs.Count > RecentJobDisplayLimit
                 ? $"共 {snapshot.RecentJobs.Count} 条，仅显示最近 {RecentJobDisplayLimit} 条；完整记录见脱敏导出。"
                 : $"共 {snapshot.RecentJobs.Count} 条。";
-            DiagnosticsDisplayFormatter.Replace(RecentLogs, snapshot.RecentLogs?.Select(log => new DiagnosticLogItem(log)) ?? []);
+            DiagnosticsDisplayFormatter.Replace(
+                RecentLogs,
+                snapshot.RecentLogs?.Take(RecentLogDisplayLimit).Select(log => new DiagnosticLogItem(log)) ?? []);
 
             if (_mcp is null)
             {
