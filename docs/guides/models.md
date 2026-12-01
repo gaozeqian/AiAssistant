@@ -2,23 +2,23 @@
 
 > **状态**：living ｜ **最后更新**：2026-11-27 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：默认模型、端点策略、语音模型安装或 UI 联调方式变化时
 
-应用默认只使用本机端点（`http://127.0.0.1:11434`），不向云端发送数据。所有端点统一走 **OpenAI 兼容协议**（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）：Ollama、LM Studio、vLLM 与云厂商只差地址、模型名和密钥，没有 provider 开关。配置键权威清单见 [配置参考](../reference/configuration.md)。
+应用安装后不带任何模型配置：第一次需要在诊断页「模型配置」里选定来源并填写模型名（见第 5 节），或显式用环境变量配置。未配置时对话、检索与日报只降级，不会自动套用某个「默认模型」。默认只使用本机端点（`http://127.0.0.1:11434`），不向云端发送数据。所有端点统一走 **OpenAI 兼容协议**（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）：Ollama、LM Studio、vLLM 与云厂商只差地址、模型名和密钥，没有 provider 开关。配置键权威清单见 [配置参考](../reference/configuration.md)。
 
 ## 1. 对话 / 向量模型
 
-Ollama 自带 OpenAI 兼容端点，默认运行时不需额外适配：
+Ollama 自带 OpenAI 兼容端点，运行时不用额外适配：
 
 ```bash
 ollama list
 curl http://127.0.0.1:11434/v1/models
 ```
 
-| 用途 | 默认模型 |
+| 用途 | 参考模型名 |
 |---|---|
 | 对话（问答、日报摘要） | `gemma4:12b` |
 | 向量（检索 embed） | `embeddinggemma-2:740m`（768 维） |
 
-名称不同时用环境变量覆盖：
+参考模型名只在显式使用环境变量配置时作为兜底；任何名称都不匹配时用环境变量覆盖：
 
 ```bash
 export AIASSISTANT_CHAT_MODEL=gemma4:12b-mlx
@@ -102,6 +102,7 @@ ppocr_keys_v1.txt
 - 接口密钥在对应端点输入框填写，写入加密库（名称固定为 `chat-endpoint-key` / `embedding-endpoint-key`），`models.json` 只保存 `apiKeySecret` 引用；勾选「清除已保存密钥」可删除。
 - 保存写入 `<数据目录>/models.json`，只保留当前在用的对话与向量模型（schema 3），重启生效。
 - 也可用 `--import-model-secret <名称>` 预先写入密钥，再在 `apiKeySecret` 中引用该名称。
+- 端点能力（对话/流式/向量/结构化/工具）在应用启动后由后台探测，结果缓存 24 小时；诊断页先显示缓存，探测进行中显示「正在探测端点能力…」并在完成后自动刷新。冷启动的本机模型每次探测要几秒，因此界面不会等待探测。
 
 ## 6. Linux 桌面图标与托盘
 

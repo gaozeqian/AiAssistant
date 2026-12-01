@@ -100,6 +100,12 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
         CancellationToken cancellationToken = default)
     {
         var model = options?.ModelId ?? _options.EmbeddingModel;
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            // A fresh install has no model: fail with a readable reason instead of a vendor 400.
+            throw new ModelGatewayException("No embedding model is configured.");
+        }
+
         var inputs = values.ToArray();
         var payload = new JsonObject
         {

@@ -122,7 +122,8 @@ public sealed record SystemDiagnosticsSnapshot(
     IReadOnlyList<DiagnosticLogEntry>? RecentLogs = null,
     ModelCapabilitySnapshot? ModelCapability = null,
     IReadOnlyList<ModelAuditEntry>? ModelAudit = null,
-    IReadOnlyList<ModelEndpointCapability>? ModelEndpoints = null);
+    IReadOnlyList<ModelEndpointCapability>? ModelEndpoints = null,
+    bool ModelProbePending = false);
 
 public sealed record DiagnosticExport(
     string MarkdownPath,
@@ -179,17 +180,17 @@ public sealed class DiagnosticsUseCase(
         }
 
         IReadOnlyList<ModelEndpointCapability>? modelEndpoints = null;
+        var modelProbePending = false;
         if (modelCapabilityProber is not null)
         {
-            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            probeCts.CancelAfter(TimeSpan.FromSeconds(3));
-            try
+            // Capability probing is a real generation per request, so a cold local model needs seconds
+            // and would blow every snapshot budget. Read what is already measured and let the host
+            // finish the sweep in the background; the page re-reads while a probe is running.
+            modelEndpoints = await modelCapabilityProber.GetCachedAsync(ct);
+            if (modelEndpoints.Count < modelCapabilityProber.ConfiguredEndpointCount)
             {
-                modelEndpoints = await modelCapabilityProber.ProbeAllAsync(forceRefresh: false, probeCts.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                modelEndpoints = null;
+                modelCapabilityProber.RequestProbe();
+                modelProbePending = modelCapabilityProber.IsProbing;
             }
         }
 
@@ -203,7 +204,8 @@ public sealed class DiagnosticsUseCase(
             recentLogs,
             modelCapability,
             modelAuditSink?.GetRecent(20),
-            modelEndpoints);
+            modelEndpoints,
+            modelProbePending);
     }
 
     /// <summary>

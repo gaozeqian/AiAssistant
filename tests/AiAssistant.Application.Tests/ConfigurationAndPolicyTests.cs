@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace AiAssistant.Application.Tests;
 
 [Trait("Category", "Unit")]
+[Collection(ProcessEnvironmentCollectionName.Value)]
 public sealed class ConfigurationAndPolicyTests : IDisposable
 {
     private readonly string _tempRoot = TempArtifactDirectory.CreatePath("application");
@@ -253,6 +254,122 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
             _ = await prober.ProbeAllAsync(forceRefresh: true, CancellationToken.None);
             Assert.True(handler.RequestCount > requestCount);
         }
+    }
+
+    [Fact]
+    public async Task CapabilityProber_ReadsCacheWithoutNetwork_AndSkipsEndpointsWithoutModel()
+    {
+        var handler = new CapabilityHandler();
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.LocalOffline,
+            new Uri("http://127.0.0.1:11434"),
+            "gemma4:12b",
+            "embeddinggemma-2:740m",
+            TimeSpan.FromSeconds(5),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false);
+        var cache = new ModelCapabilityCache(Path.Combine(_tempRoot, "cached-capabilities.json"));
+        using (cache)
+        using (var prober = new ModelCapabilityProber(
+                   [
+                       new ModelProbeTarget(ModelEndpointRole.Chat, endpoint),
+                       // No model name: a fresh install has nothing to probe.
+                       new ModelProbeTarget(
+                           ModelEndpointRole.Chat,
+                           endpoint with { ChatModel = string.Empty, EmbeddingModel = string.Empty })
+                   ],
+                   cache,
+                   NullLogger<ModelCapabilityProber>.Instance,
+                   _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress }))
+        {
+            Assert.Equal(1, prober.ConfiguredEndpointCount);
+            Assert.Empty(await prober.GetCachedAsync(CancellationToken.None));
+
+            var measured = Assert.Single(await prober.ProbeAllAsync(forceRefresh: false, CancellationToken.None));
+            var requestCount = handler.RequestCount;
+
+            // Diagnostics renders from the cache; a warm read must not hit the endpoint again.
+            var cached = Assert.Single(await prober.GetCachedAsync(CancellationToken.None));
+            Assert.True(cached.ChatAvailable);
+            Assert.Equal(measured.ProbedAtUtc, cached.ProbedAtUtc);
+            Assert.Equal(requestCount, handler.RequestCount);
+        }
+    }
+
+    [Fact]
+    public async Task CapabilityProber_BackgroundSweepFillsTheCacheTheUiReads()
+    {
+        var handler = new CapabilityHandler();
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.LocalOffline,
+            new Uri("http://127.0.0.1:11434"),
+            "gemma4:12b",
+            "embeddinggemma-2:740m",
+            TimeSpan.FromSeconds(5),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false);
+        var cache = new ModelCapabilityCache(Path.Combine(_tempRoot, "background-capabilities.json"));
+        using (cache)
+        using (var prober = new ModelCapabilityProber(
+                   [new ModelProbeTarget(ModelEndpointRole.Chat, endpoint)],
+                   cache,
+                   NullLogger<ModelCapabilityProber>.Instance,
+                   _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress }))
+        {
+            Assert.Empty(await prober.GetCachedAsync(CancellationToken.None));
+
+            prober.RequestProbe();
+            await AsyncAssert.EventuallyAsync(() => !prober.IsProbing);
+
+            // Diagnostics only ever reads this cache, so the background sweep must have written it.
+            Assert.True(Assert.Single(await prober.GetCachedAsync(CancellationToken.None)).ChatAvailable);
+        }
+    }
+
+    [Fact]
+    public async Task ModelsConfiguration_MissingFile_StartsWithoutAnyDefaultModel()
+    {
+        // A fresh installation ships no model: the built-in default must not be reported as configured.
+        using var environment = new ProcessEnvironmentScope(new Dictionary<string, string?>
+        {
+            [EnvironmentNames.ModelBaseUrl] = null,
+            [EnvironmentNames.ChatModel] = null,
+            [EnvironmentNames.EmbeddingModel] = null
+        });
+        var missing = Path.Combine(_tempRoot, "absent", "models.json");
+
+        var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
+            .LoadAsync(missing, CancellationToken.None);
+
+        Assert.Equal(string.Empty, configuration.Chat.ChatModel);
+        Assert.Equal(string.Empty, configuration.Embedding.EmbeddingModel);
+        Assert.Equal(ModelEndpointTier.LocalOffline, configuration.Policy.DefaultTier);
+        Assert.False(configuration.Policy.AllowIntranet);
+        Assert.False(configuration.Policy.AllowPublicCloud);
+    }
+
+    [Fact]
+    public async Task ModelsConfiguration_RejectsSchema3EndpointWithoutModel()
+    {
+        // The schema has no baked-in model name: omitting it is a configuration error, not a default.
+        var path = Path.Combine(_tempRoot, "no-model.json");
+        await File.WriteAllTextAsync(
+            path,
+            """{"schemaVersion":3,"chat":{"tier":"LocalOffline","baseUrl":"http://127.0.0.1:11434"}}""");
+
+        await Assert.ThrowsAsync<ModelConfigurationException>(() =>
+            new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
+                .LoadAsync(path, CancellationToken.None));
     }
 
     [Fact]

@@ -74,14 +74,16 @@ Schema 3 只保存当前在用的两个模型，二者完全独立（可同档�
 - `LocalOffline` 端点必须是 loopback；内网/公网端点必须 `allowRemoteEndpoint=true`（UI 保存时自动写入）。
 - 未使用的档位与端点不会写入文件。
 
-## 4. 默认模型
+## 4. 首次启动与模型默认值
 
-| 用途 | 默认 |
+安装后不预置任何模型配置：`models.json` 不存在时应用以「未配置模型」状态启动，诊断页提示在「模型配置」中选择来源并填写模型名，评测、问答与日报降级而不是伪造结果。只有保存过一次模型配置，`<数据目录>/models.json` 才会出现。
+
+| 用途 | 参考模型名（仅在显式启用环境变量配置时作为兜底） |
 |---|---|
 | 对话 | `gemma4:12b` |
 | Embedding | `embeddinggemma-2:740m`（768 维） |
 
-默认值定义在 `AiAssistant.Core.Configuration.ModelDefaults`；`AIASSISTANT_CHAT_MODEL` 等环境变量可覆盖。
+不写 `models.json` 时，设置 `AIASSISTANT_MODEL_BASE_URL`、`AIASSISTANT_CHAT_MODEL`、`AIASSISTANT_EMBEDDING_MODEL` 中任意一个即视为显式选择环境变量配置，未设置的项取上表参考值；三者都不设置则不启用任何模型。参考值定义在 `AiAssistant.Core.Configuration.ModelDefaults`。
 
 ## 5. 语音模型解析
 

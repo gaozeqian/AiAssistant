@@ -20,7 +20,9 @@ internal sealed class DoctorCommand : ICliCommand
         try
         {
             using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            probeCts.CancelAfter(TimeSpan.FromSeconds(10));
+            // Each probe request is a real generation; a cold local model needs seconds, so the
+            // doctor budget has to cover a full sweep instead of only the cache read.
+            probeCts.CancelAfter(TimeSpan.FromSeconds(60));
             var capabilities = await runtime.Services.ModelCapabilityProber.ProbeAllAsync(
                 forceRefresh: false,
                 probeCts.Token);
@@ -39,7 +41,7 @@ internal sealed class DoctorCommand : ICliCommand
         }
         catch (OperationCanceledException)
         {
-            Console.WriteLine("models: probe timed out after 10s");
+            Console.WriteLine("models: probe timed out after 60s");
         }
 
         if (runtime.Services.MacHelperSupervisor is { } macHelper)

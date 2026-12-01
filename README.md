@@ -38,7 +38,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --smoke-che
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-range --from 2026-11-16 --to 2026-11-22
 ```
 
-前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。本机模型需先安装 Ollama 并拉取默认模型，或用 `models.json` 指向内网端点。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
+前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。安装后不带默认模型：首次运行需在诊断页「模型配置」选定端点与模型名（或写 `models.json`、设置 `AIASSISTANT_CHAT_MODEL` 等环境变量）。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
 
 ## 目录导览
 

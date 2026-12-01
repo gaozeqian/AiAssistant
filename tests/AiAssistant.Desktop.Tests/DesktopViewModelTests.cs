@@ -53,6 +53,124 @@ public sealed partial class DesktopViewModelTests
         Assert.True(File.Exists(svgPath));
     }
 
+    [Fact]
+    public async Task Diagnostics_ShowsCachedEndpointCapabilities_WithoutWaitingOnAProbe()
+    {
+        var prober = new FakeModelCapabilityProber(
+            [
+                new ModelEndpointCapability(
+                    ModelEndpointRole.Chat,
+                    ModelEndpointTier.LocalOffline,
+                    "http://127.0.0.1:11434/",
+                    "gemma4:12b",
+                    string.Empty,
+                    ChatAvailable: true,
+                    StreamingAvailable: true,
+                    EmbeddingsAvailable: false,
+                    StructuredOutputAvailable: true,
+                    ToolCallingAvailable: true,
+                    Diagnostic: string.Empty,
+                    ProbedAtUtc: DateTimeOffset.UnixEpoch)
+            ]);
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            modelCapabilityProber: prober);
+        using var viewModel = new DiagnosticsViewModel(useCase);
+
+        await viewModel.RefreshAsync();
+
+        // A cached answer must be rendered as-is; the page never waits for a model to answer.
+        Assert.Contains("对话端点", viewModel.ModelEndpointsText, StringComparison.Ordinal);
+        Assert.Contains("对话=可用", viewModel.ModelEndpointsText, StringComparison.Ordinal);
+        Assert.False(prober.ProbeRequested);
+    }
+
+    [Fact]
+    public async Task Diagnostics_ReportsProbeInFlight_WhileCapabilitiesAreStillMissing()
+    {
+        var prober = new FakeModelCapabilityProber([]) { ConfiguredEndpointCount = 2, IsProbing = true };
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            modelGateway: new ModelGatewayStub(configured: true),
+            modelCapabilityProber: prober);
+        using var viewModel = new DiagnosticsViewModel(useCase);
+
+        await viewModel.RefreshAsync();
+
+        Assert.Contains("正在探测端点能力", viewModel.ModelEndpointsText, StringComparison.Ordinal);
+        Assert.True(prober.ProbeRequested);
+    }
+
+    [Fact]
+    public async Task Diagnostics_SaysNoModelIsConfigured_InsteadOfClaimingAnUnprobedEndpoint()
+    {
+        var prober = new FakeModelCapabilityProber([]);
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            modelGateway: new ModelGatewayStub(configured: false),
+            modelCapabilityProber: prober);
+        using var viewModel = new DiagnosticsViewModel(useCase);
+
+        await viewModel.RefreshAsync();
+
+        Assert.Contains("尚未配置模型", viewModel.ModelText, StringComparison.Ordinal);
+        Assert.Contains("尚未配置模型端点", viewModel.ModelEndpointsText, StringComparison.Ordinal);
+        Assert.False(prober.ProbeRequested);
+    }
+
+    private sealed class FakeModelCapabilityProber(IReadOnlyList<ModelEndpointCapability> cached) : IModelCapabilityProber
+    {
+        public int ConfiguredEndpointCount { get; set; } = cached.Count;
+
+        public bool IsProbing { get; set; }
+
+        public bool ProbeRequested { get; private set; }
+
+        public Task<IReadOnlyList<ModelEndpointCapability>> GetCachedAsync(CancellationToken ct) =>
+            Task.FromResult(cached);
+
+        public void RequestProbe() => ProbeRequested = true;
+
+        public Task<IReadOnlyList<ModelEndpointCapability>> ProbeAllAsync(bool forceRefresh, CancellationToken ct) =>
+            Task.FromResult(cached);
+    }
+
+    /// <summary>A gateway with and without a configured model; the diagnostics copy differs per case.</summary>
+    private sealed class ModelGatewayStub(bool configured) : IModelGateway
+    {
+        public CapabilityState Capability => configured
+            ? CapabilityState.Supported(CapabilityKind.ModelGateway, "gemma4:12b")
+            : CapabilityState.Degraded(CapabilityKind.ModelGateway, "未配置模型");
+
+        public string ChatModelId => configured ? "gemma4:12b" : string.Empty;
+
+        public string EmbeddingModelId => configured ? "embeddinggemma-2:740m" : string.Empty;
+
+        public Task<ModelCompletionResult> CompleteAsync(ModelCompletionRequest request, CancellationToken ct) =>
+            Task.FromException<ModelCompletionResult>(new InvalidOperationException("No chat model is configured."));
+
+        public Task<ModelEmbeddingResult> EmbedAsync(ModelEmbeddingRequest request, CancellationToken ct) =>
+            Task.FromException<ModelEmbeddingResult>(new InvalidOperationException("No embedding model is configured."));
+
+        public Task<ModelCapabilitySnapshot> ProbeAsync(CancellationToken ct) =>
+            Task.FromResult(new ModelCapabilitySnapshot(
+                configured,
+                configured,
+                configured ? "gemma4:12b" : string.Empty,
+                configured ? "embeddinggemma-2:740m" : string.Empty,
+                ModelEndpointTier.LocalOffline,
+                configured ? "ok" : "Chat model is not configured."));
+    }
+
     private sealed class FakeReportDocumentRenderer : IReportDocumentRenderer
     {
         public ReportDocument? LastDocument { get; private set; }

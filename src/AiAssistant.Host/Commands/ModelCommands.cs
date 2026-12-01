@@ -26,10 +26,14 @@ internal sealed class ProbeModelCommand : ICliCommand
 
         foreach (var capability in capabilities)
         {
+            // The embedding endpoint owns the vector model name; the chat endpoint has none to show.
+            var model = string.IsNullOrWhiteSpace(capability.ChatModel)
+                ? capability.EmbeddingModel
+                : capability.ChatModel;
             Console.WriteLine(
-                $"{capability.Tier}: chat={capability.ChatAvailable} stream={capability.StreamingAvailable} " +
+                $"{capability.Role}/{capability.Tier}: chat={capability.ChatAvailable} stream={capability.StreamingAvailable} " +
                 $"embed={capability.EmbeddingsAvailable} json={capability.StructuredOutputAvailable} " +
-                $"tools={capability.ToolCallingAvailable} model={capability.ChatModel} | {capability.Diagnostic}");
+                $"tools={capability.ToolCallingAvailable} model={model} | {capability.Diagnostic}");
         }
 
         return CliResult.Done();

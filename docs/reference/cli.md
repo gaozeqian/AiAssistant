@@ -42,7 +42,7 @@
 | 参数 | 说明 |
 |---|---|
 | `--benchmark-model [--output <路径>] [--format md\|svg\|png\|pdf\|json]` | 固定三用例对话基准；默认 Markdown，输出到 `artifacts/test-results/benchmarks/` |
-| `--probe-model` | 打印各档位 chat/stream/embed/json/tools 能力 |
+| `--probe-model` | 忽略缓存立即探测，按端点角色（对话/向量）打印 chat/stream/embed/json/tools 能力 |
 | `--import-model-secret <名称>` | 从标准输入读取密钥并加密存储 |
 | `--list-model-secrets` | 列出密钥名（不显示值） |
 | `--delete-model-secret <名称> --confirm-delete-secret` | 删除密钥 |

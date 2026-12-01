@@ -17,11 +17,18 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     /// <summary>Diagnostics is an overview, not a job history browser; keep the list scannable.</summary>
     public const int RecentJobDisplayLimit = 5;
 
+    /// <summary>Capabilities arrive from a background probe; poll while it runs, not forever.</summary>
+    private static readonly TimeSpan ModelProbePollInterval = TimeSpan.FromSeconds(3);
+
+    private const int ModelProbePollLimit = 40;
+
     private readonly DiagnosticsUseCase _diagnostics;
     private readonly IClock _clock;
     private readonly ILocalMcpControl? _mcp;
     private readonly string? _exportDirectory;
     private readonly ProgressPulseController _progressPulse;
+    private CancellationTokenSource? _modelProbePollCts;
+    private bool _modelProbePending;
     private double _progressPulseValue;
     private string _platformName = "正在检测平台能力…";
     private string _databaseText = "尚未检查";
@@ -228,14 +235,20 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _progressPulseValue, value);
     }
 
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshAsync(showBusy: true);
+
+    private async Task RefreshAsync(bool showBusy)
     {
-        if (IsLoading)
+        if (showBusy)
         {
-            return;
+            if (IsLoading)
+            {
+                return;
+            }
+
+            IsLoading = true;
         }
 
-        IsLoading = true;
         ErrorMessage = string.Empty;
         try
         {
@@ -251,11 +264,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             ModelText = snapshot.ModelCapability is null
                 ? "未配置模型网关"
                 : FormatModelSummary(snapshot.ModelCapability);
-            ModelEndpointsText = snapshot.ModelEndpoints is { Count: > 0 }
-                ? string.Join(
-                    Environment.NewLine,
-                    snapshot.ModelEndpoints.Select(DiagnosticsDisplayFormatter.FormatEndpoint))
-                : "尚未探测端点能力";
+            ModelEndpointsText = FormatModelEndpoints(snapshot);
+            _modelProbePending = snapshot.ModelProbePending;
 
             DiagnosticsDisplayFormatter.Replace(
                 Capabilities,
@@ -289,8 +299,77 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            IsLoading = false;
+            if (showBusy)
+            {
+                IsLoading = false;
+            }
         }
+
+        ScheduleModelProbePoll();
+    }
+
+    /// <summary>
+    /// The host probes endpoints in the background, so a page opened mid-sweep re-reads the cache
+    /// until results land instead of sitting on 「正在探测」 until someone presses 刷新.
+    /// </summary>
+    private void ScheduleModelProbePoll()
+    {
+        if (!_modelProbePending)
+        {
+            _modelProbePollCts?.Cancel();
+            return;
+        }
+
+        if (_modelProbePollCts is { IsCancellationRequested: false })
+        {
+            return;
+        }
+
+        _modelProbePollCts?.Dispose();
+        _modelProbePollCts = new CancellationTokenSource();
+        _ = PollModelProbeAsync(_modelProbePollCts.Token);
+    }
+
+    private async Task PollModelProbeAsync(CancellationToken ct)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < ModelProbePollLimit; attempt++)
+            {
+                await Task.Delay(ModelProbePollInterval, ct);
+                if (IsLoading)
+                {
+                    continue;
+                }
+
+                await RefreshAsync(showBusy: false);
+                if (!_modelProbePending)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Disposed or a newer snapshot already ended the poll.
+        }
+    }
+
+    private static string FormatModelEndpoints(SystemDiagnosticsSnapshot snapshot)
+    {
+        if (snapshot.ModelEndpoints is { Count: > 0 } endpoints)
+        {
+            return string.Join(Environment.NewLine, endpoints.Select(DiagnosticsDisplayFormatter.FormatEndpoint));
+        }
+
+        if (snapshot.ModelCapability is { } model &&
+            string.IsNullOrWhiteSpace(model.ChatModel) &&
+            string.IsNullOrWhiteSpace(model.EmbeddingModel))
+        {
+            return "尚未配置模型端点：请在下方「模型配置」选择来源并填写模型名。";
+        }
+
+        return snapshot.ModelProbePending ? "正在探测端点能力…" : "尚未探测端点能力";
     }
 
     private async Task RevealMcpTokenAsync()
@@ -351,6 +430,14 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 
     private static string FormatModelSummary(ModelCapabilitySnapshot model)
     {
+        var hasModel = !string.IsNullOrWhiteSpace(model.ChatModel) || !string.IsNullOrWhiteSpace(model.EmbeddingModel);
+        if (!hasModel)
+        {
+            // A fresh install ships no model; reporting "降级" plus an English probe diagnostic would
+            // read as a broken endpoint instead of an unconfigured one.
+            return "尚未配置模型：请在下方「模型配置」选择来源并填写模型名。";
+        }
+
         var chat = string.IsNullOrWhiteSpace(model.ChatModel) ? "未配置" : model.ChatModel;
         var embedding = string.IsNullOrWhiteSpace(model.EmbeddingModel) ? "未配置" : model.EmbeddingModel;
         var summary = $"{(model.ChatAvailable ? "可用" : "降级")} · 对话 {chat} · 向量 {embedding}";
@@ -494,5 +581,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void Dispose() => _progressPulse.Dispose();
+    public void Dispose()
+    {
+        _modelProbePollCts?.Cancel();
+        _modelProbePollCts?.Dispose();
+        _modelProbePollCts = null;
+        _progressPulse.Dispose();
+    }
 }

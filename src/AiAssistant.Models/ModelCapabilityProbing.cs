@@ -39,7 +39,13 @@ public sealed class ModelCapabilityCache(string filePath) : IDisposable
                 return [];
             }
 
-            await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            // Shared delete access lets a concurrent probe replace the file while it is being read:
+            // the diagnostics page reads the cache exactly when a background sweep writes it.
+            await using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
             return await JsonSerializer.DeserializeAsync<List<DetailedEndpointProbe>>(stream, JsonOptions, ct) ?? [];
         }
         catch (JsonException)
@@ -82,17 +88,31 @@ public sealed class ModelCapabilityCache(string filePath) : IDisposable
 
 /// <summary>
 /// Active capability probing for chat, streaming, embeddings, structured JSON and tool calling.
-/// Results are metadata-only and cached for 24 hours.
+/// Results are metadata-only and cached for 24 hours. One probe is a real generation, so a cold
+/// local model needs ~10s per request: callers read the cache and ask for a background sweep
+/// instead of awaiting the network on the UI path.
 /// </summary>
 public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(24);
+
+    /// <summary>A single request ceiling: one hung endpoint must not consume the whole sweep.</summary>
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>Sweep ceiling: five chat probes plus embeddings, cold model included.</summary>
+    private static readonly TimeSpan BackgroundProbeTimeout = TimeSpan.FromMinutes(2);
+
     private static readonly string[] EmbeddingProbeInput = ["capability probe"];
-    private readonly IReadOnlyList<ModelProbeTarget> _targets;
+    private readonly ModelProbeTarget[] _targets;
     private readonly ModelCapabilityCache _cache;
     private readonly ILogger<ModelCapabilityProber> _logger;
     private readonly IClock _clock;
+    private readonly Lock _sync = new();
+    // Cancelled on dispose so a running background sweep stops instead of hitting disposed clients.
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<ModelEndpointRole, HttpClient> _clients = [];
+    private Task? _backgroundProbe;
+    private bool _disposed;
 
     public ModelCapabilityProber(
         IReadOnlyList<ModelProbeTarget> targets,
@@ -101,59 +121,94 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         Func<ModelEndpointSettings, HttpClient>? clientFactory = null,
         IClock? clock = null)
     {
-        _targets = targets;
+        // An endpoint without a model name has nothing to probe. A fresh install ships no model,
+        // and probing /v1/chat/completions with an empty model would only cache a fake failure.
+        _targets = targets.Where(HasProbeableModel).ToArray();
         _cache = cache;
         _logger = logger;
         _clock = clock ?? new SystemClock();
-        foreach (var target in targets)
+        foreach (var target in _targets)
         {
             // Keyed by role: chat and embedding may share a tier but never an HttpClient.
             _clients[target.Role] = (clientFactory ?? ModelHttpClientFactory.Create)(target.Endpoint);
         }
     }
 
-    public async Task<IReadOnlyList<ModelEndpointCapability>> ProbeAllAsync(bool forceRefresh, CancellationToken ct)
-    {
-        var cached = forceRefresh ? [] : await _cache.LoadAsync(ct);
-        var results = new List<DetailedEndpointProbe>();
-        foreach (var target in _targets)
-        {
-            ct.ThrowIfCancellationRequested();
-            var endpoint = target.Endpoint;
-            var existing = cached.FirstOrDefault(item =>
-                item.Role == target.Role &&
-                item.Tier == endpoint.Tier &&
-                item.ChatModel == endpoint.ChatModel &&
-                item.EmbeddingModel == endpoint.EmbeddingModel &&
-                string.Equals(item.BaseUrl, endpoint.BaseAddress.ToString(), StringComparison.OrdinalIgnoreCase) &&
-                _clock.UtcNow - item.ProbedAtUtc < CacheTtl);
-            if (existing is not null)
-            {
-                results.Add(existing);
-                continue;
-            }
+    public int ConfiguredEndpointCount => _targets.Length;
 
-            results.Add(await ProbeEndpointAsync(target, ct));
+    public bool IsProbing
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _backgroundProbe is { IsCompleted: false };
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<ModelEndpointCapability>> GetCachedAsync(CancellationToken ct)
+    {
+        if (_targets.Length == 0)
+        {
+            return [];
         }
 
-        await _cache.SaveAsync(results, ct);
-        return results.Select(item => new ModelEndpointCapability(
-            item.Role,
-            item.Tier,
-            item.BaseUrl,
-            item.ChatModel,
-            item.EmbeddingModel,
-            item.ChatAvailable,
-            item.StreamingAvailable,
-            item.EmbeddingsAvailable,
-            item.StructuredOutputAvailable,
-            item.ToolCallingAvailable,
-            item.Diagnostic,
-            item.ProbedAtUtc)).ToArray();
+        var cached = await _cache.LoadAsync(ct);
+        var results = new List<ModelEndpointCapability>(_targets.Length);
+        foreach (var target in _targets)
+        {
+            var match = cached.FirstOrDefault(item => IsSameEndpoint(item, target));
+            if (match is not null && IsFresh(match))
+            {
+                results.Add(ToCapability(match));
+            }
+        }
+
+        return results;
+    }
+
+    public void RequestProbe()
+    {
+        if (_targets.Length == 0)
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _backgroundProbe is { IsCompleted: false })
+            {
+                return;
+            }
+
+            // Token is captured while the source is alive; ProbeInBackgroundAsync owns the deadline.
+            var lifetimeToken = _lifetime.Token;
+            _backgroundProbe = Task.Run(() => ProbeInBackgroundAsync(lifetimeToken));
+        }
+    }
+
+    public async Task<IReadOnlyList<ModelEndpointCapability>> ProbeAllAsync(bool forceRefresh, CancellationToken ct)
+    {
+        var results = await ProbeCoreAsync(forceRefresh, ct);
+        return results.Select(ToCapability).ToArray();
     }
 
     public void Dispose()
     {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
+        // Not disposed: the running sweep still holds its token, and an unused CTS without timers
+        // needs no deterministic cleanup.
+        _lifetime.Cancel();
         foreach (var client in _clients.Values)
         {
             client.Dispose();
@@ -162,16 +217,121 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         _clients.Clear();
     }
 
+    private async Task ProbeInBackgroundAsync(CancellationToken lifetimeToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+        cts.CancelAfter(BackgroundProbeTimeout);
+        try
+        {
+            var results = await ProbeCoreAsync(forceRefresh: false, cts.Token);
+            _logger.LogInformation("Model capability probe finished for {EndpointCount} endpoint(s).", results.Count);
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogInformation(
+                "Model capability probe stopped after {Timeout}; endpoints already probed stay cached.",
+                BackgroundProbeTimeout);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Metadata only: a probe failure must never reach the UI or the startup path.
+            _logger.LogWarning(ex, "Model capability probe failed.");
+        }
+    }
+
+    /// <summary>
+    /// Probes every configured endpoint, reusing fresh cache entries unless <paramref name="forceRefresh"/>.
+    /// Each finished endpoint is written immediately, so a cancelled or timed-out sweep keeps the work
+    /// already done instead of leaving every endpoint "not probed".
+    /// </summary>
+    private async Task<IReadOnlyList<DetailedEndpointProbe>> ProbeCoreAsync(bool forceRefresh, CancellationToken ct)
+    {
+        var cached = await _cache.LoadAsync(ct);
+        var entries = cached.Where(item => _targets.Any(target => IsSameEndpoint(item, target))).ToList();
+        var results = new List<DetailedEndpointProbe>(_targets.Length);
+        foreach (var target in _targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            var existing = forceRefresh
+                ? null
+                : entries.FirstOrDefault(item => IsSameEndpoint(item, target) && IsFresh(item));
+            if (existing is not null)
+            {
+                results.Add(existing);
+                continue;
+            }
+
+            var probe = await ProbeEndpointAsync(target, ct);
+            results.Add(probe);
+            entries.RemoveAll(item => IsSameEndpoint(item, target));
+            entries.Add(probe);
+            await _cache.SaveAsync(entries, ct);
+        }
+
+        // Also drops entries for endpoints that are no longer configured.
+        await _cache.SaveAsync(entries, ct);
+        return results;
+    }
+
+    private bool IsFresh(DetailedEndpointProbe probe) => _clock.UtcNow - probe.ProbedAtUtc < CacheTtl;
+
+    private static bool IsSameEndpoint(DetailedEndpointProbe probe, ModelProbeTarget target) =>
+        probe.Role == target.Role &&
+        probe.Tier == target.Endpoint.Tier &&
+        probe.ChatModel == target.Endpoint.ChatModel &&
+        probe.EmbeddingModel == target.Endpoint.EmbeddingModel &&
+        string.Equals(probe.BaseUrl, target.Endpoint.BaseAddress.ToString(), StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasProbeableModel(ModelProbeTarget target) =>
+        !string.IsNullOrWhiteSpace(target.Role == ModelEndpointRole.Embedding
+            ? target.Endpoint.EmbeddingModel
+            : target.Endpoint.ChatModel);
+
+    private static ModelEndpointCapability ToCapability(DetailedEndpointProbe probe) => new(
+        probe.Role,
+        probe.Tier,
+        probe.BaseUrl,
+        probe.ChatModel,
+        probe.EmbeddingModel,
+        probe.ChatAvailable,
+        probe.StreamingAvailable,
+        probe.EmbeddingsAvailable,
+        probe.StructuredOutputAvailable,
+        probe.ToolCallingAvailable,
+        probe.Diagnostic,
+        probe.ProbedAtUtc);
+
+    /// <summary>
+    /// Runs one probe under its own deadline. The caller's token still wins, so a cancelled sweep
+    /// stops immediately, while a single slow or hung request only costs its own budget.
+    /// </summary>
+    private static async Task<bool> RunAsync(Func<CancellationToken, Task<bool>> probe, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(RequestTimeout);
+        try
+        {
+            return await probe(timeout.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     private async Task<DetailedEndpointProbe> ProbeEndpointAsync(ModelProbeTarget target, CancellationToken ct)
     {
         var endpoint = target.Endpoint;
         var client = _clients[target.Role];
         var isEmbeddingEndpoint = target.Role == ModelEndpointRole.Embedding;
-        var chat = !isEmbeddingEndpoint && await TryChatAsync(client, endpoint, ct);
-        var streaming = chat && await TryStreamingAsync(client, endpoint, ct);
-        var embeddings = await TryEmbeddingsAsync(client, endpoint, ct);
-        var structured = chat && await TryStructuredAsync(client, endpoint, ct);
-        var tools = chat && await TryToolsAsync(client, endpoint, ct);
+        var chat = !isEmbeddingEndpoint && await RunAsync(token => TryChatAsync(client, endpoint, token), ct);
+        var streaming = chat && await RunAsync(token => TryStreamingAsync(client, endpoint, token), ct);
+        // A chat endpoint only owns a vector model in legacy layouts; otherwise the embedding
+        // endpoint reports it and probing it here would just cache a 400.
+        var embeddings = !string.IsNullOrWhiteSpace(endpoint.EmbeddingModel) &&
+                         await RunAsync(token => TryEmbeddingsAsync(client, endpoint, token), ct);
+        var structured = chat && await RunAsync(token => TryStructuredAsync(client, endpoint, token), ct);
+        var tools = chat && await RunAsync(token => TryToolsAsync(client, endpoint, token), ct);
         // Diagnostic is a short human-readable note only; the capability flags are surfaced
         // separately by the caller, so no boolean dump is duplicated here.
         var diagnostic = isEmbeddingEndpoint

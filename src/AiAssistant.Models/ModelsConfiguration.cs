@@ -22,7 +22,9 @@ internal sealed record ModelEndpointDocument
 {
     public string Tier { get; init; } = "LocalOffline";
     public string BaseUrl { get; init; } = ModelDefaults.LocalBaseUrl;
-    public string Model { get; init; } = ModelDefaults.ChatModel;
+
+    /// <summary>No baked-in default: a file that omits the model fails instead of naming a model nobody chose.</summary>
+    public string Model { get; init; } = string.Empty;
     public int TimeoutSeconds { get; init; } = 120;
     public string? ApiKeySecret { get; init; }
     public string? ClientCertificatePath { get; init; }
@@ -142,7 +144,7 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path))
         {
-            return CreateEnvironmentFallback();
+            return CreateUnconfiguredOrEnvironmentFallback();
         }
 
         var schemaVersion = await ReadSchemaVersionAsync(path, ct);
@@ -487,6 +489,48 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
 
     private async Task<string?> ResolveSecretAsync(string? reference, CancellationToken ct) =>
         string.IsNullOrWhiteSpace(reference) ? null : await secretResolver.ResolveAsync(reference, ct);
+
+    /// <summary>
+    /// models.json is absent. A fresh installation carries no model configuration: the user picks one
+    /// in the diagnostics page. The <c>AIASSISTANT_MODEL_*</c> environment variables remain the only
+    /// way to configure a model without the file, and they must be set explicitly — synthesizing the
+    /// built-in default model here made the app report a model it had never been pointed at.
+    /// </summary>
+    private static ModelsConfiguration CreateUnconfiguredOrEnvironmentFallback() =>
+        HasExplicitEnvironmentModel() ? CreateEnvironmentFallback() : CreateUnconfigured();
+
+    private static bool HasExplicitEnvironmentModel() =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.ModelBaseUrl)) ||
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.ChatModel)) ||
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingModel));
+
+    /// <summary>Nothing configured: the loopback endpoint stays as a placeholder, both models are empty.</summary>
+    private static ModelsConfiguration CreateUnconfigured()
+    {
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.LocalOffline,
+            new Uri(ModelDefaults.LocalBaseUrl),
+            string.Empty,
+            string.Empty,
+            TimeSpan.FromSeconds(120),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            AllowRemoteEndpoint: false);
+        return new ModelsConfiguration(
+            SupportedSchemaVersion,
+            new ModelPolicy(
+                AllowIntranet: false,
+                AllowPublicCloud: false,
+                DefaultTier: ModelEndpointTier.LocalOffline,
+                AllowLocalFallback: false,
+                RequirePublicCloudConsent: true),
+            endpoint,
+            endpoint);
+    }
 
     private static ModelsConfiguration CreateEnvironmentFallback()
     {

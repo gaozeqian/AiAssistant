@@ -374,11 +374,6 @@ public sealed class AppRuntime : IAsyncDisposable
             {
                 var model = _services.GetRequiredService<IModelGateway>();
                 _ = await model.ProbeAsync(probeCts.Token);
-                var prober = _services.GetService<IModelCapabilityProber>();
-                if (prober is not null)
-                {
-                    _ = await prober.ProbeAllAsync(forceRefresh: false, probeCts.Token);
-                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -386,6 +381,10 @@ public sealed class AppRuntime : IAsyncDisposable
                     "Local model probe timed out; report jobs will retry on demand.");
             }
         }
+
+        // Capability probing costs a generation per request (a cold local model answers in ~10s), so
+        // it runs in the background and the diagnostics page reads the cache instead.
+        _services.GetService<IModelCapabilityProber>()?.RequestProbe();
 
         await _services.GetRequiredService<ReportJobWorker>().StartAsync(ct);
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
