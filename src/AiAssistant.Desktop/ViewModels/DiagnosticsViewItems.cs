@@ -82,16 +82,43 @@ public sealed class ReportJobItem(ReportJob job)
 
 public sealed class DiagnosticLogItem(DiagnosticLogEntry entry)
 {
+    /// <summary>LogLevel 的名称字符串归一成四档语气，只用于列级别配色。</summary>
+    private enum Tone
+    {
+        Information,
+        Verbose,
+        Warning,
+        Error
+    }
+
+    private Tone Severity => entry.Level switch
+    {
+        "Warning" or "Warn" => Tone.Warning,
+        // Critical 与 Error 同为失败，颜色不再细分，文字仍分别显示「严重」「错误」。
+        "Error" or "Critical" or "Fatal" => Tone.Error,
+        "Debug" or "Trace" => Tone.Verbose,
+        _ => Tone.Information
+    };
+
     public string TimeText => entry.TimestampUtc.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.CurrentCulture);
     public string LevelText => entry.Level switch
     {
         "Information" or "Info" => "信息",
         "Warning" or "Warn" => "警告",
         "Error" => "错误",
+        "Critical" or "Fatal" => "严重",
         "Debug" => "调试",
         "Trace" => "跟踪",
         _ => entry.Level
     };
+
+    /// <summary>调试/跟踪属于噪声级别：弱化显示，让信息以上的行先被看到。</summary>
+    public bool IsVerboseLevel => Severity == Tone.Verbose;
+
+    public bool IsWarningLevel => Severity == Tone.Warning;
+
+    public bool IsErrorLevel => Severity == Tone.Error;
+
     public string CategoryText => entry.Category;
     public string MessageText => entry.SanitizedMessage;
 }

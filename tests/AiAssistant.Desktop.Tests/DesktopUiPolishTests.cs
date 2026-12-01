@@ -380,6 +380,58 @@ public sealed partial class DesktopViewModelTests
         await Task.CompletedTask;
     });
 
+    [Fact]
+    public Task DiagnosticsLogs_ColorLevelsAndKeepCategoryNeutral() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var diagnostics = new DiagnosticsViewModel(new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            logReader: new FakeDiagnosticLogReader(
+                new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Information", "AppRuntime", "Runtime initialized cleanly."),
+                new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Warning", "CapturePipeline", "One frame was dropped."),
+                new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Error", "Storage", "Write failed."))));
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            diagnostics,
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("diagnostics-log-tone")));
+
+        await diagnostics.RefreshCommand.ExecuteAsync(null);
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        await WaitUntilAsync(() => TextBlockWithText(window, "警告") is not null);
+
+        var variant = Avalonia.Application.Current!.ActualThemeVariant;
+        var primary = Resolve<ISolidColorBrush>("TextPrimaryBrush", variant).Color;
+        var muted = Resolve<ISolidColorBrush>("MutedBrush", variant).Color;
+        var warning = Resolve<ISolidColorBrush>("WarningForegroundBrush", variant).Color;
+        var danger = Resolve<ISolidColorBrush>("DangerForegroundBrush", variant).Color;
+        var accent = Resolve<ISolidColorBrush>("AccentBrush", variant).Color;
+
+        // 级别必须按严重程度分色，且信息级仍是正文色。
+        Assert.Equal(primary, SolidColor(TextBlockWithText(window, "信息")!.Foreground));
+        Assert.Equal(warning, SolidColor(TextBlockWithText(window, "警告")!.Foreground));
+        Assert.Equal(danger, SolidColor(TextBlockWithText(window, "错误")!.Foreground));
+
+        // 类别是静态元数据：不能再用强调色（会被读成链接）。
+        var category = SolidColor(TextBlockWithText(window, "CapturePipeline")!.Foreground);
+        Assert.Equal(muted, category);
+        Assert.NotEqual(accent, category);
+
+        window.Close();
+    });
+
+    private static TextBlock? TextBlockWithText(Window window, string text) =>
+        window.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(block => block.Text == text && block.IsEffectivelyVisible);
+
     private static Button? DangerButton(Window window) =>
         window.GetVisualDescendants().OfType<Button>()
             .FirstOrDefault(button => button.Classes.Contains("danger") && button.IsEffectivelyVisible);

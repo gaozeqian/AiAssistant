@@ -4,6 +4,36 @@
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Tabs.DiagnosticsTabView"
              x:DataType="vm:ShellViewModel">
+  <UserControl.Styles>
+    <!--
+      日志级别：默认正文色，调试/跟踪弱化，警告与错误上语义色。强调色只留给可交互元素，
+      级别与类别都是静态文本，不能再借蓝色表达重点（会被读成链接）。
+      级别文字本身（信息/警告/错误）始终显示，颜色只是附加提示。
+    -->
+    <Style Selector="TextBlock.logLevel">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.verbose">
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.warning">
+      <Setter Property="Foreground" Value="{DynamicResource WarningForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.error">
+      <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
+    </Style>
+    <!-- 类别是元数据不是链接：等宽 + 次级色，靠字形而不是颜色区分。 -->
+    <Style Selector="TextBlock.logCategory">
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+      <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+  </UserControl.Styles>
   <ScrollViewer DataContext="{Binding Diagnostics}" x:DataType="vm:DiagnosticsViewModel" Margin="0,12,0,0">
     <StackPanel Spacing="{DynamicResource SpacingMd}">
       <!-- 右侧给覆盖式滚动条让位：几何关系被 headless 用例锁定，宽度走 ScrollGutterMargin 令牌。 -->
@@ -229,8 +259,11 @@
               <DataTemplate x:DataType="vm:DiagnosticLogItem">
                 <Grid ColumnDefinitions="120,90,240,*" Margin="0,4">
                   <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-                  <TextBlock Grid.Column="1" Text="{Binding LevelText}" FontSize="{DynamicResource FontSizeBody}" FontWeight="SemiBold" />
-                  <TextBlock Grid.Column="2" Text="{Binding CategoryText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Text="{Binding LevelText}" Classes="logLevel"
+                             Classes.verbose="{Binding IsVerboseLevel}"
+                             Classes.warning="{Binding IsWarningLevel}"
+                             Classes.error="{Binding IsErrorLevel}" />
+                  <TextBlock Grid.Column="2" Text="{Binding CategoryText}" Classes="logCategory" />
                   <TextBlock Grid.Column="3" Text="{Binding MessageText}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap" />
                 </Grid>
               </DataTemplate>

@@ -710,12 +710,14 @@ public sealed partial class DesktopViewModelTests
         }
     }
 
-    private sealed class FakeDiagnosticLogReader : IDiagnosticLogReader
+    private sealed class FakeDiagnosticLogReader(params DiagnosticLogEntry[] entries) : IDiagnosticLogReader
     {
+        private readonly IReadOnlyList<DiagnosticLogEntry> _entries = entries.Length > 0
+            ? entries
+            : [new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Information", "AppRuntime", "Runtime initialized cleanly.")];
+
         public IReadOnlyList<DiagnosticLogEntry> GetRecentEntries(int maxCount = 50) =>
-        [
-            new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Information", "AppRuntime", "Runtime initialized cleanly.")
-        ];
+            _entries.Take(maxCount).ToArray();
 
         public Task ExportConfirmedPreviewAsync(string destinationPath, string confirmedJsonPreview, CancellationToken ct) =>
             Task.CompletedTask;
