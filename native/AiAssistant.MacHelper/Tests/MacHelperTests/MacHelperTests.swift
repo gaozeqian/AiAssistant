@@ -55,6 +55,30 @@ final class MacHelperTests: XCTestCase {
         XCTAssertEqual(decoded.screenFrame?.perceptualHash, 42)
     }
 
+    func testScreenFrameRoundTripsDisplayWindowIdentity() throws {
+        let frame = MacScreenFrameDto(
+            width: 1280,
+            height: 720,
+            perceptualHash: 7,
+            pngBase64: "iVBORw0KGgo=",
+            displayId: "display-2",
+            displayName: "2",
+            displayLeft: 1920,
+            displayTop: 0,
+            displayWidth: 1920,
+            displayHeight: 1080,
+            isPrimary: false,
+            isForegroundDisplay: false,
+            appName: "1Password",
+            windowTitle: "Master Vault")
+
+        let decoded = try decoder.decode(MacScreenFrameDto.self, from: encoder.encode(frame))
+        XCTAssertEqual(decoded.appName, "1Password")
+        XCTAssertEqual(decoded.windowTitle, "Master Vault")
+        XCTAssertEqual(decoded.isForegroundDisplay, false)
+        XCTAssertEqual(decoded.displayId, "display-2")
+    }
+
     func testPermissionsSnapshotMapsEveryField() throws {
         let dto = MacPermissionsDto(
             screenRecording: "granted",

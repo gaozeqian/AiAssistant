@@ -1,3 +1,5 @@
+using AiAssistant.Application.Ports;
+
 namespace AiAssistant.Application.Policies;
 
 /// <summary>
@@ -44,6 +46,35 @@ public sealed class PrivacyBlacklistPolicy
         {
             if ((!string.IsNullOrEmpty(appName) && appName.Contains(pattern, StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrEmpty(windowTitle) && windowTitle.Contains(pattern, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Sample-level decision. Besides the sample's own app/title it inspects every window the media
+    /// contains: a composite capture (Wayland portal stream) cannot name one owner, and storing its
+    /// pixels would otherwise leak a blacklisted application shown on another output.
+    /// </summary>
+    public bool IsExcluded(CapturedSample sample)
+    {
+        ArgumentNullException.ThrowIfNull(sample);
+        if (IsExcluded(sample.AppName, sample.WindowTitle))
+        {
+            return true;
+        }
+
+        if (sample.VisibleWindows is not { Count: > 0 } windows)
+        {
+            return false;
+        }
+
+        foreach (var window in windows)
+        {
+            if (IsExcluded(window.AppName, window.WindowTitle))
             {
                 return true;
             }

@@ -17,7 +17,15 @@ public sealed record PortalStreamDescriptor(
     ulong? PipeWireSerial,
     int Width,
     int Height,
-    string? StreamId);
+    string? StreamId,
+    int? PositionX = null,
+    int? PositionY = null,
+    /// <summary>Portal <c>source_type</c>: 1 = monitor, 2 = window, 3 = virtual. Null when unreported.</summary>
+    int? SourceType = null)
+{
+    /// <summary>True when the stream is a single output, so its position/size describe one display.</summary>
+    public bool IsMonitorSource => SourceType == 1 || (SourceType is null && PositionX.HasValue && PositionY.HasValue);
+}
 
 public sealed record PortalStartResult(
     IReadOnlyList<PortalStreamDescriptor> Streams,

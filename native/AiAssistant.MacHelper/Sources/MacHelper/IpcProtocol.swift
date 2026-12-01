@@ -48,6 +48,12 @@ struct MacScreenFrameDto: Codable, Sendable {
     var displayHeight: Int? = nil
     var isPrimary: Bool? = nil
     var isForegroundDisplay: Bool? = nil
+    /// Top-level window occupying that display. The host's privacy blacklist matches on these two
+    /// fields, so a secondary monitor must report what it really shows instead of a placeholder.
+    /// Nil for the foreground display (the host already knows the frontmost window) and for a
+    /// display that shows nothing but the desktop.
+    var appName: String? = nil
+    var windowTitle: String? = nil
 }
 
 struct MacExtractedTextDto: Codable, Sendable {

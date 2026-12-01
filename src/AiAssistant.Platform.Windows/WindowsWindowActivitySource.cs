@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
@@ -27,19 +26,7 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
         }
 
         var hwnd = Win32Native.GetForegroundWindow();
-        if (hwnd == 0)
-        {
-            return Task.FromResult<CapturedSample?>(null);
-        }
-
-        var titleLen = Win32Native.GetWindowTextLengthW(hwnd);
-        var titleBuffer = new char[Math.Max(titleLen + 2, 256)];
-        var copied = Win32Native.GetWindowTextW(hwnd, titleBuffer, titleBuffer.Length);
-        var title = copied > 0 ? new string(titleBuffer, 0, copied).Trim() : string.Empty;
-
-        _ = Win32Native.GetWindowThreadProcessId(hwnd, out var pid);
-        var appName = TryResolveProcessName((int)pid);
-        if (string.IsNullOrWhiteSpace(title) && string.Equals(appName, "Unknown", StringComparison.Ordinal))
+        if (hwnd == 0 || Win32WindowIdentity.FromHandle(hwnd) is not { } identity)
         {
             return Task.FromResult<CapturedSample?>(null);
         }
@@ -47,8 +34,8 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
         var sample = new CapturedSample(
             clock.Now(),
             SourceKind.WindowActivity,
-            appName,
-            string.IsNullOrWhiteSpace(title) ? appName : title,
+            identity.AppName,
+            identity.WindowTitle,
             NativeWindowHandle: hwnd);
 
         return Task.FromResult<CapturedSample?>(sample);
@@ -113,16 +100,20 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
                                 RawMediaBytes = frame.EncodedPngBytes,
                                 MediaKind = ContentKind.ScreenshotPng,
                                 PerceptualHash = frame.PerceptualHash,
-                                Metadata = metadata
+                                Metadata = metadata,
+                                VisibleWindows = frame.VisibleWindows
                             };
                         }
                         else
                         {
+                            // The frame carries the top-level window that display is showing, so the
+                            // privacy blacklist is evaluated against the secondary monitor's own
+                            // content instead of a "Desktop" placeholder no pattern can match.
                             yield return new CapturedSample(
                                 frame.Timestamp,
                                 SourceKind.ScreenFrame,
-                                "Desktop",
-                                frame.Display is null ? "显示器" : $"显示器 {frame.Display.Name}",
+                                frame.AppName ?? ScreenCaptureLabels.DesktopAppName,
+                                frame.WindowTitle ?? ScreenCaptureLabels.DescribeDisplay(frame.Display),
                                 RawMediaBytes: frame.EncodedPngBytes,
                                 MediaKind: ContentKind.ScreenshotPng,
                                 PerceptualHash: frame.PerceptualHash,
@@ -139,22 +130,4 @@ public sealed class WindowsWindowActivitySource(IClock clock, IScreenCapture? sc
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
-    private static string TryResolveProcessName(int pid)
-    {
-        if (pid <= 0)
-        {
-            return "Unknown";
-        }
-
-        try
-        {
-            using var proc = Process.GetProcessById(pid);
-            return string.IsNullOrWhiteSpace(proc.ProcessName) ? "Unknown" : proc.ProcessName;
-        }
-        catch
-        {
-            return "Unknown";
-        }
-    }
 }

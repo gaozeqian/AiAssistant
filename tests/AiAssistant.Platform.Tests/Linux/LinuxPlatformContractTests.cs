@@ -145,6 +145,42 @@ public sealed class LinuxPlatformContractTests : IDisposable
     }
 
     [Fact]
+    public async Task WaylandCapture_ListsOnlyWindowsInsideTheSharedOutput_SoTheBlacklistCanSeeThem()
+    {
+        var store = new FakeTokenStore();
+        var client = new FakePortalClient
+        {
+            // The user shared the second output (DP-2) only.
+            StreamsOverride = [new PortalStreamDescriptor(77, 1001, 1920, 1080, "DP-2", 1920, 0, 1)]
+        };
+        await using var manager = CreateManager(client, store);
+        var atSpi = new FakeAtSpiClient();
+        var reference = new AtSpiAccessibleObject(":1.7", "/org/a11y/atspi/accessible/7");
+        atSpi.VisibleWindows.Add(new AtSpiWindowSnapshot("Code", "Main.cs", false, reference, new AtSpiRect(1920, 0, 1920, 1080)));
+        // Painted on the other output: must not poison the shared one.
+        atSpi.VisibleWindows.Add(new AtSpiWindowSnapshot("KeePassXC", "Passwords", false, reference, new AtSpiRect(0, 0, 1920, 1080)));
+        // No extents reported by the toolkit: kept, because an unknown area must be assumed to overlap.
+        atSpi.VisibleWindows.Add(new AtSpiWindowSnapshot("Bitwarden", "Vault", false, reference));
+
+        var capture = new WaylandScreenCapture(
+            client,
+            manager,
+            new SystemClock(),
+            NullLogger<WaylandScreenCapture>.Instance,
+            pipeWireStream: null,
+            pipeWireOptions: null,
+            atSpi: atSpi);
+
+        var frame = Assert.Single(await capture.CaptureDisplaysAsync(new ScreenCaptureTarget(), CancellationToken.None));
+        Assert.Equal("DP-2", frame.Display?.Id);
+        Assert.Equal(1920, frame.Display?.Left);
+        Assert.NotNull(frame.VisibleWindows);
+        Assert.Contains(frame.VisibleWindows!, window => window.AppName == "Code");
+        Assert.Contains(frame.VisibleWindows!, window => window.AppName == "Bitwarden");
+        Assert.DoesNotContain(frame.VisibleWindows!, window => window.AppName == "KeePassXC");
+    }
+
+    [Fact]
     public async Task RestoreTokenStore_EncryptsAtRest_DetectsTampering_AndClearsOnlyItsOwnFile()
     {
         var directory = Path.Combine(_tempRoot, "portal");
@@ -342,6 +378,9 @@ public sealed class LinuxPlatformContractTests : IDisposable
         public bool RejectStartWithRestoreToken { get; init; }
         public bool CancelAllStarts { get; init; }
         public Exception? ScreenshotFailure { get; set; }
+
+        /// <summary>Streams the fake portal reports; null keeps a single monitor stream without geometry.</summary>
+        public IReadOnlyList<PortalStreamDescriptor>? StreamsOverride { get; set; }
         public List<string?> RestoreTokensReceived { get; } = [];
         public string? CurrentRestoreToken { get; private set; }
 
@@ -372,7 +411,7 @@ public sealed class LinuxPlatformContractTests : IDisposable
             }
 
             return Task.FromResult(new PortalStartResult(
-                [new PortalStreamDescriptor(77, 1001, 1920, 1080, "monitor-1")],
+                StreamsOverride ?? [new PortalStreamDescriptor(77, 1001, 1920, 1080, "monitor-1")],
                 $"token-{_sequence}"));
         }
 
@@ -402,8 +441,14 @@ public sealed class LinuxPlatformContractTests : IDisposable
             true,
             new AtSpiAccessibleObject(":1.42", "/org/a11y/atspi/accessible/1"));
 
+        /// <summary>Windows the fake reports as painted; the capture adapter is asserted against it.</summary>
+        public List<AtSpiWindowSnapshot> VisibleWindows { get; } = [];
+
         public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "Fake AT-SPI");
         public Task<AtSpiWindowSnapshot?> GetFocusedWindowAsync(CancellationToken ct) => Task.FromResult<AtSpiWindowSnapshot?>(_window);
+
+        public Task<IReadOnlyList<AtSpiWindowSnapshot>> GetVisibleWindowsAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<AtSpiWindowSnapshot>>(VisibleWindows);
         public Task<string?> ExtractTextAsync(nint windowHandle, CancellationToken ct) =>
             Task.FromResult<string?>(windowHandle == _window.StableHandle ? "SAFE_AT_SPI_TEXT" : null);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

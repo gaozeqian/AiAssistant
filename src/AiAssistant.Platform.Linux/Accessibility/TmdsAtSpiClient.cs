@@ -10,7 +10,25 @@ namespace AiAssistant.Platform.Linux.Accessibility;
 
 public sealed record AtSpiAccessibleObject(string BusName, string ObjectPath);
 
-public sealed record AtSpiWindowSnapshot(string AppName, string Title, bool IsFocused, AtSpiAccessibleObject Reference)
+/// <summary>Screen rectangle in global coordinates (AT-SPI <c>CoordType.SCREEN</c>).</summary>
+public sealed record AtSpiRect(int X, int Y, int Width, int Height)
+{
+    public bool Intersects(AtSpiRect other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return X < other.X + other.Width &&
+               other.X < X + Width &&
+               Y < other.Y + other.Height &&
+               other.Y < Y + Height;
+    }
+}
+
+public sealed record AtSpiWindowSnapshot(
+    string AppName,
+    string Title,
+    bool IsFocused,
+    AtSpiAccessibleObject Reference,
+    AtSpiRect? Extents = null)
 {
     public nint StableHandle
     {
@@ -26,6 +44,14 @@ public interface IAtSpiAccessibilityClient : IAsyncDisposable
 {
     CapabilityState Capability { get; }
     Task<AtSpiWindowSnapshot?> GetFocusedWindowAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Every on-screen top-level window with its app name, title and screen extents. Wayland forbids
+    /// the global window enumeration X11 offers, so this is the only way to learn what a portal
+    /// capture contains; coverage depends on the applications exposing AT-SPI.
+    /// </summary>
+    Task<IReadOnlyList<AtSpiWindowSnapshot>> GetVisibleWindowsAsync(CancellationToken ct);
+
     Task<string?> ExtractTextAsync(nint windowHandle, CancellationToken ct);
 }
 
@@ -36,6 +62,7 @@ public interface IAtSpiAccessibilityClient : IAsyncDisposable
 public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
 {
     private const string AccessibleInterface = "org.a11y.atspi.Accessible";
+    private const string ComponentInterface = "org.a11y.atspi.Component";
     private const string TextInterface = "org.a11y.atspi.Text";
     private const string PropertiesInterface = "org.freedesktop.DBus.Properties";
     private const uint RoleDialog = 16;
@@ -45,9 +72,22 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
     private const uint RoleWindow = 69;
     private const uint StateActive = 1;
     private const uint StateFocused = 12;
+    private const uint StateIconified = 15;
+
+    /// <summary>AT-SPI state index 25; a window without it is not painted on any output.</summary>
+    private const uint StateShowing = 25;
+
+    /// <summary>AT-SPI <c>CoordType.SCREEN</c>: extents in global (multi-monitor) coordinates.</summary>
+    private const uint CoordTypeScreen = 0;
+
+    /// <summary>A capture cycle can ask twice (window change + heartbeat); one scan is enough.</summary>
+    private const long VisibleWindowCacheMs = 1_500;
 
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
     private readonly Dictionary<nint, AtSpiWindowSnapshot> _knownWindows = [];
+    private readonly Lock _visibleCacheLock = new();
+    private IReadOnlyList<AtSpiWindowSnapshot>? _visibleCache;
+    private long _visibleCacheAtMs;
     private DBusConnection? _a11yConnection;
     private string? _lastErrorType;
     private bool _hasConnected;
@@ -117,6 +157,74 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
             MarkConnectionFailure(ex);
             return null;
         }
+    }
+
+    public async Task<IReadOnlyList<AtSpiWindowSnapshot>> GetVisibleWindowsAsync(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!OperatingSystem.IsLinux())
+        {
+            return [];
+        }
+
+        lock (_visibleCacheLock)
+        {
+            if (_visibleCache is not null && Environment.TickCount64 - _visibleCacheAtMs < VisibleWindowCacheMs)
+            {
+                return _visibleCache;
+            }
+        }
+
+        var windows = new List<AtSpiWindowSnapshot>();
+        try
+        {
+            await EnsureConnectedAsync(ct);
+            var root = new AtSpiAccessibleObject("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root");
+            foreach (var app in (await GetChildrenAsync(root, ct)).Take(64))
+            {
+                var appName = await GetNameAsync(app, ct) ?? "Unknown";
+                foreach (var child in (await GetChildrenAsync(app, ct)).Take(128))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var role = await GetRoleAsync(child, ct);
+                    if (role is not (RoleDialog or RoleFrame or RoleWindow))
+                    {
+                        continue;
+                    }
+
+                    var states = await GetStatesAsync(child, ct);
+                    // Only what is actually painted: SHOWING and not iconified. Minimised windows keep
+                    // their AT-SPI node, and treating them as visible would pause capture for nothing.
+                    if (!states.Contains(StateShowing) || states.Contains(StateIconified))
+                    {
+                        continue;
+                    }
+
+                    var title = await GetNameAsync(child, ct);
+                    windows.Add(new AtSpiWindowSnapshot(
+                        appName,
+                        string.IsNullOrWhiteSpace(title) ? appName : title,
+                        states.Contains(StateFocused),
+                        child,
+                        await GetExtentsAsync(child, ct)));
+                }
+            }
+
+            _lastErrorType = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            MarkConnectionFailure(ex);
+            return [];
+        }
+
+        lock (_visibleCacheLock)
+        {
+            _visibleCache = windows;
+            _visibleCacheAtMs = Environment.TickCount64;
+        }
+
+        return windows;
     }
 
     public async Task<string?> ExtractTextAsync(nint windowHandle, CancellationToken ct)
@@ -341,6 +449,39 @@ public sealed class TmdsAtSpiClient : IAtSpiAccessibilityClient
             request,
             (Message message, object? _) => read(message.GetBodyReader()),
             null).WaitAsync(ct);
+    }
+
+    /// <summary>
+    /// Screen extents of one window. Null when the toolkit does not implement the Component interface;
+    /// callers must then treat the window as possibly inside the capture instead of assuming it is not.
+    /// </summary>
+    private async Task<AtSpiRect?> GetExtentsAsync(AtSpiAccessibleObject target, CancellationToken ct)
+    {
+        try
+        {
+            return await CallAsync(
+                target,
+                ComponentInterface,
+                "GetExtents",
+                "u",
+                writer => writer.WriteUInt32(CoordTypeScreen),
+                reader =>
+                {
+                    reader.AlignStruct();
+                    var x = reader.ReadInt32();
+                    var y = reader.ReadInt32();
+                    var width = reader.ReadInt32();
+                    var height = reader.ReadInt32();
+                    return new AtSpiRect(x, y, width, height);
+                },
+                ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Best-effort geometry: an app without org.a11y.atspi.Component still gets its name into
+            // the blacklist check, just without a rectangle.
+            return null;
+        }
     }
 
     private static List<AtSpiAccessibleObject> ReadChildren(Reader reader)

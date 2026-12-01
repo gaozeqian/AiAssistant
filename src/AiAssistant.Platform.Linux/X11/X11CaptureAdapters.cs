@@ -85,6 +85,57 @@ internal static partial class X11Native
 
     [DllImport("libX11.so.6")]
     internal static extern int XDestroyImage(nint image);
+
+    [DllImport("libX11.so.6")]
+    internal static extern int XGetGeometry(
+        nint display,
+        nint drawable,
+        out nint rootReturn,
+        out int xReturn,
+        out int yReturn,
+        out uint widthReturn,
+        out uint heightReturn,
+        out uint borderWidthReturn,
+        out uint depthReturn);
+
+    [DllImport("libX11.so.6")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool XTranslateCoordinates(
+        nint display,
+        nint sourceWindow,
+        nint destinationWindow,
+        int sourceX,
+        int sourceY,
+        out int destinationX,
+        out int destinationY,
+        out nint childReturn);
+
+    /// <summary>XRandR 1.5 <c>XRRMonitorInfo</c>; the trailing output array is not read.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct XrrMonitorInfo
+    {
+        internal nuint Name;
+        internal int Primary;
+        internal int Automatic;
+        internal int OutputCount;
+        internal int X;
+        internal int Y;
+        internal int Width;
+        internal int Height;
+        internal int MillimetreWidth;
+        internal int MillimetreHeight;
+        internal nint Outputs;
+    }
+
+    /// <summary>
+    /// <c>XRRGetMonitors</c> enumerates RandR 1.5 monitors. Declared against libXrandr.so.2, which is
+    /// optional: callers catch <see cref="DllNotFoundException"/> and fall back to the root window.
+    /// </summary>
+    [DllImport("libXrandr.so.2")]
+    internal static extern nint XRRGetMonitors(nint display, nint window, int getActive, out int monitorCount);
+
+    [DllImport("libXrandr.so.2")]
+    internal static extern void XRRFreeMonitors(nint monitors);
 }
 
 /// <summary>Pure XImage pixel conversion, independently testable without an X server.</summary>
@@ -214,7 +265,7 @@ public static class X11PixelConverter
 public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
 {
     public CapabilityState Capability => OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"))
-        ? CapabilityState.Supported(CapabilityKind.ScreenCapture, "X11 XGetImage 截图（PNG + 感知哈希）")
+        ? CapabilityState.Supported(CapabilityKind.ScreenCapture, "X11 XGetImage 逐显示器截图（PNG + 感知哈希）")
         : CapabilityState.Unavailable(CapabilityKind.ScreenCapture, "X11 显示不可用");
 
     public Task<IReadOnlyList<ScreenCaptureFrame>> CaptureDisplaysAsync(ScreenCaptureTarget target, CancellationToken ct)
@@ -226,7 +277,6 @@ public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
         }
 
         nint display = 0;
-        nint image = 0;
         try
         {
             display = X11Native.XOpenDisplay(null);
@@ -236,39 +286,122 @@ public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
             }
 
             var root = X11Native.XDefaultRootWindow(display);
-            var width = X11Native.XDisplayWidth(display, 0);
-            var height = X11Native.XDisplayHeight(display, 0);
-            if (root == 0 || width <= 0 || height <= 0 || width > 16384 || height > 16384)
+            var rootWidth = X11Native.XDisplayWidth(display, 0);
+            var rootHeight = X11Native.XDisplayHeight(display, 0);
+            if (root == 0 || rootWidth <= 0 || rootHeight <= 0 || rootWidth > 16384 || rootHeight > 16384)
             {
                 return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
             }
 
-            image = X11Native.XGetImage(display, root, 0, 0, (uint)width, (uint)height, X11Native.AllPlanes, X11Native.ZPixmap);
-            if (image == 0)
+            var monitors = X11DisplayQueries.QueryMonitors(display, root, rootWidth, rootHeight);
+            // Null means the window manager does not publish EWMH stacking order. A secondary monitor's
+            // pixels cannot be attributed in that case, and storing them would bypass the privacy
+            // blacklist (which matches on app name and title), so they are skipped.
+            var windows = X11DisplayQueries.TryQueryClientWindows(display, root);
+            var foregroundMonitor = ResolveForegroundMonitor(display, root, monitors, target.WindowHandle);
+
+            var frames = new List<ScreenCaptureFrame>(monitors.Count);
+            foreach (var monitor in monitors)
             {
-                return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+                ct.ThrowIfCancellationRequested();
+                var isForegroundDisplay = ReferenceEquals(monitor, foregroundMonitor);
+                if (!isForegroundDisplay && windows is null)
+                {
+                    continue;
+                }
+
+                var frame = CaptureMonitor(display, root, rootWidth, rootHeight, monitor, isForegroundDisplay, windows);
+                if (frame is not null)
+                {
+                    frames.Add(frame);
+                }
             }
 
+            return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>(frames);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OverflowException)
+        {
+            return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+        }
+        finally
+        {
+            if (display != 0)
+            {
+                _ = X11Native.XCloseDisplay(display);
+            }
+        }
+    }
+
+    /// <summary>The monitor whose area hosts the foreground window's centre; primary when unknown.</summary>
+    private static X11Monitor? ResolveForegroundMonitor(
+        nint display,
+        nint root,
+        IReadOnlyList<X11Monitor> monitors,
+        nint windowHandle)
+    {
+        if (windowHandle != 0 &&
+            X11Native.XGetGeometry(display, windowHandle, out _, out _, out _, out var width, out var height, out _, out _) != 0 &&
+            X11Native.XTranslateCoordinates(display, windowHandle, root, 0, 0, out var x, out var y, out _))
+        {
+            return X11DisplayLayout.MonitorAt(monitors, x + ((int)width / 2), y + ((int)height / 2));
+        }
+
+        return X11DisplayLayout.PrimaryMonitor(monitors);
+    }
+
+    private ScreenCaptureFrame? CaptureMonitor(
+        nint display,
+        nint root,
+        int rootWidth,
+        int rootHeight,
+        X11Monitor monitor,
+        bool isForegroundDisplay,
+        IReadOnlyList<X11WindowRef>? windows)
+    {
+        var x = Math.Max(0, monitor.X);
+        var y = Math.Max(0, monitor.Y);
+        var width = Math.Min(monitor.Width, rootWidth - x);
+        var height = Math.Min(monitor.Height, rootHeight - y);
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        var image = X11Native.XGetImage(display, root, x, y, (uint)width, (uint)height, X11Native.AllPlanes, X11Native.ZPixmap);
+        if (image == 0)
+        {
+            return null;
+        }
+
+        try
+        {
             var layout = Marshal.PtrToStructure<X11Native.XImageLayout>(image);
             if (layout.Data == 0 || layout.BytesPerLine <= 0 || layout.BitsPerPixel is not (24 or 32))
             {
-                return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+                return null;
             }
 
-            var byteCount = checked(layout.BytesPerLine * layout.Height);
+            var sourceWidth = layout.Width;
+            var sourceHeight = layout.Height;
+            if (sourceWidth <= 0 || sourceHeight <= 0)
+            {
+                return null;
+            }
+
+            var byteCount = checked(layout.BytesPerLine * sourceHeight);
             if (byteCount <= 0 || byteCount > 512 * 1024 * 1024)
             {
-                return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+                return null;
             }
 
             var raw = new byte[byteCount];
             Marshal.Copy(layout.Data, raw, 0, byteCount);
-            var targetWidth = Math.Min(width, ScreenCaptureLimits.MaxFrameWidth);
-            var targetHeight = Math.Max(1, (int)Math.Round((double)height * targetWidth / width));
+            var targetWidth = Math.Min(sourceWidth, ScreenCaptureLimits.MaxFrameWidth);
+            var targetHeight = Math.Max(1, (int)Math.Round((double)sourceHeight * targetWidth / sourceWidth));
             var bgra = X11PixelConverter.DownsampleToBgra32(
                 raw,
-                width,
-                height,
+                sourceWidth,
+                sourceHeight,
                 layout.BytesPerLine,
                 layout.BitsPerPixel,
                 layout.ByteOrder,
@@ -279,25 +412,35 @@ public sealed class X11ScreenCapture(IClock clock) : IScreenCapture
                 targetHeight);
             var hash = PerceptualHash.ComputeFromBgra32(bgra, targetWidth, targetHeight, targetWidth * 4);
             var png = PngCodec.EncodeBgra32(bgra, targetWidth, targetHeight);
-            // The X11 root window spans every monitor (Xinerama/RandR), so one composite frame covers them all.
-            return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>(
-                [new ScreenCaptureFrame(clock.Now(), targetWidth, targetHeight, hash, png, IsForegroundDisplay: true)]);
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OverflowException)
-        {
-            return Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>([]);
+            var displayInfo = new DisplayInfo(
+                monitor.Id,
+                monitor.Name,
+                monitor.X,
+                monitor.Y,
+                monitor.Width,
+                monitor.Height,
+                monitor.IsPrimary);
+
+            // Only the foreground monitor is attributed by the caller (it owns the foreground window);
+            // every other monitor reports the window it shows so the blacklist can match it.
+            var topWindow = isForegroundDisplay || windows is null
+                ? null
+                : X11DisplayLayout.TopWindowAt(windows, monitor.CenterX, monitor.CenterY);
+
+            return new ScreenCaptureFrame(
+                clock.Now(),
+                targetWidth,
+                targetHeight,
+                hash,
+                png,
+                displayInfo,
+                isForegroundDisplay,
+                topWindow?.AppName,
+                topWindow?.WindowTitle);
         }
         finally
         {
-            if (image != 0)
-            {
-                _ = X11Native.XDestroyImage(image);
-            }
-
-            if (display != 0)
-            {
-                _ = X11Native.XCloseDisplay(display);
-            }
+            _ = X11Native.XDestroyImage(image);
         }
     }
 
@@ -368,7 +511,7 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
                 propertyData = 0;
             }
 
-            var appName = ReadProcessName(pid);
+            var appName = X11DisplayQueries.ReadProcessName(pid);
             if (string.IsNullOrWhiteSpace(title))
             {
                 title = appName;
@@ -435,15 +578,35 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
                 {
                     foreach (var frame in frames)
                     {
-                        yield return current with
+                        var metadata = ScreenCaptureMetadata.FromDisplay(frame);
+                        if (frame.IsForegroundDisplay)
                         {
-                            Timestamp = frame.Timestamp,
-                            Source = SourceKind.ScreenFrame,
-                            RawMediaBytes = frame.EncodedPngBytes,
-                            MediaKind = ContentKind.ScreenshotPng,
-                            PerceptualHash = frame.PerceptualHash,
-                            Metadata = ScreenCaptureMetadata.FromDisplay(frame)
-                        };
+                            yield return current with
+                            {
+                                Timestamp = frame.Timestamp,
+                                Source = SourceKind.ScreenFrame,
+                                RawMediaBytes = frame.EncodedPngBytes,
+                                MediaKind = ContentKind.ScreenshotPng,
+                                PerceptualHash = frame.PerceptualHash,
+                                Metadata = metadata,
+                                VisibleWindows = frame.VisibleWindows
+                            };
+                        }
+                        else
+                        {
+                            // The frame carries the window that monitor shows, so the privacy blacklist
+                            // is evaluated against the secondary monitor's own content instead of the
+                            // foreground app or a "Desktop" placeholder.
+                            yield return new CapturedSample(
+                                frame.Timestamp,
+                                SourceKind.ScreenFrame,
+                                frame.AppName ?? ScreenCaptureLabels.DesktopAppName,
+                                frame.WindowTitle ?? ScreenCaptureLabels.DescribeDisplay(frame.Display),
+                                RawMediaBytes: frame.EncodedPngBytes,
+                                MediaKind: ContentKind.ScreenshotPng,
+                                PerceptualHash: frame.PerceptualHash,
+                                Metadata: metadata);
+                        }
                     }
 
                     continue;
@@ -455,21 +618,4 @@ internal sealed class X11WindowActivitySource(IClock clock, IScreenCapture? scre
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
-    private static string ReadProcessName(int pid)
-    {
-        if (pid <= 0)
-        {
-            return "Unknown";
-        }
-
-        try
-        {
-            return File.ReadAllText($"/proc/{pid}/comm").Trim() is { Length: > 0 } name ? name : "Unknown";
-        }
-        catch
-        {
-            return "Unknown";
-        }
-    }
 }

@@ -174,7 +174,10 @@ internal static class PlatformRegistrations
             clock,
             provider.GetRequiredService<ILogger<WaylandScreenCapture>>(),
             provider.GetRequiredService<PipeWireScreenCastStream>(),
-            pipeWireOptions));
+            pipeWireOptions,
+            // Lets the portal capture learn which windows are on screen, so the privacy blacklist also
+            // covers applications other than the foreground one (Wayland exposes no window list).
+            provider.GetRequiredService<IAtSpiAccessibilityClient>()));
         services.AddSingleton<LinuxScreenCapture>();
         services.AddSingleton<IScreenCapture>(provider => provider.GetRequiredService<LinuxScreenCapture>());
         services.AddSingleton<IWindowActivitySource>(provider => new LinuxWindowActivitySource(

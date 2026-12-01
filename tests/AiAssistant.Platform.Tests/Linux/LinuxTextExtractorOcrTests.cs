@@ -76,6 +76,9 @@ public sealed class LinuxTextExtractorOcrTests
         public Task<AtSpiWindowSnapshot?> GetFocusedWindowAsync(CancellationToken ct) =>
             Task.FromResult<AtSpiWindowSnapshot?>(null);
 
+        public Task<IReadOnlyList<AtSpiWindowSnapshot>> GetVisibleWindowsAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<AtSpiWindowSnapshot>>([]);
+
         public Task<string?> ExtractTextAsync(nint windowHandle, CancellationToken ct) =>
             Task.FromResult(text);
 

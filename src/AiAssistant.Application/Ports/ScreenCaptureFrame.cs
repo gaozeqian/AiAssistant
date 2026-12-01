@@ -26,6 +26,14 @@ public sealed record DisplayInfo(
 /// <summary>
 /// One captured display frame. A multi-monitor desktop yields one frame per display so each
 /// monitor gets its own activity record instead of only the primary screen being stored.
+/// <para>
+/// <see cref="AppName"/> and <see cref="WindowTitle"/> identify the top-level window occupying that
+/// display. Adapters that can resolve it must fill them in: the privacy blacklist matches on those
+/// two fields, so a display labelled "Desktop" would be captured even when it shows a blacklisted
+/// app (password manager, private browsing) on the second monitor. They stay null for the display
+/// hosting the foreground window (the caller already has that identity) and for displays showing
+/// nothing but shell surfaces.
+/// </para>
 /// </summary>
 public sealed record ScreenCaptureFrame(
     OccurredTimestamp Timestamp,
@@ -34,10 +42,41 @@ public sealed record ScreenCaptureFrame(
     ulong PerceptualHash,
     byte[] EncodedPngBytes,
     DisplayInfo? Display = null,
-    bool IsForegroundDisplay = false);
+    bool IsForegroundDisplay = false,
+    string? AppName = null,
+    string? WindowTitle = null,
+    /// <summary>
+    /// Windows whose pixels are inside this frame when no single window owns it (a portal stream may
+    /// cover several outputs). The pipeline's blacklist rejects the frame when any of them matches.
+    /// </summary>
+    IReadOnlyList<ScreenCaptureWindowRef>? VisibleWindows = null);
 
 /// <summary>What to capture: the foreground window handle lets the adapter pick its display.</summary>
 public sealed record ScreenCaptureTarget(nint WindowHandle = 0);
+
+/// <summary>
+/// One window whose pixels are inside a captured image. Used when the adapter cannot name a single
+/// owning window (a portal stream may cover several outputs), so the privacy blacklist can inspect
+/// every app the frame exposes instead of only the frontmost one.
+/// </summary>
+public sealed record ScreenCaptureWindowRef(string AppName, string WindowTitle);
+
+/// <summary>
+/// Fallback labels for a display whose top-level window could not be resolved (an idle monitor, or an
+/// adapter that cannot map monitors to windows). Centralised so every capture path labels the same way.
+/// </summary>
+public static class ScreenCaptureLabels
+{
+    public const string DesktopAppName = "Desktop";
+
+    /// <summary>「显示器 2」when the display is known, plain「显示器」otherwise.</summary>
+    public static string DescribeDisplay(DisplayInfo? display) =>
+        display is null
+            ? "显示器"
+            : string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"显示器 {display.Name}");
+}
 
 /// <summary>Stable event metadata keys describing which display a frame came from.</summary>
 public static class ScreenCaptureMetadata

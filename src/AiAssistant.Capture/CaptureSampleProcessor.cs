@@ -42,7 +42,9 @@ internal sealed class CaptureSampleProcessor(
             return CaptureSampleOutcome.SkippedBackfill;
         }
 
-        if (blacklistPolicy.IsExcluded(sample.AppName, sample.WindowTitle))
+        // Sample-level check: also rejects frames whose media contains a blacklisted window that the
+        // adapter could not bind to a single app name (Wayland portal composite streams).
+        if (blacklistPolicy.IsExcluded(sample))
         {
             return CaptureSampleOutcome.SkippedBlacklist;
         }

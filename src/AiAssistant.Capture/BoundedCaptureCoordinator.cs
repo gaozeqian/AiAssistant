@@ -196,7 +196,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
             return Task.CompletedTask;
         }
 
-        if (_blacklistPolicy.IsExcluded(sample.AppName, sample.WindowTitle))
+        if (_blacklistPolicy.IsExcluded(sample))
         {
             Interlocked.Increment(ref _droppedByBlacklist);
             NotifyMetrics();
@@ -254,17 +254,21 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                             RawMediaBytes = frame.EncodedPngBytes,
                             MediaKind = ContentKind.ScreenshotPng,
                             PerceptualHash = frame.PerceptualHash,
-                            Metadata = metadata
+                            Metadata = metadata,
+                            VisibleWindows = frame.VisibleWindows
                         }
                         : new CapturedSample(
                             frame.Timestamp,
                             SourceKind.ScreenFrame,
-                            "Desktop",
-                            frame.Display is null ? "显示器" : $"显示器 {frame.Display.Name}",
+                            // Prefer the window the display actually shows so the blacklist sees it;
+                            // the neutral label is only for monitors whose window is unresolved.
+                            frame.AppName ?? ScreenCaptureLabels.DesktopAppName,
+                            frame.WindowTitle ?? ScreenCaptureLabels.DescribeDisplay(frame.Display),
                             RawMediaBytes: frame.EncodedPngBytes,
                             MediaKind: ContentKind.ScreenshotPng,
                             PerceptualHash: frame.PerceptualHash,
-                            Metadata: metadata);
+                            Metadata: metadata,
+                            VisibleWindows: frame.VisibleWindows);
                     await SubmitSampleAsync(item, ct);
                 }
 

@@ -373,6 +373,61 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
         Assert.False(File.Exists(service.PlistFilePath));
     }
 
+    [Fact]
+    public async Task SecondaryDisplayFrameCarriesTheWindowTheHelperReports()
+    {
+        var png = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+        var behavior = new FakeHelperBehavior
+        {
+            // Display 1 hosts the frontmost window, so the host keeps its own identity. Display 2 shows
+            // a password manager: the helper must name it, otherwise the blacklist cannot match it.
+            ScreenFrames =
+            [
+                new MacScreenFrameDto(1280, 720, 1, png, "display-1", "1", 0, 0, 1920, 1080, true, true),
+                new MacScreenFrameDto(1280, 720, 2, png, "display-2", "2", 1920, 0, 1920, 1080, false, false, "1Password", "Master Vault")
+            ]
+        };
+
+        var launcher = new FakeMacHelperLauncher(behavior);
+        await using var supervisor = CreateSupervisor(launcher, out _);
+        await supervisor.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => supervisor.Status == MacHelperSupervisorStatus.Healthy);
+
+        var clock = new SystemClock();
+        var screenCapture = new ScreenCapture(supervisor, clock);
+        var frames = await screenCapture.CaptureDisplaysAsync(new ScreenCaptureTarget(), CancellationToken.None);
+
+        Assert.Equal(2, frames.Count);
+        Assert.True(frames[0].IsForegroundDisplay);
+        Assert.Null(frames[0].AppName);
+        Assert.Equal("display-2", frames[1].Display!.Id);
+        Assert.False(frames[1].IsForegroundDisplay);
+        Assert.Equal("1Password", frames[1].AppName);
+        Assert.Equal("Master Vault", frames[1].WindowTitle);
+
+        // End to end: the source labels the secondary monitor with that window, so the pipeline's
+        // blacklist can drop it instead of storing an unattributable "Desktop" placeholder.
+        var source = new WindowActivitySource(supervisor, clock, screenCapture);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var samples = new List<CapturedSample>();
+        await foreach (var sample in source.CaptureAsync(
+                           new CaptureContext([], TimeSpan.FromSeconds(1)),
+                           cts.Token))
+        {
+            samples.Add(sample);
+            if (samples.Count >= 2)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal("Xcode", samples[0].AppName);
+        Assert.Equal("1Password", samples[1].AppName);
+        Assert.Equal("Master Vault", samples[1].WindowTitle);
+        Assert.Equal("display-2", samples[1].Metadata![ScreenCaptureMetadata.DisplayId]);
+    }
+
     private MacHelperSupervisor CreateSupervisor(
         FakeMacHelperLauncher launcher,
         out MacHelperOptions options,
@@ -434,6 +489,9 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
         public string? LastReceivedToken { get; set; }
         public int? LastHandshakeProtocolVersion { get; set; }
         public int Generation { get; set; }
+
+        /// <summary>Per-display frames the fake helper reports; null keeps the single foreground frame.</summary>
+        public MacScreenFrameDto[]? ScreenFrames { get; set; }
 
         public MacPermissionsDto Permissions() => new(
             GrantText(ScreenRecording),
@@ -595,6 +653,8 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
                 new(request.RequestId, false, ErrorCode: MacHelperProtocol.ErrorCodes.PermissionDenied, Permissions: behavior.Permissions()),
             // Echo the requested cap so the assertion below covers the adapter's frame budget, not a
             // hard-coded number that would stay green if the request regressed to a smaller width.
+            MacHelperProtocol.Methods.ScreenCapture when behavior.ScreenFrames is { Length: > 0 } frames =>
+                new(request.RequestId, true, ScreenFrames: frames),
             MacHelperProtocol.Methods.ScreenCapture =>
                 new(request.RequestId, true, ScreenFrame: new MacScreenFrameDto(request.MaxWidth ?? 1280, 720, 123, Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47]))),
             MacHelperProtocol.Methods.ExtractText =>

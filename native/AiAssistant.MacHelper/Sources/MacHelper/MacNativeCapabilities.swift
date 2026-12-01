@@ -137,6 +137,9 @@ enum MacNativeCapabilities {
                 }
 
                 var frames: [MacScreenFrameDto] = []
+                // Front-to-back order, so the first window containing a point is the one the user sees
+                // there. Needed because only the foreground display is attributed by the host.
+                let windowStack = onScreenWindows()
                 for (index, display) in shareable.displays.enumerated() {
                     let srcWidth = max(1, display.width)
                     let srcHeight = max(1, display.height)
@@ -156,6 +159,13 @@ enum MacNativeCapabilities {
                     }
 
                     let frame = display.frame
+                    let isForegroundDisplay = display.displayID == (foregroundDisplayId ?? 0)
+                    // Every other monitor reports the window it shows: the host's privacy blacklist
+                    // only sees app name and title, so a "Desktop" placeholder would never match and
+                    // a blacklisted app on a second display would be captured anyway.
+                    let identity: OnScreenWindow? = isForegroundDisplay
+                        ? nil
+                        : topWindow(at: CGPoint(x: frame.midX, y: frame.midY), in: windowStack)
                     frames.append(MacScreenFrameDto(
                         width: cgImage.width,
                         height: cgImage.height,
@@ -168,7 +178,9 @@ enum MacNativeCapabilities {
                         displayWidth: Int(frame.width.rounded()),
                         displayHeight: Int(frame.height.rounded()),
                         isPrimary: display.displayID == CGMainDisplayID(),
-                        isForegroundDisplay: display.displayID == (foregroundDisplayId ?? 0)
+                        isForegroundDisplay: isForegroundDisplay,
+                        appName: identity?.appName,
+                        windowTitle: identity?.windowTitle
                     ))
                 }
 
@@ -220,6 +232,56 @@ enum MacNativeCapabilities {
         }
 
         return nil
+    }
+
+    /// One on-screen normal-layer window, in global display coordinates (top-left origin).
+    private struct OnScreenWindow: Sendable {
+        let bounds: CGRect
+        let appName: String
+        let windowTitle: String
+    }
+
+    /// Normal-layer windows in front-to-back order. Menu bar, Dock and panels live on other layers and
+    /// are excluded, so a monitor showing nothing but the desktop yields no entry.
+    private static func onScreenWindows() -> [OnScreenWindow] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+
+        var windows: [OnScreenWindow] = []
+        for window in raw {
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer == 0 else {
+                continue
+            }
+            guard let boundsDictionary = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDictionary),
+                  bounds.width > 2,
+                  bounds.height > 2 else {
+                continue
+            }
+            guard let owner = (window[kCGWindowOwnerName as String] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !owner.isEmpty else {
+                continue
+            }
+
+            // kCGWindowName is nil for windows that opted out of window listing; the app name still
+            // identifies the record, so the blacklist keeps working on the app pattern.
+            let title = (window[kCGWindowName as String] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            windows.append(OnScreenWindow(
+                bounds: bounds,
+                appName: owner,
+                windowTitle: title.isEmpty ? owner : title))
+        }
+
+        return windows
+    }
+
+    /// Front-most window whose bounds contain the point; nil when that point shows only the desktop.
+    private static func topWindow(at point: CGPoint, in windows: [OnScreenWindow]) -> OnScreenWindow? {
+        windows.first { $0.bounds.contains(point) }
     }
 
     private static func intersectionArea(_ lhs: CGRect, _ rhs: CGRect) -> CGFloat {

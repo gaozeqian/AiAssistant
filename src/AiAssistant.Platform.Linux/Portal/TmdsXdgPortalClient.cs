@@ -355,7 +355,24 @@ public sealed class TmdsXdgPortalClient : IXdgPortalClient
             string? id = properties.TryGetValue("id", out var idValue) && idValue.Type == VariantValueType.String
                 ? idValue.GetString()
                 : null;
-            streams.Add(new PortalStreamDescriptor(nodeId, serial, width, height, id));
+
+            // Monitor streams carry where they sit on the virtual screen; window streams may omit it.
+            // Needed to decide which AT-SPI windows are inside the captured area.
+            int? positionX = null;
+            int? positionY = null;
+            if (properties.TryGetValue("position", out var position) &&
+                position.Type == VariantValueType.Struct &&
+                position.Count >= 2)
+            {
+                positionX = position.GetItem(0).GetInt32();
+                positionY = position.GetItem(1).GetInt32();
+            }
+
+            var sourceType = properties.TryGetValue("source_type", out var sourceTypeValue) &&
+                             sourceTypeValue.Type == VariantValueType.UInt32
+                ? (int?)sourceTypeValue.GetUInt32()
+                : null;
+            streams.Add(new PortalStreamDescriptor(nodeId, serial, width, height, id, positionX, positionY, sourceType));
         }
 
         return streams;

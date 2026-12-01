@@ -33,10 +33,90 @@ public sealed class WaylandScreenCapture(
     IClock clock,
     ILogger<WaylandScreenCapture> logger,
     PipeWireScreenCastStream? pipeWireStream = null,
-    WaylandPipeWireOptions? pipeWireOptions = null) : IScreenCapture
+    WaylandPipeWireOptions? pipeWireOptions = null,
+    IAtSpiAccessibilityClient? atSpi = null) : IScreenCapture
 {
     private readonly SemaphoreSlim _streamGate = new(1, 1);
     private bool _streamStarted;
+
+    /// <summary>
+    /// Windows that may be inside the portal capture. Wayland forbids the global window enumeration
+    /// X11 offers, so AT-SPI is the only signal; the host's privacy blacklist then drops the frame when
+    /// any of them matches. Null when accessibility is unavailable, in which case only the foreground
+    /// window is checked (pre-existing behaviour).
+    /// </summary>
+    private async Task<IReadOnlyList<ScreenCaptureWindowRef>?> VisibleWindowsAsync(AtSpiRect? area, CancellationToken ct)
+    {
+        if (atSpi is null)
+        {
+            return null;
+        }
+
+        IReadOnlyList<AtSpiWindowSnapshot> windows;
+        try
+        {
+            windows = await atSpi.GetVisibleWindowsAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(
+                "AT-SPI window enumeration before a portal capture failed with {ExceptionType}.",
+                ex.GetType().Name);
+            return null;
+        }
+
+        if (windows.Count == 0)
+        {
+            return null;
+        }
+
+        var result = new List<ScreenCaptureWindowRef>(windows.Count);
+        foreach (var window in windows)
+        {
+            // Windows without extents are kept: an unknown rectangle must be assumed to overlap,
+            // otherwise a toolkit that omits Component.GetExtents would silently bypass the blacklist.
+            if (area is not null && window.Extents is { } extents && !area.Intersects(extents))
+            {
+                continue;
+            }
+
+            result.Add(new ScreenCaptureWindowRef(window.AppName, window.Title));
+        }
+
+        return result.Count == 0 ? null : result;
+    }
+
+    /// <summary>Captured area of the selected portal source, when the portal reports it.</summary>
+    private static AtSpiRect? CaptureArea(PortalStreamDescriptor? stream)
+    {
+        if (stream is null ||
+            stream.Width <= 0 ||
+            stream.Height <= 0 ||
+            stream.PositionX is not { } x ||
+            stream.PositionY is not { } y)
+        {
+            return null;
+        }
+
+        return new AtSpiRect(x, y, stream.Width, stream.Height);
+    }
+
+    /// <summary>Display identity for monitor sources; window/virtual sources have no single output.</summary>
+    private static DisplayInfo? MonitorDisplay(PortalStreamDescriptor? stream)
+    {
+        if (stream is null ||
+            !stream.IsMonitorSource ||
+            stream.Width <= 0 ||
+            stream.Height <= 0 ||
+            stream.PositionX is not { } x ||
+            stream.PositionY is not { } y)
+        {
+            return null;
+        }
+
+        var id = string.IsNullOrWhiteSpace(stream.StreamId) ? $"portal-{stream.NodeId}" : stream.StreamId!;
+        return new DisplayInfo(id, id, x, y, stream.Width, stream.Height, IsPrimary: false);
+    }
 
     public CapabilityState Capability
     {
@@ -56,7 +136,8 @@ public sealed class WaylandScreenCapture(
                 _ => CapabilityState.Degraded(
                     CapabilityKind.ScreenCapture,
                     $"Wayland portal on-demand capture; {sessionManager.Snapshot.Summary}",
-                    "Authorize the xdg-desktop-portal screen dialog. Screenshots remain available when the PipeWire stream cannot start.")
+                    "Authorize the xdg-desktop-portal screen dialog. Screenshots remain available when the PipeWire stream cannot start. "
+                    + "Wayland 不提供全局窗口列表，隐私黑名单只能覆盖暴露 AT-SPI 无障碍的应用。")
             };
         }
     }
@@ -71,6 +152,11 @@ public sealed class WaylandScreenCapture(
             {
                 return [];
             }
+
+            var stream = session.Streams.Count > 0 ? session.Streams[0] : null;
+            var area = CaptureArea(stream);
+            var display = MonitorDisplay(stream);
+            var visibleWindows = await VisibleWindowsAsync(area, ct);
 
             if (pipeWireStream is not null && (pipeWireOptions?.EnablePipeWire ?? true))
             {
@@ -88,7 +174,18 @@ public sealed class WaylandScreenCapture(
                         frame.Width * 4);
                     var framePng = PngCodec.EncodeBgra32(frame.Bgra32, frame.Width, frame.Height);
                     // The portal stream is chosen by the compositor; it may cover one or all displays.
-                    return [new ScreenCaptureFrame(clock.Now(), frame.Width, frame.Height, frameHash, framePng, IsForegroundDisplay: true)];
+                    return
+                    [
+                        new ScreenCaptureFrame(
+                            clock.Now(),
+                            frame.Width,
+                            frame.Height,
+                            frameHash,
+                            framePng,
+                            display,
+                            IsForegroundDisplay: true,
+                            VisibleWindows: visibleWindows)
+                    ];
                 }
             }
 
@@ -99,7 +196,18 @@ public sealed class WaylandScreenCapture(
                 return [];
             }
 
-            return [new ScreenCaptureFrame(clock.Now(), width, height, hash, png, IsForegroundDisplay: true)];
+            return
+            [
+                new ScreenCaptureFrame(
+                    clock.Now(),
+                    width,
+                    height,
+                    hash,
+                    png,
+                    display,
+                    IsForegroundDisplay: true,
+                    VisibleWindows: visibleWindows)
+            ];
         }
         catch (XdgPortalRequestException)
         {
@@ -262,15 +370,37 @@ public sealed class LinuxWindowActivitySource(
                 {
                     foreach (var frame in frames)
                     {
-                        yield return current with
+                        var metadata = ScreenCaptureMetadata.FromDisplay(frame);
+                        if (frame.IsForegroundDisplay)
                         {
-                            Timestamp = frame.Timestamp,
-                            Source = SourceKind.ScreenFrame,
-                            RawMediaBytes = frame.EncodedPngBytes,
-                            MediaKind = ContentKind.ScreenshotPng,
-                            PerceptualHash = frame.PerceptualHash,
-                            Metadata = ScreenCaptureMetadata.FromDisplay(frame)
-                        };
+                            yield return current with
+                            {
+                                Timestamp = frame.Timestamp,
+                                Source = SourceKind.ScreenFrame,
+                                RawMediaBytes = frame.EncodedPngBytes,
+                                MediaKind = ContentKind.ScreenshotPng,
+                                PerceptualHash = frame.PerceptualHash,
+                                Metadata = metadata,
+                                // Wayland portal streams cover an area the compositor picked, so the
+                                // adapter lists every window inside it; null for X11 (exact identity).
+                                VisibleWindows = frame.VisibleWindows
+                            };
+                        }
+                        else
+                        {
+                            // X11 reports the window each monitor shows so the privacy blacklist sees a
+                            // secondary monitor's own content. A portal frame stays foreground-attributed
+                            // because the compositor picks the stream and exposes no per-monitor windows.
+                            yield return new CapturedSample(
+                                frame.Timestamp,
+                                SourceKind.ScreenFrame,
+                                frame.AppName ?? ScreenCaptureLabels.DesktopAppName,
+                                frame.WindowTitle ?? ScreenCaptureLabels.DescribeDisplay(frame.Display),
+                                RawMediaBytes: frame.EncodedPngBytes,
+                                MediaKind: ContentKind.ScreenshotPng,
+                                PerceptualHash: frame.PerceptualHash,
+                                Metadata: metadata);
+                        }
                     }
 
                     continue;

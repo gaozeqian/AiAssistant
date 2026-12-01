@@ -116,7 +116,9 @@ public sealed record MacScreenFrameDto(
     int? DisplayWidth = null,
     int? DisplayHeight = null,
     bool? IsPrimary = null,
-    bool? IsForegroundDisplay = null);
+    bool? IsForegroundDisplay = null,
+    string? AppName = null,
+    string? WindowTitle = null);
 
 public sealed record MacExtractedTextDto(
     string Text,

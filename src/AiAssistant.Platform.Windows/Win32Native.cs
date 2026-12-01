@@ -95,6 +95,18 @@ internal static partial class Win32Native
     [DllImport("user32.dll")]
     public static extern nint MonitorFromPoint(NativePoint pt, uint dwFlags);
 
+    /// <summary>GA_ROOT: walks a child control up to the top-level window that owns it.</summary>
+    public const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    public static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    public static extern nint GetAncestor(nint hWnd, uint gaFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassNameW(nint hWnd, [Out] char[] lpClassName, int nMaxCount);
+
     public delegate bool EnumWindowsProc(nint hWnd, nint lParam);
 
     [DllImport("user32.dll")]

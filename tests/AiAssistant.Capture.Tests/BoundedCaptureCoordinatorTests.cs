@@ -230,10 +230,197 @@ public sealed class BoundedCaptureCoordinatorTests
         Assert.Equal("raw captured text", persisted.ExtractedText);
     }
 
+    [Fact]
+    public async Task ManualSnapshot_SecondaryDisplayShowingBlacklistedApp_IsDropped()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 4, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        var now = ((IClock)clock).Now();
+
+        // Display 1 shows the editor; display 2 shows a password manager. Both frames reach the
+        // pipeline, so the blacklist must be evaluated against each display's own window instead of
+        // a shared "Desktop" placeholder that no pattern can match.
+        var frames = new[]
+        {
+            new ScreenCaptureFrame(
+                now,
+                200,
+                120,
+                0x00FF_00FF_00FF_00FFUL,
+                [1, 2, 3],
+                new DisplayInfo("\\\\.\\DISPLAY1", "1", 0, 0, 1920, 1080, IsPrimary: true),
+                IsForegroundDisplay: true),
+            new ScreenCaptureFrame(
+                now,
+                200,
+                120,
+                0xFF00_FF00_FF00_FF00UL,
+                [4, 5, 6],
+                new DisplayInfo("\\\\.\\DISPLAY2", "2", 1920, 0, 1920, 1080, IsPrimary: false),
+                IsForegroundDisplay: false,
+                AppName: "1Password",
+                WindowTitle: "Master Vault")
+        };
+
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 4 },
+            NullLogger<BoundedCaptureCoordinator>.Instance,
+            screenCapture: new FakeScreenCapture(frames),
+            windowActivitySource: new FakeWindowActivitySource(
+                new CapturedSample(now, SourceKind.WindowActivity, "Code", "Main.cs")));
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.CaptureImmediateSnapshotAsync(CancellationToken.None);
+
+        await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "Main.cs"));
+        var events = repo.Snapshot();
+        Assert.DoesNotContain(events, e => e.WindowTitle.Contains("Master Vault", StringComparison.Ordinal));
+        Assert.DoesNotContain(events, e => string.Equals(e.AppName, "1Password", StringComparison.Ordinal));
+        // The placeholder label must never be used when the display does report a window: that is
+        // exactly the shape of the bypass the blacklist cannot see.
+        Assert.DoesNotContain(
+            events,
+            e => string.Equals(e.AppName, ScreenCaptureLabels.DesktopAppName, StringComparison.Ordinal));
+        Assert.True(coordinator.GetMetricsSnapshot().DroppedByBlacklist >= 1);
+    }
+
+    [Fact]
+    public async Task ManualSnapshot_SecondaryDisplayWithoutResolvedWindow_KeepsNeutralDesktopLabel()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 5, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        var now = ((IClock)clock).Now();
+
+        // An idle monitor reports no window: the frame keeps the historical neutral label so the
+        // timeline still shows a desktop snapshot instead of an empty app name.
+        var frames = new[]
+        {
+            new ScreenCaptureFrame(
+                now,
+                200,
+                120,
+                0b1010_0000UL,
+                [1, 2, 3],
+                new DisplayInfo("\\\\.\\DISPLAY2", "2", 1920, 0, 1920, 1080, IsPrimary: false),
+                IsForegroundDisplay: false)
+        };
+
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 4 },
+            NullLogger<BoundedCaptureCoordinator>.Instance,
+            screenCapture: new FakeScreenCapture(frames),
+            windowActivitySource: new FakeWindowActivitySource(
+                new CapturedSample(now, SourceKind.WindowActivity, "Code", "Main.cs")));
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.CaptureImmediateSnapshotAsync(CancellationToken.None);
+
+        await WaitUntilAsync(() => repo.Snapshot().Count > 0);
+        var persisted = repo.Snapshot().First(e => e.Source == SourceKind.ScreenFrame);
+        Assert.Equal(ScreenCaptureLabels.DesktopAppName, persisted.AppName);
+        Assert.Equal("显示器 2", persisted.WindowTitle);
+    }
+
+    [Fact]
+    public async Task CompositeFrame_WhoseVisibleWindowsIncludeABlacklistedApp_IsDropped()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 6, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 4 },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        await coordinator.StartAsync(CancellationToken.None);
+
+        // Wayland portal frame: the compositor picked the area, so the adapter lists every window it
+        // contains. The frame's own app name is innocuous; the list is what must stop it.
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(
+                ((IClock)clock).Now(),
+                SourceKind.ScreenFrame,
+                "Code",
+                "Main.cs",
+                RawMediaBytes: new byte[] { 1, 2, 3 },
+                MediaKind: ContentKind.ScreenshotPng,
+                PerceptualHash: 0x0F0F_0F0F_0F0F_0F0FUL,
+                VisibleWindows:
+                [
+                    new ScreenCaptureWindowRef("Code", "Main.cs"),
+                    new ScreenCaptureWindowRef("KeePassXC", "Passwords")
+                ]),
+            CancellationToken.None);
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(3);
+        // Same foreground app with an innocuous window set is stored: only the contents decide.
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(
+                ((IClock)clock).Now(),
+                SourceKind.ScreenFrame,
+                "Code",
+                "Main.cs",
+                RawMediaBytes: new byte[] { 4, 5, 6 },
+                MediaKind: ContentKind.ScreenshotPng,
+                PerceptualHash: 0xF0F0_F0F0_F0F0_F0F0UL,
+                VisibleWindows: [new ScreenCaptureWindowRef("Code", "Main.cs")]),
+            CancellationToken.None);
+
+        await WaitUntilAsync(() => repo.Snapshot().Count > 0);
+        var persisted = Assert.Single(repo.Snapshot());
+        Assert.Equal("Main.cs", persisted.WindowTitle);
+        Assert.True(coordinator.GetMetricsSnapshot().DroppedByBlacklist >= 1);
+    }
+
     private sealed class ThrowingEnrichmentPipeline : IEventEnrichmentPipeline
     {
         public Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct) =>
             throw new InvalidOperationException("preprocessing unavailable");
+    }
+
+    private sealed class FakeScreenCapture(params ScreenCaptureFrame[] frames) : IScreenCapture
+    {
+        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.ScreenCapture, "FakeCapture");
+
+        public Task<IReadOnlyList<ScreenCaptureFrame>> CaptureDisplaysAsync(
+            ScreenCaptureTarget target,
+            CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<ScreenCaptureFrame>>(frames);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeWindowActivitySource(CapturedSample? sample) : IWindowActivitySource
+    {
+        public SourceKind Kind => SourceKind.WindowActivity;
+
+        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.WindowActivity, "FakeWindow");
+
+        public Task<CapturedSample?> GetCurrentForegroundAsync(CancellationToken ct) => Task.FromResult(sample);
+
+        public IAsyncEnumerable<CapturedSample> CaptureAsync(CaptureContext context, CancellationToken ct) =>
+            Empty();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private static async IAsyncEnumerable<CapturedSample> Empty()
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 5000)

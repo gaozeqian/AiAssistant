@@ -78,6 +78,8 @@ public sealed class ScreenCapture(IMacHelperSupervisor supervisor, IClock clock)
                     dto.IsPrimary ?? false);
             }
 
+            // The helper resolves the window occupying every non-foreground display so the host's
+            // privacy blacklist can match it; a missing value degrades to the neutral label.
             frames.Add(new ScreenCaptureFrame(
                 clock.Now(),
                 dto.Width,
@@ -85,7 +87,9 @@ public sealed class ScreenCapture(IMacHelperSupervisor supervisor, IClock clock)
                 dto.PerceptualHash,
                 pngBytes,
                 display,
-                dto.IsForegroundDisplay ?? (display is null)));
+                dto.IsForegroundDisplay ?? (display is null),
+                string.IsNullOrWhiteSpace(dto.AppName) ? null : dto.AppName,
+                string.IsNullOrWhiteSpace(dto.WindowTitle) ? null : dto.WindowTitle));
         }
 
         return frames;

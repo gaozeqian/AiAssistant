@@ -197,6 +197,13 @@ public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
                 srcHeight,
                 monitor.IsPrimary);
 
+            // Resolve what this display is actually showing before the frame leaves the adapter: the
+            // privacy blacklist only sees app name and title, so a secondary monitor must carry the
+            // window it shows instead of a placeholder. The foreground display is skipped because the
+            // caller already has the foreground window, and resolving the window at its centre could
+            // answer with a different app. Null (desktop/taskbar only) keeps the neutral label.
+            var identity = monitor.HasForegroundWindow ? null : Win32WindowIdentity.AtDisplayCenter(display);
+
             return new ScreenCaptureFrame(
                 clock.Now(),
                 targetWidth,
@@ -204,7 +211,9 @@ public sealed class WindowsScreenCapture(IClock clock) : IScreenCapture
                 phash,
                 pngBytes,
                 display,
-                monitor.HasForegroundWindow);
+                monitor.HasForegroundWindow,
+                identity?.AppName,
+                identity?.WindowTitle);
         }
         finally
         {

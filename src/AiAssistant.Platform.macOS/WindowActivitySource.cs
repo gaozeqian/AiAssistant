@@ -107,15 +107,35 @@ public sealed class WindowActivitySource(
                 {
                     foreach (var frame in frames)
                     {
-                        yield return current with
+                        var metadata = ScreenCaptureMetadata.FromDisplay(frame);
+                        if (frame.IsForegroundDisplay)
                         {
-                            Timestamp = frame.Timestamp,
-                            Source = SourceKind.ScreenFrame,
-                            RawMediaBytes = frame.EncodedPngBytes,
-                            MediaKind = ContentKind.ScreenshotPng,
-                            PerceptualHash = frame.PerceptualHash,
-                            Metadata = ScreenCaptureMetadata.FromDisplay(frame)
-                        };
+                            yield return current with
+                            {
+                                Timestamp = frame.Timestamp,
+                                Source = SourceKind.ScreenFrame,
+                                RawMediaBytes = frame.EncodedPngBytes,
+                                MediaKind = ContentKind.ScreenshotPng,
+                                PerceptualHash = frame.PerceptualHash,
+                                Metadata = metadata,
+                                VisibleWindows = frame.VisibleWindows
+                            };
+                        }
+                        else
+                        {
+                            // The helper reports the window each display shows, so the privacy blacklist
+                            // is evaluated against the secondary monitor's own content instead of the
+                            // frontmost app or a "Desktop" placeholder.
+                            yield return new CapturedSample(
+                                frame.Timestamp,
+                                SourceKind.ScreenFrame,
+                                frame.AppName ?? ScreenCaptureLabels.DesktopAppName,
+                                frame.WindowTitle ?? ScreenCaptureLabels.DescribeDisplay(frame.Display),
+                                RawMediaBytes: frame.EncodedPngBytes,
+                                MediaKind: ContentKind.ScreenshotPng,
+                                PerceptualHash: frame.PerceptualHash,
+                                Metadata: metadata);
+                        }
                     }
 
                     continue;
