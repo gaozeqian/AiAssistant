@@ -8,14 +8,35 @@ using Microsoft.Extensions.Logging;
 namespace AiAssistant.Summarization;
 
 /// <summary>Weekly/arbitrary-range report with deterministic stats, optional local model overview and Markdown export.</summary>
-public sealed class ActivityRangeReportService(
-    IEventRepository events,
-    IModelGateway model,
-    ITextRedactor redactor,
-    ILogger<ActivityRangeReportService> logger,
-    ModelEndpointTier tier = ModelEndpointTier.LocalOffline) : IRangeReportService
+public sealed class ActivityRangeReportService : IRangeReportService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
+    private readonly IModelGateway _model;
+    private readonly ITextRedactor _redactor;
+    private readonly ILogger<ActivityRangeReportService> _logger;
+    private readonly ModelEndpointTier _tier;
+    private readonly ReportGenerationOptions _options;
+    private readonly ReportEventCollector _collector;
+
+    public ActivityRangeReportService(
+        IEventRepository events,
+        IModelGateway model,
+        ITextRedactor redactor,
+        ILogger<ActivityRangeReportService> logger,
+        ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
+        ReportGenerationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(redactor);
+        ArgumentNullException.ThrowIfNull(logger);
+        _model = model;
+        _redactor = redactor;
+        _logger = logger;
+        _tier = tier;
+        _options = options ?? new ReportGenerationOptions();
+        _collector = new ReportEventCollector(events, _options.EventPageSize);
+    }
 
     public async Task<RangeReport> GenerateAsync(
         DateOnly fromDate,
@@ -27,35 +48,28 @@ public sealed class ActivityRangeReportService(
             (fromDate, toDate) = (toDate, fromDate);
         }
 
-        var all = new List<ActivityEvent>();
-        await foreach (var item in events.QueryAsync(
-                           new EventQuery(FromLocalDate: fromDate, ToLocalDate: toDate, Limit: 10_000),
-                           ct))
-        {
-            all.Add(item);
-        }
+        var digest = await CollectAndAggregateAsync(fromDate, toDate, ct);
+        var daily = BuildDailyStats(digest, fromDate, toDate);
 
-        var daily = BuildDailyStats(all, fromDate, toDate);
-        if (all.Count == 0)
+        if (digest.EventCount == 0)
         {
             const string empty = "# 区间活动报告\n\n该区间没有可用的本地活动记录。";
             return new RangeReport(fromDate, toDate, empty, "{}", daily, "none", true, "no-evidence");
         }
-
-        var overview = BuildDeterministicOverview(daily, all);
+        var overview = BuildDeterministicOverview(daily, digest);
         var modelId = "extractive";
         var degraded = false;
         string? degradedReason = null;
         try
         {
-            if (model.Capability.IsOperational)
+            if (_model.Capability.IsOperational)
             {
-                var prompt = BuildModelPrompt(fromDate, toDate, daily, all);
-                var response = await model.CompleteAsync(
+                var prompt = BuildModelPrompt(fromDate, toDate, daily, digest);
+                var response = await _model.CompleteAsync(
                     new ModelCompletionRequest(
                         "你是本机活动周报助手。只根据给定统计与记录写 2-3 段简体中文总结，不编造，不输出 Markdown 表格。",
                         prompt,
-                        Tier: tier,
+                        Tier: _tier,
                         Purpose: "range-report",
                         Temperature: 0.2,
                         MaxOutputTokens: 900),
@@ -79,19 +93,19 @@ public sealed class ActivityRangeReportService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("Range report model summary degraded with {ExceptionType}.", ex.GetType().Name);
+            _logger.LogWarning("Range report model summary degraded with {ExceptionType}.", ex.GetType().Name);
             degraded = true;
             degradedReason = "model-unavailable";
         }
 
-        var markdown = BuildMarkdown(fromDate, toDate, overview, daily, all, modelId, degraded);
-        var redacted = redactor.Redact(markdown);
+        var markdown = BuildMarkdown(fromDate, toDate, overview, daily, digest, modelId, degraded);
+        var redacted = _redactor.Redact(markdown);
         var statsJson = JsonSerializer.Serialize(
             new
             {
                 FromDate = fromDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 ToDate = toDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                EventCount = all.Count,
+                EventCount = digest.EventCount,
                 DailyStats = daily,
                 ModelId = modelId,
                 Degraded = degraded
@@ -101,55 +115,69 @@ public sealed class ActivityRangeReportService(
             fromDate,
             toDate,
             redacted.Text,
-            redactor.Redact(statsJson).Text,
+            _redactor.Redact(statsJson).Text,
             daily,
             modelId,
             degraded,
             degradedReason);
     }
 
+    private async Task<ActivityDigest> CollectAndAggregateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+    {
+        var aggregator = new ActivityDigestAggregator(
+            _options.TimelineSlotMinutes,
+            _options.SamplesPerSlot,
+            _options.RepresentativeSampleLimit,
+            _options.MaxEventDuration);
+
+        await foreach (var item in _collector.QueryAllAsync(
+                           new EventQuery(FromLocalDate: fromDate, ToLocalDate: toDate),
+                           ct))
+        {
+            aggregator.Add(item);
+        }
+
+        return aggregator.Build();
+    }
+
     private static List<DailyActivityStat> BuildDailyStats(
-        List<ActivityEvent> events,
+        ActivityDigest digest,
         DateOnly fromDate,
         DateOnly toDate)
     {
         var result = new List<DailyActivityStat>();
         for (var date = fromDate; date <= toDate; date = date.AddDays(1))
         {
-            var dayEvents = events.Where(item => item.Timestamp.LocalDate == date).ToArray();
-            var segments = new ActivitySegmenter().Segment(dayEvents);
-            var activeMinutes = (int)Math.Min(1440, segments.Sum(segment => Math.Max(1, segment.Duration.TotalMinutes)));
-            var apps = dayEvents
-                .GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(group => group.Count())
-                .Take(6)
-                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-            result.Add(new DailyActivityStat(date, dayEvents.Length, activeMinutes, apps));
+            var eventCount = digest.EventCountByDay.GetValueOrDefault(date);
+            var activeMinutes = digest.ActiveMinutesByDay.GetValueOrDefault(date);
+            var apps = digest.AppCountsByDay.TryGetValue(date, out var dayApps)
+                ? new Dictionary<string, int>(dayApps, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            result.Add(new DailyActivityStat(date, eventCount, activeMinutes, apps));
         }
 
         return result;
     }
 
     private static string BuildDeterministicOverview(
-        List<DailyActivityStat> daily,
-        List<ActivityEvent> events)
+        IReadOnlyList<DailyActivityStat> daily,
+        ActivityDigest digest)
     {
         var totalMinutes = daily.Sum(item => item.ActiveMinutes);
         var activeDays = daily.Count(item => item.EventCount > 0);
-        var topApps = events
-            .GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(group => group.Count())
+        var topApps = digest.AppCounts
+            .OrderByDescending(pair => pair.Value)
             .Take(4)
-            .Select(group => $"{group.Key}（{group.Count()} 条）");
-        return $"该区间共记录 {events.Count} 条活动，活跃 {activeDays} 天，累计活跃约 {totalMinutes} 分钟。" +
+            .Select(pair => $"{pair.Key}（{pair.Value} 条）");
+        return $"该区间共记录 {digest.EventCount} 条活动，活跃 {activeDays} 天，累计活跃约 {totalMinutes} 分钟。" +
                $"主要应用为 {string.Join("、", topApps)}。";
     }
 
     private static string BuildModelPrompt(
         DateOnly fromDate,
         DateOnly toDate,
-        List<DailyActivityStat> daily,
-        List<ActivityEvent> events)
+        IReadOnlyList<DailyActivityStat> daily,
+        ActivityDigest digest)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"区间：{fromDate:yyyy-MM-dd} 至 {toDate:yyyy-MM-dd}");
@@ -157,13 +185,18 @@ public sealed class ActivityRangeReportService(
         foreach (var item in daily)
         {
             builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {item.Date:yyyy-MM-dd}: {item.EventCount} 条, {item.ActiveMinutes} 分钟, 应用 {string.Join(",", item.AppCounts.Select(kv => $"{kv.Key}={kv.Value}"))}");
+                $"- {item.Date:yyyy-MM-dd}: {item.EventCount} 条, {item.ActiveMinutes} 分钟, 应用 {string.Join(",", item.AppCounts.OrderByDescending(kv => kv.Value).Take(6).Select(kv => $"{kv.Key}={kv.Value}"))}");
+        }
+
+        builder.AppendLine("时间线：");
+        foreach (var slot in digest.TimelineSlots)
+        {
+            builder.AppendLine(CultureInfo.InvariantCulture,
+                $"- {slot.Date:yyyy-MM-dd} {slot.Start:HH:mm} {string.Join(",", slot.AppCounts.OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key))}");
         }
 
         builder.AppendLine("代表性记录：");
-        foreach (var item in events
-                     .OrderByDescending(item => item.Timestamp.OccurredAtUtc)
-                     .Take(30))
+        foreach (var item in digest.RepresentativeEvents.Take(30))
         {
             var text = (item.Summary ?? item.ExtractedText ?? string.Empty)
                 .Replace('\r', ' ')
@@ -185,8 +218,8 @@ public sealed class ActivityRangeReportService(
         DateOnly fromDate,
         DateOnly toDate,
         string overview,
-        List<DailyActivityStat> daily,
-        List<ActivityEvent> events,
+        IReadOnlyList<DailyActivityStat> daily,
+        ActivityDigest digest,
         string modelId,
         bool degraded)
     {
@@ -205,24 +238,24 @@ public sealed class ActivityRangeReportService(
                 $"| {item.Date:yyyy-MM-dd} | {item.EventCount} | {item.ActiveMinutes} | {string.Join("、", item.AppCounts.Keys.Take(4))} |");
         }
 
-        builder.AppendLine();
-        builder.AppendLine("## 应用分布");
-        foreach (var app in events
-                     .GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
-                     .OrderByDescending(group => group.Count())
-                     .Take(10))
+        if (digest.TimelineSlots.Count > 0)
         {
-            builder.AppendLine(CultureInfo.InvariantCulture, $"- {app.Key}: {app.Count()} 条");
+            builder.AppendLine();
+            builder.AppendLine("## 时间线");
+            foreach (var slot in digest.TimelineSlots)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture,
+                    $"- {slot.Date:MM-dd} {slot.Start:HH:mm} {string.Join("、", slot.AppCounts.OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key))}");
+            }
         }
 
         builder.AppendLine();
-        builder.AppendLine("## 代表性记录");
-        foreach (var item in events
-                     .OrderByDescending(item => item.Timestamp.OccurredAtUtc)
-                     .Take(15))
+        builder.AppendLine("## 应用分布");
+        foreach (var app in digest.AppCounts
+                     .OrderByDescending(pair => pair.Value)
+                     .Take(10))
         {
-            builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {item.Timestamp.LocalDate:yyyy-MM-dd} {item.AppName}：{item.WindowTitle}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- {app.Key}: {app.Value} 条");
         }
 
         builder.AppendLine();

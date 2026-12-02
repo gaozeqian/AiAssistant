@@ -82,7 +82,7 @@ public sealed class ReportGenerationTests
         Assert.Contains("完成日报闭环", first.Report.Markdown, StringComparison.Ordinal);
         Assert.Contains("站会视图", first.Report.Markdown, StringComparison.Ordinal);
         Assert.Equal(2, model.ReduceCalls); // invalid first attempt + valid retry
-        Assert.True(model.MapCalls >= 1);
+        Assert.Equal(0, model.MapCalls);    // deterministic aggregation removed per-segment map calls
 
         var skipped = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.ScheduledDaily), CancellationToken.None);
         Assert.True(skipped.SkippedExisting);
@@ -97,7 +97,7 @@ public sealed class ReportGenerationTests
     }
 
     [Fact]
-    public async Task Generator_AllInvalidModelOutputs_FailWithoutPersistingEmptyReport()
+    public async Task Generator_AllInvalidModelOutputs_DegradesToDeterministicSummary()
     {
         var events = new InMemoryEventRepository([Event("e1", BaseUtc, "Rider", "Main.cs", "工作")]);
         var model = new ScriptedModelGateway { AlwaysInvalidReduce = true };
@@ -106,10 +106,11 @@ public sealed class ReportGenerationTests
 
         var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
 
-        Assert.False(outcome.Succeeded);
-        Assert.Null(outcome.Report);
-        Assert.NotNull(outcome.FailureReason);
-        Assert.Empty(await reports.ListVersionsAsync(Date, CancellationToken.None));
+        Assert.True(outcome.Succeeded);
+        Assert.NotNull(outcome.Report);
+        Assert.Equal("extractive", outcome.Report!.ModelId);
+        Assert.Contains("本日共记录", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Single(await reports.ListVersionsAsync(Date, CancellationToken.None));
     }
 
     private static ReportGenerationRunner CreateRunner(

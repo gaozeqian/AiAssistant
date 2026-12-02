@@ -10,15 +10,30 @@ namespace AiAssistant.Summarization;
 public sealed class ReportGenerationOptions
 {
     public int MaxStructuredRetries { get; init; } = 2;
-    public int MaxSegments { get; init; } = 24;
-    public int MaxEventsPerSegment { get; init; } = 80;
-    public TimeSpan InactivityGap { get; init; } = TimeSpan.FromMinutes(12);
     public ModelEndpointTier DefaultTier { get; init; } = ModelEndpointTier.LocalOffline;
+
+    /// <summary>Keyset page size used by <see cref="ReportEventCollector"/> when pulling the full event set.</summary>
+    public int EventPageSize { get; init; } = 2000;
+
+    /// <summary>Deterministic timeline bucket size in minutes.</summary>
+    public int TimelineSlotMinutes { get; init; } = 60;
+
+    /// <summary>Representative samples kept per timeline slot.</summary>
+    public int SamplesPerSlot { get; init; } = 3;
+
+    /// <summary>Representative events reserved for the model summary prompt.</summary>
+    public int RepresentativeSampleLimit { get; init; } = 60;
+
+    /// <summary>Upper bound on a single event's active-minute span (guards against pathological timestamps).</summary>
+    public TimeSpan MaxEventDuration { get; init; } = TimeSpan.FromHours(2);
 }
 
 /// <summary>
-/// Deterministic event segmentation, map summaries, structured reduce, schema validation and versioned persistence.
-/// Model failures produce a failed job, never a fabricated "successful" empty report.
+/// Deterministic aggregation, structured reduce, schema validation and versioned persistence.
+/// Statistics are computed over the complete event set (no LIMIT or segment truncation); the model
+/// only writes the prose summary from the aggregate, so its call count stays at 1-3 regardless of
+/// how many events were captured. When the model is unavailable or keeps failing schema validation,
+/// the report degrades to a deterministic summary instead of producing a failed/empty report.
 /// </summary>
 public sealed class ReportGenerationRunner : IReportGenerationRunner
 {
@@ -30,7 +45,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
     private readonly ITextRedactor _redactor;
     private readonly ReportGenerationOptions _options;
     private readonly ILogger<ReportGenerationRunner> _logger;
-    private readonly ActivitySegmenter _segmenter;
+    private readonly ReportEventCollector _collector;
 
     public ReportGenerationRunner(
         IEventRepository events,
@@ -55,7 +70,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         _redactor = redactor;
         _options = options;
         _logger = logger;
-        _segmenter = new ActivitySegmenter(options.InactivityGap, options.MaxEventsPerSegment);
+        _collector = new ReportEventCollector(events, options.EventPageSize);
     }
 
     public async Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct)
@@ -69,70 +84,44 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 
         try
         {
-            var events = new List<ActivityEvent>();
-            await foreach (var item in _events.QueryAsync(
-                               new EventQuery(LocalDate: request.TargetDate, Limit: 10_000),
-                               ct))
-            {
-                events.Add(item);
-            }
+            var digest = await CollectAndAggregateAsync(
+                new EventQuery(LocalDate: request.TargetDate),
+                ct);
 
-            if (events.Count == 0)
+            if (digest.EventCount == 0)
             {
                 return new ReportGenerationOutcome(null, false, "该日期没有可生成日报的活动记录。");
             }
 
-            var segments = _segmenter.Segment(events).Take(_options.MaxSegments).ToArray();
-            var mapped = new List<string>(segments.Length);
-            var mapRedacted = false;
-            foreach (var segment in segments)
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    var response = await _model.CompleteAsync(
-                        new ModelCompletionRequest(
-                            BuildMapSystemPrompt(),
-                            BuildMapUserPrompt(segment),
-                            Tier: _options.DefaultTier,
-                            Purpose: "report-map",
-                            Temperature: 0.2,
-                            // Reasoning-heavy local models spend tokens on internal thinking before
-                            // emitting the answer, so the cap must leave room for both.
-                            MaxOutputTokens: 1200),
-                        ct);
-                    if (!string.IsNullOrWhiteSpace(response.Text))
-                    {
-                        mapped.Add(response.Text.Trim());
-                        mapRedacted |= response.RedactionApplied;
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning("Report map stage failed for segment {SegmentIndex} with {ExceptionType}.",
-                        segment.Index,
-                        ex.GetType().Name);
-                }
-            }
+            var stats = BuildStats(request.TargetDate, digest);
+            var timeline = BuildTimeline(request.TargetDate, digest);
+            var (document, reduceResult) = await SummarizeWithRetryAsync(request.TargetDate, digest, timeline, stats, ct);
 
-            if (mapped.Count == 0)
+            var degraded = document is null || reduceResult is null;
+            if (document is null)
             {
-                return new ReportGenerationOutcome(null, false, "模型未能生成任何分段摘要。");
+                document = BuildDeterministicDocument(digest, timeline, stats);
             }
-
-            var stats = BuildStats(request.TargetDate, events, segments);
-            var (document, reduceResult) = await ReduceWithRetryAsync(request.TargetDate, mapped, stats, ct);
-            if (document is null || reduceResult is null)
+            else
             {
-                return new ReportGenerationOutcome(null, false, "模型输出未通过结构化日报 Schema 校验。");
+                // The deterministic timeline guarantees whole-day coverage even when the model
+                // returns a sparse or partial timeline.
+                document = new DailyReportDocument
+                {
+                    Overview = document.Overview,
+                    Highlights = document.Highlights,
+                    Projects = document.Projects,
+                    Timeline = timeline,
+                    Standup = document.Standup
+                };
             }
 
             stats = stats with
             {
                 Standup = document.Standup,
-                ModelId = reduceResult.ModelId,
-                EndpointTier = reduceResult.Tier.ToString(),
-                RedactionApplied = reduceResult.RedactionApplied || mapRedacted
+                ModelId = degraded ? "extractive" : reduceResult!.ModelId,
+                EndpointTier = (degraded ? _options.DefaultTier : reduceResult!.Tier).ToString(),
+                RedactionApplied = !degraded && (reduceResult!.RedactionApplied)
             };
 
             var markdown = ReportMarkdownBuilder.Build(request.TargetDate, document, stats);
@@ -146,8 +135,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 request.TargetDate,
                 redactedMarkdown.Text,
                 redactedStats.Text,
-                reduceResult.ModelId,
-                reduceResult.Tier,
+                stats.ModelId,
+                degraded ? _options.DefaultTier : reduceResult!.Tier,
                 redactionApplied,
                 request.TriggerSource,
                 _clock.UtcNow,
@@ -165,17 +154,39 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         }
     }
 
-    private async Task<(DailyReportDocument? Document, ModelCompletionResult? Result)> ReduceWithRetryAsync(
+    private async Task<ActivityDigest> CollectAndAggregateAsync(EventQuery baseQuery, CancellationToken ct)
+    {
+        var aggregator = new ActivityDigestAggregator(
+            _options.TimelineSlotMinutes,
+            _options.SamplesPerSlot,
+            _options.RepresentativeSampleLimit,
+            _options.MaxEventDuration);
+
+        await foreach (var item in _collector.QueryAllAsync(baseQuery, ct))
+        {
+            aggregator.Add(item);
+        }
+
+        return aggregator.Build();
+    }
+
+    private async Task<(DailyReportDocument? Document, ModelCompletionResult? Result)> SummarizeWithRetryAsync(
         DateOnly date,
-        IReadOnlyList<string> mappedSummaries,
+        ActivityDigest digest,
+        IReadOnlyList<ReportTimelineItem> timeline,
         DailyReportStats stats,
         CancellationToken ct)
     {
+        if (!_model.Capability.IsOperational)
+        {
+            return (null, null);
+        }
+
         string? lastSchemaError = null;
         for (var attempt = 0; attempt <= _options.MaxStructuredRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            var userPrompt = BuildReduceUserPrompt(date, mappedSummaries, stats, lastSchemaError);
+            var userPrompt = BuildSummaryPrompt(date, digest, timeline, stats, lastSchemaError);
             ModelCompletionResult result;
             try
             {
@@ -186,8 +197,6 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                         Tier: _options.DefaultTier,
                         Purpose: "report-reduce",
                         Temperature: attempt == 0 ? 0.2 : 0.0,
-                        // A truncated JSON counts as a schema violation; leave headroom for models
-                        // that emit reasoning tokens before the structured payload.
                         MaxOutputTokens: 4096),
                     ct);
             }
@@ -209,86 +218,74 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         return (null, null);
     }
 
-    private static DailyReportStats BuildStats(
-        DateOnly date,
-        List<ActivityEvent> events,
-        ActivitySegment[] segments)
+    private static DailyReportStats BuildStats(DateOnly date, ActivityDigest digest)
     {
-        var apps = events
-            .GroupBy(item => item.AppName, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(group => group.Count())
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        var activeMinutes = (int)Math.Min(1440, segments.Sum(segment => Math.Max(1, segment.Duration.TotalMinutes)));
+        var activeMinutes = digest.ActiveMinutesByDay.GetValueOrDefault(date);
         return new DailyReportStats(
             date,
-            events.Count,
-            segments.Length,
+            digest.EventCount,
+            digest.TimelineSlots.Count(slot => slot.Date == date),
             activeMinutes,
-            apps,
+            new Dictionary<string, int>(digest.AppCounts, StringComparer.OrdinalIgnoreCase),
             new ReportStandup(),
             "pending",
             ModelEndpointTier.LocalOffline.ToString(),
             false);
     }
 
-    private static string BuildMapSystemPrompt() => """
-        你是本机个人活动追踪助手的摘要器。请用简体中文概括给定工作片段的实际内容，
-        只输出 2-4 句纯文本摘要，不要 JSON、Markdown 标题或猜测不存在的事实。
-        不得输出密码、密钥、完整文件路径或个人信息。
-        """;
-
-    private static string BuildMapUserPrompt(ActivitySegment segment)
+    private static ReportTimelineItem[] BuildTimeline(DateOnly date, ActivityDigest digest)
     {
-        var builder = new StringBuilder();
-        builder.AppendLine(CultureInfo.InvariantCulture, $"片段 {segment.Index + 1}：{segment.StartUtc.ToLocalTime():HH:mm}-{segment.EndUtc.ToLocalTime():HH:mm}");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"应用：{string.Join(", ", segment.AppCounts.Keys.Take(8))}");
-        foreach (var item in segment.Events.Take(40))
-        {
-            var text = (item.Summary ?? item.ExtractedText ?? string.Empty)
-                .Replace('\r', ' ')
-                .Replace('\n', ' ')
-                .Trim();
-            if (text.Length > 200)
+        return digest.TimelineSlots
+            .Where(slot => slot.Date == date)
+            .Select(slot => new ReportTimelineItem
             {
-                text = text[..200];
-            }
-
-            builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {item.Timestamp.OccurredAtUtc.ToLocalTime():HH:mm} [{item.AppName}] {item.WindowTitle}: {text}");
-        }
-
-        return builder.ToString();
+                Time = slot.Start.ToString("HH:mm", CultureInfo.InvariantCulture),
+                Activity = string.Join("、", slot.AppCounts.OrderByDescending(pair => pair.Value).Take(3).Select(pair => pair.Key))
+            })
+            .ToArray();
     }
 
     private static string BuildReduceSystemPrompt() => $$"""
-        你是本机个人活动追踪助手的日报生成器。请根据分段摘要生成简体中文日报。
+        你是本机个人活动追踪助手的日报生成器。请根据给定的聚合统计、时间线与代表性记录生成简体中文日报。
         只输出一个合法 JSON 对象，不要 Markdown 代码围栏或额外解释。结构必须严格为：
         {{ReportJsonSchema.SchemaDescription}}
         事实必须来自输入；无法确定的计划或阻塞项使用空字符串/空数组。禁止输出密码、密钥、完整路径或个人信息。
+        timeline 字段请沿用给定时间线（可精简，但不要新增虚构时段）。
         """;
 
-    private static string BuildReduceUserPrompt(
+    private static string BuildSummaryPrompt(
         DateOnly date,
-        IReadOnlyList<string> mappedSummaries,
+        ActivityDigest digest,
+        IReadOnlyList<ReportTimelineItem> timeline,
         DailyReportStats stats,
         string? lastSchemaError)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"日期：{date:yyyy-MM-dd}");
         builder.AppendLine(CultureInfo.InvariantCulture,
-            $"事件数：{stats.EventCount}，片段数：{stats.SegmentCount}，活跃分钟：{stats.ActiveMinutes}");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"应用分布：{string.Join(", ", stats.AppCounts.Select(kv => $"{kv.Key}={kv.Value}"))}");
-        builder.AppendLine("分段摘要：");
-        var total = 0;
-        foreach (var summary in mappedSummaries)
+            $"事件数：{stats.EventCount}，活跃时段：{stats.SegmentCount}，活跃分钟：{stats.ActiveMinutes}");
+        builder.AppendLine(CultureInfo.InvariantCulture,
+            $"应用分布：{string.Join(", ", stats.AppCounts.OrderByDescending(pair => pair.Value).Take(15).Select(pair => $"{pair.Key}={pair.Value}"))}");
+        builder.AppendLine("时间线：");
+        foreach (var item in timeline)
         {
-            if (total + summary.Length > 12_000)
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- {item.Time} {item.Activity}");
+        }
+
+        builder.AppendLine("代表性记录：");
+        foreach (var item in digest.RepresentativeEvents)
+        {
+            var text = (item.Summary ?? item.ExtractedText ?? string.Empty)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+            if (text.Length > 160)
             {
-                break;
+                text = text[..160];
             }
 
-            builder.AppendLine(CultureInfo.InvariantCulture, $"- {summary}");
-            total += summary.Length;
+            builder.AppendLine(CultureInfo.InvariantCulture,
+                $"- {item.Timestamp.LocalDate:yyyy-MM-dd} {item.AppName} | {item.WindowTitle} | {text}");
         }
 
         if (!string.IsNullOrEmpty(lastSchemaError))
@@ -298,6 +295,34 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         }
 
         return builder.ToString();
+    }
+
+    private static DailyReportDocument BuildDeterministicDocument(
+        ActivityDigest digest,
+        IReadOnlyList<ReportTimelineItem> timeline,
+        DailyReportStats stats)
+    {
+        var topApps = stats.AppCounts
+            .OrderByDescending(pair => pair.Value)
+            .Take(4)
+            .Select(pair => pair.Key)
+            .ToArray();
+
+        var overview = $"本日共记录 {stats.EventCount} 条活动，活跃 {stats.ActiveMinutes} 分钟。" +
+                       (topApps.Length > 0 ? $"主要应用为 {string.Join("、", topApps)}。" : string.Empty);
+
+        var highlights = topApps
+            .Select(app => $"在 {app} 上投入了较长时间")
+            .ToArray();
+
+        return new DailyReportDocument
+        {
+            Overview = overview,
+            Highlights = highlights,
+            Projects = [],
+            Timeline = timeline,
+            Standup = new ReportStandup()
+        };
     }
 }
 
@@ -361,7 +386,7 @@ internal static class ReportMarkdownBuilder
         builder.AppendLine();
         builder.AppendLine("---");
         builder.AppendLine(CultureInfo.InvariantCulture,
-            $"统计：{stats.EventCount} 条事件 · {stats.SegmentCount} 个片段 · {stats.ActiveMinutes} 分钟活跃 · 模型 `{stats.ModelId}` · 档位 {stats.EndpointTier} · 脱敏 {(stats.RedactionApplied ? "已应用" : "未触发")}");
+            $"统计：{stats.EventCount} 条事件 · {stats.SegmentCount} 个活跃时段 · {stats.ActiveMinutes} 分钟活跃 · 模型 `{stats.ModelId}` · 档位 {stats.EndpointTier} · 脱敏 {(stats.RedactionApplied ? "已应用" : "未触发")}");
         return builder.ToString();
     }
 
