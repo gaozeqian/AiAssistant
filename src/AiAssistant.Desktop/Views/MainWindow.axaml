@@ -42,7 +42,14 @@
         </Border>
         <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
           <TextBlock Text="时光" Foreground="{DynamicResource HeaderTextBrush}" FontSize="{DynamicResource FontSizeBrand}" FontWeight="SemiBold" />
-          <TextBlock Text="个人活动追踪 · 默认仅在本机处理" Foreground="{DynamicResource HeaderTextSecondaryBrush}" FontSize="{DynamicResource FontSizeBody}" />
+          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="个人活动追踪 · 默认仅在本机处理" Foreground="{DynamicResource HeaderTextSecondaryBrush}"
+                       FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
+            <!-- 版本号来自 VersionPrefix：诊断与反馈时靠它确认用户实际运行的构建。 -->
+            <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource HeaderTextSecondaryBrush}"
+                       FontSize="{DynamicResource FontSizeCaption}" VerticalAlignment="Center"
+                       automation:AutomationProperties.Name="应用版本" />
+          </StackPanel>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Center">
           <Button Content="{Binding ThemeToggleText}" Command="{Binding ToggleThemeCommand}"

@@ -108,6 +108,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// <summary>The mode this button switches TO (not the current mode).</summary>
     public string ThemeToggleText => ThemeVariant == ThemeVariant.Dark ? "浅色模式" : "深色模式";
 
+    /// <summary>Product version in the header so users and support can identify the build.</summary>
+    public string VersionText { get; } = AppVersion.Display;
+
     private void ToggleTheme()
     {
         ThemeVariant = ThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;

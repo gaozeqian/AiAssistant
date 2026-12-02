@@ -31,6 +31,22 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task MainWindow_ShowsProductVersionInHeader() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+
+        var version = window.GetVisualDescendants()
+            .OfType<TextBlock>()
+            .Single(block => AutomationProperties.GetName(block) == "应用版本");
+        Assert.Equal(shell.VersionText, version.Text);
+        Assert.Matches(@"^v\d+\.\d+\.\d+", shell.VersionText);
+        window.Close();
+    });
+
+    [Fact]
     public Task MainWindow_ExposesAccessibleTabNamesAndAccelerators() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
