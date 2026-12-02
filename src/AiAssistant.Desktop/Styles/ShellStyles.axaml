@@ -119,6 +119,26 @@
       </Style>
     </ControlTheme>
 
+    <!--
+      深色放大预览层上的按钮：半透明白色胶囊，底色固定不随主题走（那一层始终是深色画布）。
+      和主按钮一样，三态必须落在模板的 ContentPresenter 上，否则悬停时会被 Fluent 改成浅色块。
+    -->
+    <ControlTheme x:Key="OverlayChipButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#26FFFFFF" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="12,6" />
+      <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
+      <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#3DFFFFFF" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+      </Style>
+      <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#52FFFFFF" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+      </Style>
+    </ControlTheme>
+
   </Styles.Resources>
 
   <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner">
@@ -164,6 +184,9 @@
   </Style>
   <Style Selector="Button.danger">
     <Setter Property="Theme" Value="{StaticResource DangerButton}" />
+  </Style>
+  <Style Selector="Button.overlayChip">
+    <Setter Property="Theme" Value="{StaticResource OverlayChipButton}" />
   </Style>
   <!-- 顶栏胶囊按钮：状态徽标不可点，只有这两个是按钮，用同一套尺寸。 -->
   <Style Selector="Button.headerChip">

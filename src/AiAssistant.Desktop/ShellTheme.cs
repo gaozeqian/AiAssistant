@@ -35,6 +35,15 @@ public static class ShellTheme
         var d = new ResourceDictionary();
         void Add(string key, string hex) => d[key] = new SolidColorBrush(Color.Parse(hex));
 
+        // 放大预览层自带深色画布：两套主题共用同一组值，浅色主题下也是近黑底 + 白字，
+        // 否则白色底图会与卡片背景糊成一片。
+        void AddOverlay()
+        {
+            Add("PreviewOverlayBrush", "#F2000000");
+            Add("OverlayTextBrush", "#FFFFFF");
+            Add("OverlayMutedBrush", "#C8C8C8");
+        }
+
         if (!isDark)
         {
             // Light Modern
@@ -81,6 +90,7 @@ public static class ShellTheme
             Add("DangerBackgroundBrush", "#FBE9E7");
             Add("WarningForegroundBrush", "#895503");
             Add("WarningBackgroundBrush", "#FFF4CE");
+            AddOverlay();
         }
         else
         {
@@ -125,6 +135,7 @@ public static class ShellTheme
             Add("DangerBackgroundBrush", "#3B1E1E");
             Add("WarningForegroundBrush", "#CCA700");
             Add("WarningBackgroundBrush", "#3B3410");
+            AddOverlay();
         }
 
         return d;

@@ -29,6 +29,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private bool _isLoading;
     private bool _isLoadingMore;
     private bool _isPreviewLoading;
+    private bool _isPreviewZoomed;
     private bool _hasMore;
     private bool _suppressDateSelection;
     private bool _disposed;
@@ -41,6 +42,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         LoadMoreCommand = new AsyncRelayCommand(LoadEarlierAsync);
+        // 放大预览只对已解密并解码完成的位图开放：加载中、加载失败、无媒体时都不该弹出黑屏。
+        OpenPreviewZoomCommand = new RelayCommand(OpenPreviewZoom, () => HasPreview);
+        ClosePreviewZoomCommand = new RelayCommand(ClosePreviewZoom);
         // 空态只跟"有没有数据"走：没有这条通知，界面会在有 120 条记录、只是没选中时
         // 依然显示「暂无可显示的活动」并压在列表上。
         Events.CollectionChanged += (_, _) =>
@@ -58,6 +62,12 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
     /// <summary>Loads the next (older) page and appends it below the list, keeping the current selection.</summary>
     public IAsyncRelayCommand LoadMoreCommand { get; }
+
+    /// <summary>Opens the enlarged preview. Disabled until the selected event's media is decoded.</summary>
+    public IRelayCommand OpenPreviewZoomCommand { get; }
+
+    /// <summary>Closes the enlarged preview; also bound to Esc in the timeline view.</summary>
+    public IRelayCommand ClosePreviewZoomCommand { get; }
 
     public bool HasMore
     {
@@ -96,6 +106,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedEvent, value))
             {
+                // 大图层属于"当前这张图"，换事件就收起：旧位图随后会被 PreviewImage 释放。
+                ClosePreviewZoom();
                 OnPropertyChanged(nameof(HasSelectedEvent));
                 OnPropertyChanged(nameof(ShowSelectionHint));
                 OnPropertyChanged(nameof(HasNoMedia));
@@ -118,7 +130,21 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             _previewImage = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasPreview));
+            // 位图被清空（换事件、加载失败、释放）时大图层必须跟着收起，否则只剩一层空背景。
+            if (value is null)
+            {
+                ClosePreviewZoom();
+            }
+
+            OpenPreviewZoomCommand.NotifyCanExecuteChanged();
         }
+    }
+
+    /// <summary>True while the enlarged preview overlay is on screen.</summary>
+    public bool IsPreviewZoomed
+    {
+        get => _isPreviewZoomed;
+        private set => SetProperty(ref _isPreviewZoomed, value);
     }
 
     public string SearchText
@@ -468,6 +494,16 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             ? $"已加载 {Events.Count} 条事件（还有更早的记录）· 点击记录查看加密媒体"
             : $"已加载 {Events.Count} 条事件 · 点击记录查看加密媒体";
     }
+
+    private void OpenPreviewZoom()
+    {
+        if (HasPreview)
+        {
+            IsPreviewZoomed = true;
+        }
+    }
+
+    private void ClosePreviewZoom() => IsPreviewZoomed = false;
 
     private async Task LoadPreviewSafelyAsync(TimelineEventItem? item)
     {

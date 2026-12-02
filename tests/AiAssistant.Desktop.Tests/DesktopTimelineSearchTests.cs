@@ -101,6 +101,112 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Timeline_ZoomPreviewNeedsDecodedImageAndClosesWithSelection() => RunInHeadlessSession(async () =>
+    {
+        var repository = new InMemoryEventRepository();
+        var mediaStore = new FakeMediaStore();
+        var clock = new SystemClock();
+        var timestamp = ((IClock)clock).Now();
+        repository.Events.Add(CreateEvent("without-media", timestamp));
+        using var viewModel = new TimelineViewModel(new TimelineUseCase(repository, mediaStore, clock));
+        await viewModel.InitializeAsync();
+
+        // 没有媒体的事件不能打开大图：那会得到一层全黑的空遮罩。
+        Assert.False(viewModel.HasPreview);
+        Assert.False(viewModel.OpenPreviewZoomCommand.CanExecute(null));
+
+        repository.Events.Add(CreateEvent(
+            "with-media",
+            OccurredTimestamp.FromInstant(timestamp.OccurredAtUtc.AddSeconds(1), TimeZoneInfo.Local),
+            "content-1"));
+        await viewModel.RefreshCommand.ExecuteAsync(null);
+        await WaitUntilAsync(() => viewModel.HasPreview);
+
+        Assert.True(viewModel.OpenPreviewZoomCommand.CanExecute(null));
+        viewModel.OpenPreviewZoomCommand.Execute(null);
+        Assert.True(viewModel.IsPreviewZoomed);
+
+        viewModel.ClosePreviewZoomCommand.Execute(null);
+        Assert.False(viewModel.IsPreviewZoomed);
+
+        viewModel.OpenPreviewZoomCommand.Execute(null);
+        Assert.True(viewModel.IsPreviewZoomed);
+        // 换选中项时位图会被 VM 释放，大图层必须同时收起。
+        viewModel.SelectedEvent = null;
+        Assert.False(viewModel.IsPreviewZoomed);
+    });
+
+    [Fact]
+    public Task FullWindow_TimelinePreviewZoomsAndEscClosesIt() => RunInHeadlessSession(async () =>
+    {
+        var repository = new InMemoryEventRepository();
+        var clock = new SystemClock();
+        var timestamp = ((IClock)clock).Now();
+        repository.Events.Add(CreateEvent("with-media", timestamp, "content-1"));
+        var timeline = new TimelineViewModel(new TimelineUseCase(repository, new FakeMediaStore(), clock));
+        await timeline.InitializeAsync();
+
+        var diagnostics = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue());
+        using var shell = new ShellViewModel(
+            timeline,
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            new DiagnosticsViewModel(diagnostics),
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("timeline-zoom")),
+            voice: null,
+            voiceNavigation: null,
+            search: null);
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        await WaitUntilAsync(() => timeline.HasPreview && HasButton(window, "放大查看"));
+
+        // 1) 点缩略图放大：焦点原本不在遮罩里，视图必须把焦点拉进遮罩，Esc 才有地方冒泡。
+        ClickControl(window, "媒体预览缩略图");
+        await WaitUntilAsync(() => ZoomOverlay(window).IsEffectivelyVisible);
+        Assert.True(ZoomCloseButton(window).IsFocused);
+
+        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, "Escape");
+        await WaitUntilAsync(() => !timeline.IsPreviewZoomed);
+        Assert.False(ZoomOverlay(window).IsEffectivelyVisible);
+
+        // 2) 按钮放大 + 「关闭」退出。
+        Click(window, "放大查看");
+        await WaitUntilAsync(() => ZoomOverlay(window).IsEffectivelyVisible);
+        Click(window, "关闭");
+        await WaitUntilAsync(() => !timeline.IsPreviewZoomed);
+        Assert.False(ZoomOverlay(window).IsEffectivelyVisible);
+        window.Close();
+    });
+
+    private static Control ZoomOverlay(Window window) =>
+        window.GetVisualDescendants()
+            .OfType<Control>()
+            .First(control => AutomationProperties.GetName(control) == "放大预览图像");
+
+    private static Button ZoomCloseButton(Window window) =>
+        window.GetVisualDescendants()
+            .OfType<Button>()
+            .First(button => AutomationProperties.GetName(button) == "关闭放大预览");
+
+    private static void ClickControl(Window window, string automationName)
+    {
+        var control = window.GetVisualDescendants()
+            .OfType<Control>()
+            .First(candidate => AutomationProperties.GetName(candidate) == automationName);
+        var center = new Point(control.Bounds.Width / 2, control.Bounds.Height / 2);
+        var point = control.TranslatePoint(center, window);
+        Assert.NotNull(point);
+        window.MouseDown(point!.Value, MouseButton.Left);
+        window.MouseUp(point!.Value, MouseButton.Left);
+    }
+
+    [Fact]
     public Task Timeline_PagesNewestFirst_AndLoadsAllRecordsBeyondFormerCap() => RunInHeadlessSession(async () =>
     {
         var repository = new InMemoryEventRepository();
