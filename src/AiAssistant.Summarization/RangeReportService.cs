@@ -188,11 +188,11 @@ public sealed class ActivityRangeReportService : IRangeReportService
                 $"- {item.Date:yyyy-MM-dd}: {item.EventCount} 条, {item.ActiveMinutes} 分钟, 应用 {string.Join(",", item.AppCounts.OrderByDescending(kv => kv.Value).Take(6).Select(kv => $"{kv.Key}={kv.Value}"))}");
         }
 
-        builder.AppendLine("时间线：");
-        foreach (var slot in digest.TimelineSlots)
+        builder.AppendLine("时间线（系统统计，含窗口标题与时长，可直接引用）：");
+        foreach (var row in ReportTimelineBuilder.BuildSlotRows(digest))
         {
             builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {slot.Date:yyyy-MM-dd} {slot.Start:HH:mm} {string.Join(",", slot.AppCounts.OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key))}");
+                $"- {row.Date:yyyy-MM-dd} {ReportTimelineBuilder.FormatTime(row)} {row.Text}");
         }
 
         builder.AppendLine("代表性记录：");
@@ -238,14 +238,26 @@ public sealed class ActivityRangeReportService : IRangeReportService
                 $"| {item.Date:yyyy-MM-dd} | {item.EventCount} | {item.ActiveMinutes} | {string.Join("、", item.AppCounts.Keys.Take(4))} |");
         }
 
-        if (digest.TimelineSlots.Count > 0)
+        var timelineRows = ReportTimelineBuilder.BuildSlotRows(digest);
+        if (timelineRows.Count > 0)
         {
             builder.AppendLine();
             builder.AppendLine("## 时间线");
-            foreach (var slot in digest.TimelineSlots)
+            var firstDay = true;
+            foreach (var day in timelineRows.GroupBy(row => row.Date))
             {
-                builder.AppendLine(CultureInfo.InvariantCulture,
-                    $"- {slot.Date:MM-dd} {slot.Start:HH:mm} {string.Join("、", slot.AppCounts.OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key))}");
+                if (!firstDay)
+                {
+                    builder.AppendLine();
+                }
+
+                firstDay = false;
+                builder.AppendLine(CultureInfo.InvariantCulture, $"### {day.Key:MM-dd}");
+                foreach (var row in day)
+                {
+                    builder.AppendLine(CultureInfo.InvariantCulture,
+                        $"- `{ReportTimelineBuilder.FormatTime(row)}` {row.Text}");
+                }
             }
         }
 

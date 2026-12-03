@@ -81,8 +81,12 @@ public sealed class ReportGenerationTests
         Assert.Equal(1, first.Report!.Version);
         Assert.Contains("完成日报闭环", first.Report.Markdown, StringComparison.Ordinal);
         Assert.Contains("站会视图", first.Report.Markdown, StringComparison.Ordinal);
-        Assert.Equal(2, model.ReduceCalls); // invalid first attempt + valid retry
-        Assert.Equal(0, model.MapCalls);    // deterministic aggregation removed per-segment map calls
+        Assert.Equal(2, model.ReduceCalls);  // invalid first attempt + valid retry
+        Assert.Equal(1, model.SegmentCalls); // one semantic timeline entry per work segment
+        // Segment summaries keep the model's one-line description plus the concrete evidence, and the
+        // model's own timeline entry survives alongside them.
+        Assert.Contains("完成模型网关与日报面板开发（Rider · Main.cs）", first.Report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("`09:00` 开发", first.Report.Markdown, StringComparison.Ordinal);
 
         var skipped = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.ScheduledDaily), CancellationToken.None);
         Assert.True(skipped.SkippedExisting);
@@ -113,6 +117,61 @@ public sealed class ReportGenerationTests
         Assert.Single(await reports.ListVersionsAsync(Date, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Generator_DeterministicTimeline_CarriesWindowTitleAndDuration()
+    {
+        // Regression: the timeline degraded to "09:00 AppA、AppB" even though the slot samples still
+        // carried the window titles, so the report could not answer "what did I actually do".
+        var events = new InMemoryEventRepository(
+        [
+            Event("e1", BaseUtc, "Rider", "ReportGenerationRunner.cs", "实现日报合并", endedAt: BaseUtc.AddMinutes(20))
+        ]);
+        var runner = CreateRunner(events, new ScriptedModelGateway { Operational = false }, new InMemoryReportRepository());
+
+        var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        Assert.Contains("## 时间线", outcome.Report!.Markdown, StringComparison.Ordinal);
+        Assert.Contains("Rider · ReportGenerationRunner.cs（20 分钟）", outcome.Report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Generator_ModelTimeline_IsMergedWithSlotEvidence_InsteadOfReplaced()
+    {
+        var events = new InMemoryEventRepository([Event("e1", BaseUtc.AddHours(8), "Rider", "Main.cs")]);
+        var model = new ScriptedModelGateway();
+        var runner = CreateRunner(events, model, new InMemoryReportRepository());
+
+        var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        // The model's semantic label survives and is enriched with the slot's title and duration.
+        Assert.Contains("`09:00` 开发（Rider · Main.cs，1 分钟）", outcome.Report!.Markdown, StringComparison.Ordinal);
+        // A 30-second single-event block stays with the deterministic row instead of eating the hour.
+        Assert.Equal(0, model.SegmentCalls);
+    }
+
+    [Fact]
+    public void ReportJsonSchema_AllowsMissingOrNullTimeline()
+    {
+        // Timeline is optional: the runner fills every uncovered slot deterministically. Requiring it
+        // burned two retries and pushed small local models into the degraded report.
+        const string withoutTimeline = """
+            {"overview":"完成日报闭环","highlights":["接入模型"],"projects":[],"standup":{"yesterday":"S4","today":"","blockers":[]}}
+            """;
+        Assert.True(ReportJsonSchema.TryParse(withoutTimeline, out var document, out var error));
+        Assert.Equal(string.Empty, error);
+        Assert.Empty(document!.Timeline);
+
+        const string nullCollections = """
+            {"overview":"完成日报闭环","highlights":["接入模型"],"projects":null,"timeline":null,"standup":null}
+            """;
+        Assert.True(ReportJsonSchema.TryParse(nullCollections, out var nullDocument, out _));
+        Assert.Empty(nullDocument!.Timeline);
+        Assert.Empty(nullDocument.Projects);
+        Assert.Empty(nullDocument.Standup.Blockers);
+    }
+
     private static ReportGenerationRunner CreateRunner(
         IEventRepository events,
         IModelGateway model,
@@ -126,29 +185,39 @@ public sealed class ReportGenerationTests
             new ReportGenerationOptions { MaxStructuredRetries = 1 },
             NullLogger<ReportGenerationRunner>.Instance);
 
-    private static ActivityEvent Event(string id, DateTimeOffset at, string app, string title, string? text = null) =>
+    private static ActivityEvent Event(
+        string id,
+        DateTimeOffset at,
+        string app,
+        string title,
+        string? text = null,
+        DateTimeOffset? endedAt = null) =>
         new(
             id,
             OccurredTimestamp.FromInstant(at, TimeZoneInfo.Utc),
             SourceKind.WindowActivity,
             app,
             title,
-            extractedText: text);
+            extractedText: text,
+            endedAtUtc: endedAt);
 
     private sealed class ScriptedModelGateway : IModelGateway
     {
-        public int MapCalls { get; private set; }
+        public int SegmentCalls { get; private set; }
         public int ReduceCalls { get; private set; }
         public bool AlwaysInvalidReduce { get; init; }
-        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.AccessibilityText, "fake model");
+        public bool Operational { get; init; } = true;
+        public CapabilityState Capability => Operational
+            ? CapabilityState.Supported(CapabilityKind.AccessibilityText, "fake model")
+            : CapabilityState.Unavailable(CapabilityKind.ModelGateway, "offline");
         public string ChatModelId => "gemma4:12b";
         public string EmbeddingModelId => "embeddinggemma-2:740m";
 
         public Task<ModelCompletionResult> CompleteAsync(ModelCompletionRequest request, CancellationToken ct)
         {
-            if (request.Purpose == "report-map")
+            if (request.Purpose == "report-segment")
             {
-                MapCalls++;
+                SegmentCalls++;
                 return Task.FromResult(Result("完成模型网关与日报面板开发。"));
             }
 

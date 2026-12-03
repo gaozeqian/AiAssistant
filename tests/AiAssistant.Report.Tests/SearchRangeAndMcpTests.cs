@@ -229,6 +229,31 @@ public sealed class RangeReportTests
     }
 
     [Fact]
+    public async Task WeekTimeline_GroupsByDay_AndShowsApplicationTitles()
+    {
+        // Regression: the weekly timeline was a flat "MM-dd HH:mm AppA、AppB" list with no content.
+        var events = new QueryableEventRepository(
+        [
+            HybridSearchAndEvidenceTests.Event("e1", new DateTimeOffset(2026, 11, 16, 1, 0, 0, TimeSpan.Zero), "Rider", "周一评审"),
+            HybridSearchAndEvidenceTests.Event("e2", new DateTimeOffset(2026, 11, 18, 3, 0, 0, TimeSpan.Zero), "Chrome", "周三检索")
+        ]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway("本周完成迁移方案评审，并补齐回滚步骤。"),
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance);
+
+        var report = await service.GenerateAsync(
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 22),
+            CancellationToken.None);
+
+        Assert.Contains("### 11-16", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("### 11-18", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("Rider · 周一评审（1 分钟）", report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Report_ForwardsConfiguredTierToModelCompletion()
     {
         // Regression: the range report used to omit the tier, so ModelCompletionRequest defaulted

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace AiAssistant.Summarization;
 
-public sealed class DailyReportDocument
+public sealed record DailyReportDocument
 {
     [JsonPropertyName("overview")]
     public string Overview { get; init; } = string.Empty;
@@ -14,6 +14,10 @@ public sealed class DailyReportDocument
     [JsonPropertyName("projects")]
     public IReadOnlyList<ReportProject> Projects { get; init; } = [];
 
+    /// <summary>
+    /// Optional on purpose: the runner merges this with the deterministic timeline and fills every
+    /// slot the model left out, so a missing timeline must not invalidate the whole report.
+    /// </summary>
     [JsonPropertyName("timeline")]
     public IReadOnlyList<ReportTimelineItem> Timeline { get; init; } = [];
 
@@ -61,7 +65,7 @@ public static class ReportJsonSchema
           "overview": "一段 80-200 字的中文总结",
           "highlights": ["3-6 条关键成果"],
           "projects": [{"name": "项目或主题", "summary": "进展", "durationMinutes": 60}],
-          "timeline": [{"time": "HH:mm", "activity": "该时段的主要活动"}],
+          "timeline": [{"time": "HH:mm", "activity": "该时段的主要活动"}]  // 可为空数组
           "standup": {"yesterday": "昨天完成", "today": "今天计划", "blockers": ["阻塞项"]}
         }
         """;
@@ -99,13 +103,37 @@ public static class ReportJsonSchema
             return false;
         }
 
+        if (document is null)
+        {
+            error = "schema-violation";
+            return false;
+        }
+
+        // System.Text.Json replaces non-nullable defaults with JSON nulls, so normalize before
+        // validating: a null list or standup must not turn into a NullReferenceException later.
+        document = document with
+        {
+            Overview = (document.Overview ?? string.Empty).Trim(),
+            Highlights = document.Highlights is { Count: > 0 }
+                ? document.Highlights
+                : [],
+            Projects = document.Projects ?? [],
+            Timeline = (document.Timeline ?? [])
+                .Where(item => !string.IsNullOrWhiteSpace(item.Activity))
+                .ToArray(),
+            Standup = new ReportStandup
+            {
+                Yesterday = document.Standup?.Yesterday ?? string.Empty,
+                Today = document.Standup?.Today ?? string.Empty,
+                Blockers = document.Standup?.Blockers ?? []
+            }
+        };
+
         // Standup.today may legitimately be empty: the prompt tells the model to use empty
         // strings/arrays for plans it cannot infer from activity data, so it must not be required.
-        if (document is null ||
-            string.IsNullOrWhiteSpace(document.Overview) ||
+        // Timeline is optional as well: the deterministic timeline covers every uncovered slot.
+        if (document.Overview.Length == 0 ||
             document.Highlights.Count == 0 ||
-            document.Timeline.Count == 0 ||
-            document.Standup is null ||
             document.Projects.Any(project => string.IsNullOrWhiteSpace(project.Name) || project.DurationMinutes < 0))
         {
             error = "schema-violation";

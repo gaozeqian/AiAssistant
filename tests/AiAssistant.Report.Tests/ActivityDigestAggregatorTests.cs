@@ -92,6 +92,60 @@ public sealed class ActivityDigestAggregatorTests
     }
 
     [Fact]
+    public void Aggregator_SelectsDeterministicSamples_IndependentOfArrivalOrder()
+    {
+        var start = new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
+        var items = new[]
+        {
+            Event("e1", start, "Rider", endedAt: start.AddMinutes(20)),
+            Event("e2", start.AddMinutes(10), "Chrome"),
+            Event("e3", start.AddMinutes(50), "Rider")
+        };
+
+        var forward = new ActivityDigestAggregator(slotMinutes: 60);
+        foreach (var item in items)
+        {
+            forward.Add(item);
+        }
+
+        var reverse = new ActivityDigestAggregator(slotMinutes: 60);
+        foreach (var item in items.Reverse())
+        {
+            reverse.Add(item);
+        }
+
+        var forwardSlot = Assert.Single(forward.Build().TimelineSlots);
+        var reverseSlot = Assert.Single(reverse.Build().TimelineSlots);
+
+        // The longest, earliest and latest event are kept, so regenerating a day keeps the same
+        // evidence (the previous random reservoir changed the timeline on every run).
+        Assert.Equal(new[] { "e1", "e3" }, forwardSlot.Samples.Select(item => item.Id).ToArray());
+        Assert.Equal(
+            forwardSlot.Samples.Select(item => item.Id).ToArray(),
+            reverseSlot.Samples.Select(item => item.Id).ToArray());
+        Assert.Equal("Rider", forwardSlot.DominantApp);
+        Assert.Equal(21, forwardSlot.ActiveMinutes); // 09:00-09:19 plus e3's single minute
+    }
+
+    [Fact]
+    public void Aggregator_RepresentativeEvents_AreChronologicalAndBounded()
+    {
+        var agg = new ActivityDigestAggregator(slotMinutes: 60, representativeLimit: 4);
+        var start = new DateTimeOffset(2026, 11, 20, 8, 0, 0, TimeSpan.Zero);
+        for (var i = 0; i < 12; i++)
+        {
+            agg.Add(Event($"e{i}", start.AddHours(i), "Rider"));
+        }
+
+        var representatives = agg.Build().RepresentativeEvents;
+
+        Assert.Equal(4, representatives.Count);
+        Assert.Equal(
+            representatives.OrderBy(item => item.Timestamp.OccurredAtUtc).Select(item => item.Id).ToArray(),
+            representatives.Select(item => item.Id).ToArray());
+    }
+
+    [Fact]
     public void Aggregator_DoesNotTruncate_WhenMoreThanTwentyFourActivityBursts()
     {
         // Regression: the old daily report dropped every segment past 24, losing active minutes and

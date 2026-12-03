@@ -18,7 +18,7 @@ public sealed class ReportGenerationOptions
     /// <summary>Deterministic timeline bucket size in minutes.</summary>
     public int TimelineSlotMinutes { get; init; } = 60;
 
-    /// <summary>Representative samples kept per timeline slot.</summary>
+    /// <summary>Representative samples kept per timeline slot (longest, earliest and latest event).</summary>
     public int SamplesPerSlot { get; init; } = 3;
 
     /// <summary>Representative events reserved for the model summary prompt.</summary>
@@ -26,19 +26,31 @@ public sealed class ReportGenerationOptions
 
     /// <summary>Upper bound on a single event's active-minute span (guards against pathological timestamps).</summary>
     public TimeSpan MaxEventDuration { get; init; } = TimeSpan.FromHours(2);
+
+    /// <summary>Inactivity gap that splits a day into work segments for semantic timeline entries.</summary>
+    public TimeSpan InactivityGap { get; init; } = TimeSpan.FromMinutes(12);
+
+    /// <summary>Events per work segment before a new one is forced.</summary>
+    public int MaxEventsPerSegment { get; init; } = 80;
+
+    /// <summary>Heaviest work segments summarised per report; 0 keeps the timeline deterministic only.</summary>
+    public int MaxSegmentsPerReport { get; init; } = 6;
+
+    /// <summary>Events buffered for segmentation; above this the timeline stays deterministic.</summary>
+    public int MaxSegmentationEvents { get; init; } = 20_000;
 }
 
 /// <summary>
-/// Deterministic aggregation, structured reduce, schema validation and versioned persistence.
-/// Statistics are computed over the complete event set (no LIMIT or segment truncation); the model
-/// only writes the prose summary from the aggregate, so its call count stays at 1-3 regardless of
-/// how many events were captured. When the model is unavailable or keeps failing schema validation,
-/// the report degrades to a deterministic summary instead of producing a failed/empty report.
+/// Deterministic aggregation, segment-level summaries, structured reduce, schema validation and
+/// versioned persistence. Statistics are computed over the complete event set (no LIMIT or segment
+/// truncation); the model only writes the prose summary and the semantic timeline labels from the
+/// aggregate, so its call count stays bounded (6-8 small calls) regardless of how many events were
+/// captured. When the model is unavailable or keeps failing schema validation, the report degrades
+/// to a deterministic summary that still carries per-slot application, window title and duration.
 /// </summary>
 public sealed class ReportGenerationRunner : IReportGenerationRunner
 {
     private static readonly JsonSerializerOptions StatsJsonOptions = new() { WriteIndented = false };
-    private readonly IEventRepository _events;
     private readonly IModelGateway _model;
     private readonly IReportRepository _reports;
     private readonly IClock _clock;
@@ -46,6 +58,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
     private readonly ReportGenerationOptions _options;
     private readonly ILogger<ReportGenerationRunner> _logger;
     private readonly ReportEventCollector _collector;
+    private readonly ActivitySegmenter _segmenter;
 
     public ReportGenerationRunner(
         IEventRepository events,
@@ -63,7 +76,6 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         ArgumentNullException.ThrowIfNull(redactor);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
-        _events = events;
         _model = model;
         _reports = reports;
         _clock = clock;
@@ -71,6 +83,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         _options = options;
         _logger = logger;
         _collector = new ReportEventCollector(events, options.EventPageSize);
+        _segmenter = new ActivitySegmenter(options.InactivityGap, options.MaxEventsPerSegment);
     }
 
     public async Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct)
@@ -84,9 +97,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 
         try
         {
-            var digest = await CollectAndAggregateAsync(
-                new EventQuery(LocalDate: request.TargetDate),
-                ct);
+            var (digest, events) = await CollectAsync(new EventQuery(LocalDate: request.TargetDate), ct);
 
             if (digest.EventCount == 0)
             {
@@ -94,19 +105,34 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             }
 
             var stats = BuildStats(request.TargetDate, digest);
-            var timeline = BuildTimeline(request.TargetDate, digest);
-            var (document, reduceResult) = await SummarizeWithRetryAsync(request.TargetDate, digest, timeline, stats, ct);
+            var semanticRows = await SummarizeSegmentsAsync(request.TargetDate, digest, events, ct);
+            var promptRows = ReportTimelineBuilder.Compose(
+                digest,
+                request.TargetDate,
+                semanticRows,
+                modelTimeline: null,
+                _options.TimelineSlotMinutes);
+            var (document, reduceResult) = await SummarizeWithRetryAsync(
+                request.TargetDate,
+                digest,
+                promptRows,
+                stats,
+                ct);
 
             var degraded = document is null || reduceResult is null;
-            if (document is null)
-            {
-                document = BuildDeterministicDocument(digest, timeline, stats);
-            }
-            else
-            {
-                // The deterministic timeline guarantees whole-day coverage even when the model
-                // returns a sparse or partial timeline.
-                document = new DailyReportDocument
+
+            // The model timeline is kept and enriched with slot evidence; deterministic rows only fill
+            // the hours neither a segment summary nor the model described.
+            var timeline = ReportTimelineBuilder.ToItems(ReportTimelineBuilder.Compose(
+                digest,
+                request.TargetDate,
+                semanticRows,
+                document?.Timeline,
+                _options.TimelineSlotMinutes));
+
+            document = document is null
+                ? BuildDeterministicDocument(digest, timeline, semanticRows, stats)
+                : new DailyReportDocument
                 {
                     Overview = document.Overview,
                     Highlights = document.Highlights,
@@ -114,7 +140,6 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                     Timeline = timeline,
                     Standup = document.Standup
                 };
-            }
 
             stats = stats with
             {
@@ -154,7 +179,9 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         }
     }
 
-    private async Task<ActivityDigest> CollectAndAggregateAsync(EventQuery baseQuery, CancellationToken ct)
+    private async Task<(ActivityDigest Digest, IReadOnlyList<ActivityEvent> Events)> CollectAsync(
+        EventQuery baseQuery,
+        CancellationToken ct)
     {
         var aggregator = new ActivityDigestAggregator(
             _options.TimelineSlotMinutes,
@@ -162,18 +189,64 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             _options.RepresentativeSampleLimit,
             _options.MaxEventDuration);
 
+        // Segment summaries need individual events, so they are buffered only when the model can
+        // actually summarise and never beyond the configured cap (a pathological day or week would
+        // otherwise pin every event in memory).
+        List<ActivityEvent>? buffered = _model.Capability.IsOperational && _options.MaxSegmentsPerReport > 0
+            ? new List<ActivityEvent>(Math.Min(_options.MaxSegmentationEvents, 4096))
+            : null;
+
         await foreach (var item in _collector.QueryAllAsync(baseQuery, ct))
         {
             aggregator.Add(item);
+            if (buffered is not null && buffered.Count < _options.MaxSegmentationEvents)
+            {
+                buffered.Add(item);
+            }
         }
 
-        return aggregator.Build();
+        return (aggregator.Build(), buffered ?? (IReadOnlyList<ActivityEvent>)[]);
+    }
+
+    private async Task<IReadOnlyList<TimelineRow>> SummarizeSegmentsAsync(
+        DateOnly date,
+        ActivityDigest digest,
+        IReadOnlyList<ActivityEvent> events,
+        CancellationToken ct)
+    {
+        if (!_model.Capability.IsOperational || _options.MaxSegmentsPerReport <= 0 || events.Count == 0)
+        {
+            return [];
+        }
+
+        if (digest.EventCount > events.Count)
+        {
+            _logger.LogInformation(
+                "Segment summaries skipped for {Date}: {EventCount} events exceed the {Buffered} buffered set.",
+                date,
+                digest.EventCount,
+                events.Count);
+            return [];
+        }
+
+        var segments = _segmenter.Segment(events);
+        if (segments.Count == 0)
+        {
+            return [];
+        }
+
+        var summarizer = new SegmentActivitySummarizer(
+            _model,
+            _options.DefaultTier,
+            _options.MaxSegmentsPerReport,
+            _logger);
+        return await summarizer.SummarizeAsync(segments, ct);
     }
 
     private async Task<(DailyReportDocument? Document, ModelCompletionResult? Result)> SummarizeWithRetryAsync(
         DateOnly date,
         ActivityDigest digest,
-        IReadOnlyList<ReportTimelineItem> timeline,
+        IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
         CancellationToken ct)
     {
@@ -233,30 +306,19 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             false);
     }
 
-    private static ReportTimelineItem[] BuildTimeline(DateOnly date, ActivityDigest digest)
-    {
-        return digest.TimelineSlots
-            .Where(slot => slot.Date == date)
-            .Select(slot => new ReportTimelineItem
-            {
-                Time = slot.Start.ToString("HH:mm", CultureInfo.InvariantCulture),
-                Activity = string.Join("、", slot.AppCounts.OrderByDescending(pair => pair.Value).Take(3).Select(pair => pair.Key))
-            })
-            .ToArray();
-    }
-
     private static string BuildReduceSystemPrompt() => $$"""
         你是本机个人活动追踪助手的日报生成器。请根据给定的聚合统计、时间线与代表性记录生成简体中文日报。
         只输出一个合法 JSON 对象，不要 Markdown 代码围栏或额外解释。结构必须严格为：
         {{ReportJsonSchema.SchemaDescription}}
         事实必须来自输入；无法确定的计划或阻塞项使用空字符串/空数组。禁止输出密码、密钥、完整路径或个人信息。
-        timeline 字段请沿用给定时间线（可精简，但不要新增虚构时段）。
+        timeline 允许为空数组：系统会用确定性时间线补齐缺失时段。如填写，只能使用给定时间线中出现过的时段，
+        activity 用一句话说明该时段实际做了什么，不要重复应用名，不得虚构。
         """;
 
     private static string BuildSummaryPrompt(
         DateOnly date,
         ActivityDigest digest,
-        IReadOnlyList<ReportTimelineItem> timeline,
+        IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
         string? lastSchemaError)
     {
@@ -266,10 +328,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             $"事件数：{stats.EventCount}，活跃时段：{stats.SegmentCount}，活跃分钟：{stats.ActiveMinutes}");
         builder.AppendLine(CultureInfo.InvariantCulture,
             $"应用分布：{string.Join(", ", stats.AppCounts.OrderByDescending(pair => pair.Value).Take(15).Select(pair => $"{pair.Key}={pair.Value}"))}");
-        builder.AppendLine("时间线：");
-        foreach (var item in timeline)
+        builder.AppendLine("时间线（系统统计，含窗口标题与时长，可直接引用）：");
+        foreach (var row in timeline)
         {
-            builder.AppendLine(CultureInfo.InvariantCulture, $"- {item.Time} {item.Activity}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- {ReportTimelineBuilder.FormatTime(row)} {row.Text}");
         }
 
         builder.AppendLine("代表性记录：");
@@ -291,7 +353,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         if (!string.IsNullOrEmpty(lastSchemaError))
         {
             builder.AppendLine(CultureInfo.InvariantCulture,
-                $"上一次输出未通过校验（{lastSchemaError}）。必须重新输出完整合法 JSON，包含 overview/highlights/projects/timeline/standup。");
+                $"上一次输出未通过校验（{lastSchemaError}）。必须重新输出完整合法 JSON，包含 overview/highlights/projects/standup，timeline 可为空数组。");
         }
 
         return builder.ToString();
@@ -300,10 +362,12 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
     private static DailyReportDocument BuildDeterministicDocument(
         ActivityDigest digest,
         IReadOnlyList<ReportTimelineItem> timeline,
+        IReadOnlyList<TimelineRow> semanticRows,
         DailyReportStats stats)
     {
         var topApps = stats.AppCounts
             .OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .Take(4)
             .Select(pair => pair.Key)
             .ToArray();
@@ -311,9 +375,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         var overview = $"本日共记录 {stats.EventCount} 条活动，活跃 {stats.ActiveMinutes} 分钟。" +
                        (topApps.Length > 0 ? $"主要应用为 {string.Join("、", topApps)}。" : string.Empty);
 
-        var highlights = topApps
-            .Select(app => $"在 {app} 上投入了较长时间")
-            .ToArray();
+        // Segment summaries are real content; prefer them over the bare "spent time in X" fallback.
+        var highlights = semanticRows.Count > 0
+            ? semanticRows.Take(4).Select(row => row.Text).ToArray()
+            : topApps.Select(app => $"在 {app} 上投入了较长时间").ToArray();
 
         return new DailyReportDocument
         {

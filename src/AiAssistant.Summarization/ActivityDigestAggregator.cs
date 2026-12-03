@@ -5,21 +5,32 @@ namespace AiAssistant.Summarization;
 
 /// <summary>
 /// A single slot in the deterministic timeline. Every active slot is emitted, so the report covers
-/// the whole day/week without gaps; slots with no activity are simply absent.
+/// the whole day/week without gaps; slots with no activity are simply absent. <see cref="Samples"/>
+/// holds at most three deterministic representatives (longest, earliest and latest event) so a
+/// timeline row can carry the actual window title instead of only an application name.
 /// </summary>
 public sealed record TimelineSlot(
     DateOnly Date,
     int SlotIndex,
     int SlotMinutes,
+    int ActiveMinutes,
     IReadOnlyDictionary<string, int> AppCounts,
     IReadOnlyList<ActivityEvent> Samples)
 {
     public TimeOnly Start => TimeOnly.MinValue.AddMinutes(SlotIndex * SlotMinutes);
+
+    /// <summary>Application with the most events in this slot; ties break on name for determinism.</summary>
+    public string DominantApp => AppCounts
+        .OrderByDescending(pair => pair.Value)
+        .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+        .Select(pair => pair.Key)
+        .FirstOrDefault() ?? string.Empty;
 }
 
 /// <summary>
 /// The complete deterministic aggregate used to drive report statistics, the timeline and the model
-/// summary prompt. All counters are computed over the full event set, never a truncated prefix.
+/// summary prompt. All counters are computed over the full event set, never a truncated prefix, and
+/// every selection is deterministic so regenerating the same day yields the same report skeleton.
 /// </summary>
 public sealed record ActivityDigest(
     int EventCount,
@@ -52,8 +63,6 @@ public sealed class ActivityDigestAggregator
     private readonly Dictionary<DateOnly, Dictionary<string, int>> _appCountsByDay = new();
     private readonly Dictionary<DateOnly, BitArray> _activeMinutes = new();
     private readonly Dictionary<(DateOnly Date, int Slot), SlotAccumulator> _slots = new();
-    private readonly List<ActivityEvent> _representativeReservoir = new();
-    private int _representativeSeen;
 
     public ActivityDigestAggregator(
         int slotMinutes = 60,
@@ -85,7 +94,6 @@ public sealed class ActivityDigestAggregator
 
         MarkActiveMinutes(item);
         AddToSlot(item);
-        SampleRepresentative(item);
     }
 
     public ActivityDigest Build()
@@ -108,12 +116,23 @@ public sealed class ActivityDigestAggregator
         var timeline = _slots
             .OrderBy(pair => pair.Key.Date)
             .ThenBy(pair => pair.Key.Slot)
-            .Select(pair => pair.Value.ToSlot(pair.Key.Date, _slotMinutes))
+            .Select(pair => pair.Value.ToSlot(
+                pair.Key.Date,
+                _slotMinutes,
+                CountActiveMinutes(pair.Key.Date, pair.Key.Slot)))
             .ToArray();
 
         var appCountsByDay = _appCountsByDay.ToDictionary(
             pair => pair.Key,
             pair => (IReadOnlyDictionary<string, int>)new Dictionary<string, int>(pair.Value, StringComparer.OrdinalIgnoreCase));
+
+        // Representative events are drawn from the per-slot samples: evenly spread over the day,
+        // chronological and reproducible, unlike the previous uniform random reservoir.
+        var samplePool = timeline
+            .SelectMany(slot => slot.Samples)
+            .OrderBy(item => item.Timestamp.OccurredAtUtc)
+            .ThenBy(item => item.Id, StringComparer.Ordinal)
+            .ToArray();
 
         return new ActivityDigest(
             _eventCount,
@@ -122,7 +141,45 @@ public sealed class ActivityDigestAggregator
             new Dictionary<string, int>(_appCounts, StringComparer.OrdinalIgnoreCase),
             appCountsByDay,
             timeline,
-            _representativeReservoir.ToArray());
+            Downsample(samplePool, _representativeLimit));
+    }
+
+    private int CountActiveMinutes(DateOnly date, int slotIndex)
+    {
+        if (!_activeMinutes.TryGetValue(date, out var bits))
+        {
+            return 0;
+        }
+
+        var from = Math.Clamp(slotIndex * _slotMinutes, 0, 1439);
+        var to = Math.Clamp(from + _slotMinutes, from, 1440);
+        var active = 0;
+        for (var minute = from; minute < to; minute++)
+        {
+            if (bits[minute])
+            {
+                active++;
+            }
+        }
+
+        return active;
+    }
+
+    private static ActivityEvent[] Downsample(ActivityEvent[] items, int limit)
+    {
+        if (items.Length <= limit)
+        {
+            return items;
+        }
+
+        var picked = new ActivityEvent[limit];
+        var step = (double)items.Length / limit;
+        for (var i = 0; i < limit; i++)
+        {
+            picked[i] = items[Math.Min(items.Length - 1, (int)(i * step))];
+        }
+
+        return picked;
     }
 
     private Dictionary<string, int> GetDayAppCounts(DateOnly day)
@@ -182,22 +239,6 @@ public sealed class ActivityDigestAggregator
         accumulator.Add(item);
     }
 
-    private void SampleRepresentative(ActivityEvent item)
-    {
-        _representativeSeen++;
-        if (_representativeReservoir.Count < _representativeLimit)
-        {
-            _representativeReservoir.Add(item);
-            return;
-        }
-
-        var index = Random.Shared.Next(_representativeSeen);
-        if (index < _representativeLimit)
-        {
-            _representativeReservoir[index] = item;
-        }
-    }
-
     private BitArray GetMinuteBits(DateOnly day)
     {
         if (!_activeMinutes.TryGetValue(day, out var bits))
@@ -225,35 +266,86 @@ public sealed class ActivityDigestAggregator
     private static void Increment(Dictionary<DateOnly, int> counts, DateOnly key) =>
         counts[key] = counts.GetValueOrDefault(key) + 1;
 
+    private static int CompareEvents(ActivityEvent left, ActivityEvent right)
+    {
+        var byTime = left.Timestamp.OccurredAtUtc.CompareTo(right.Timestamp.OccurredAtUtc);
+        return byTime != 0 ? byTime : string.CompareOrdinal(left.Id, right.Id);
+    }
+
+    private static TimeSpan DurationOf(ActivityEvent item) =>
+        item.EndedAtUtc is { } ended && ended > item.Timestamp.OccurredAtUtc
+            ? ended - item.Timestamp.OccurredAtUtc
+            : TimeSpan.Zero;
+
     private sealed class SlotAccumulator(int slotIndex, int samplesPerSlot)
     {
         private readonly Dictionary<string, int> _appCounts = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<ActivityEvent> _samples = new();
-        private int _seen;
+        private ActivityEvent? _earliest;
+        private ActivityEvent? _latest;
+        private ActivityEvent? _longest;
 
         public void Add(ActivityEvent item)
         {
             Increment(_appCounts, item.AppName);
-            _seen++;
-            if (_samples.Count < samplesPerSlot)
+            if (_earliest is null || CompareEvents(item, _earliest) < 0)
             {
-                _samples.Add(item);
-                return;
+                _earliest = item;
             }
 
-            var index = Random.Shared.Next(_seen);
-            if (index < samplesPerSlot)
+            if (_latest is null || CompareEvents(item, _latest) > 0)
             {
-                _samples[index] = item;
+                _latest = item;
+            }
+
+            if (_longest is null || IsBetterRepresentative(item, _longest))
+            {
+                _longest = item;
             }
         }
 
-        public TimelineSlot ToSlot(DateOnly date, int slotMinutes) =>
+        public TimelineSlot ToSlot(DateOnly date, int slotMinutes, int activeMinutes) =>
             new(
                 date,
                 slotIndex,
                 slotMinutes,
+                activeMinutes,
                 new Dictionary<string, int>(_appCounts, StringComparer.OrdinalIgnoreCase),
-                _samples.ToArray());
+                SelectSamples());
+
+        /// <summary>
+        /// Picks the slot's most representative events in importance order (longest first) and then
+        /// sorts them by time for display. Deterministic: the same event set always yields the same
+        /// samples, which the previous random reservoir did not guarantee.
+        /// </summary>
+        private ActivityEvent[] SelectSamples()
+        {
+            var picked = new List<ActivityEvent>(Math.Min(samplesPerSlot, 3));
+            foreach (var candidate in new[] { _longest, _earliest, _latest })
+            {
+                if (picked.Count >= samplesPerSlot)
+                {
+                    break;
+                }
+
+                if (candidate is not null &&
+                    !picked.Exists(existing => string.Equals(existing.Id, candidate.Id, StringComparison.Ordinal)))
+                {
+                    picked.Add(candidate);
+                }
+            }
+
+            return picked
+                .OrderBy(item => item.Timestamp.OccurredAtUtc)
+                .ThenBy(item => item.Id, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        private static bool IsBetterRepresentative(ActivityEvent candidate, ActivityEvent current)
+        {
+            var candidateDuration = DurationOf(candidate);
+            var currentDuration = DurationOf(current);
+            return candidateDuration > currentDuration ||
+                   (candidateDuration == currentDuration && CompareEvents(candidate, current) < 0);
+        }
     }
 }
