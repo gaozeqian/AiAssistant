@@ -1,8 +1,8 @@
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Storage;
-using AiAssistant.Voice;
 using AiAssistant.Testing.Common;
+using AiAssistant.Voice;
 
 namespace AiAssistant.Host.Tests;
 

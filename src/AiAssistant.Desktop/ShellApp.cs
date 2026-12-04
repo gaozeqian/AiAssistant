@@ -98,6 +98,8 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
 
             // UI E2E hook: the app normally starts as a tray-only agent; this shows the window
             // immediately so an external driver (or the in-app runner below) can exercise the real window.
+            // Debug/CI only: a shipped binary must not let a user environment variable drive its own UI.
+#if DEBUG
             var showWindow = string.Equals(
                 Environment.GetEnvironmentVariable(EnvironmentNames.UiE2EShow),
                 "1",
@@ -106,6 +108,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 Environment.GetEnvironmentVariable(EnvironmentNames.UiE2E),
                 "1",
                 StringComparison.Ordinal);
+#else
+            var showWindow = false;
+            var runUiE2E = false;
+#endif
             // Tray-only on desktops that actually have a tray; without one the window must be
             // visible, otherwise the app would start with no reachable UI at all.
             if (showWindow || runUiE2E || !_context.TrayAvailable)

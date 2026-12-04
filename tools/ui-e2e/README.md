@@ -35,6 +35,8 @@ swift tools/ui-e2e/ax-e2e.swift run
 
 两者都在 `src/AiAssistant.Host/Program.cs` 的 GUI 交接处映射为环境变量。
 
+> UI 自驱动钩子只在 **Debug/CI 构建**读取：发布版忽略 `AIASSISTANT_UI_E2E` 与 `AIASSISTANT_UI_E2E_SHOW`，避免用户环境变量驱动已安装应用的界面。因此联调请用 `dotnet run` 或 Debug 产物，不要用打包产物。
+
 ## 当前状态（2026-11-21）
 
 已跑通（`swift ax-e2e.swift run` 5/5 通过）：

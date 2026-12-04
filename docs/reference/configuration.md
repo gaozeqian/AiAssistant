@@ -97,6 +97,8 @@ Schema 3 只保存当前在用的两个模型，二者完全独立（可同档�
 
 默认关闭；启用后只监听 `127.0.0.1:47831`，Bearer 令牌，四个只读工具。端口、限流与开关见 [environment-variables.md](environment-variables.md)。
 
+界面开关写入 `<数据目录>/local-mcp.json`，端口写入 `preferences.json`。显式设置 `AIASSISTANT_MCP_ENABLED` 时该变量固定开关状态、诊断页开关只读并显示变量名；`AIASSISTANT_MCP_PORT` 只作首次启动初值，界面保存过端口后不再生效。
+
 ## 7. 产物目录
 
 `AIASSISTANT_ARTIFACTS_ROOT` 覆盖默认 `<仓库根>/artifacts`；仅影响测试、基准、打包与 SBOM，不影响用户数据目录。

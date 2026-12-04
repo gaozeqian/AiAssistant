@@ -153,6 +153,8 @@
           </Grid>
           <TextBlock Text="超过存储上限时，从最旧的媒体开始擦除；结构化事件始终保留，只会失去媒体引用。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="三项一起保存：保存后以本节设置（retention.json）为准，AIASSISTANT_MEDIA_RETENTION_DAYS、AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS 与 AIASSISTANT_MAX_STORAGE_GB 只作为首次启动的初值。"
+                     TextWrapping="Wrap" FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" />
           <WrapPanel>
             <Button Classes="primary" Content="保存保留设置" Command="{Binding SaveRetentionCommand}"
                     IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8"

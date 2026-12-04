@@ -48,6 +48,11 @@ dotnet test --solution AiAssistant.sln -c Release
 - 包版本只在 `Directory.Packages.props` 维护（中央包管理），子工程不得写 `Version=`。
 - 依赖只允许 MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / MS-PL；引入新依赖需同步 [合规文档](docs/release/compliance.md)。
 - 环境变量只通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，不在代码里写字面量。
+- 环境变量评审红线（新增/修改时必须同时满足，否则不予合并）：
+  - `AIASSISTANT_DATA_DIRECTORY`、`AIASSISTANT_IPC_TOKEN`、`AIASSISTANT_TEST_SECRET_*` 不得出现在任何界面控件、日志字段或诊断导出中。
+  - 新增可编辑 UI 入口前，必须明确「UI 保存值优先，变量仅作首次启动初值」；只有安全开关（证据通道、本地 MCP）允许变量固定并在界面只读显示变量名。
+  - 变量与控件语义必须同向：需要「关闭某项」时新增正向变量，不再引入 `*_DISABLE_*` 形式。
+  - 变量增删要同步 `EnvironmentNames`、`docs/reference/environment-variables.md` 的 UI 入口列与 `CHANGELOG.md`。
 - 平台名称在文档与注释中统一写作 `macOS`；`OperatingSystem.IsMacOS()` 与 Apple bundle 的 `Contents/MacOS` 属于不可改标识。
 - 产物路径只通过 `ArtifactPaths` 解析，不在代码里拼接 `"artifacts"`。
 

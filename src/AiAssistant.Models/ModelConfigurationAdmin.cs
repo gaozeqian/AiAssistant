@@ -31,19 +31,30 @@ public sealed class ModelConfigurationAdmin(
     private readonly string _modelsConfigPath = Path.GetFullPath(modelsConfigPath);
     private ModelsConfiguration _current = current ?? throw new ArgumentNullException(nameof(current));
 
-    public ModelConfigurationView Current => new(
-        new ModelEndpointView(
-            _current.Chat.BaseAddress.ToString(),
-            _current.Chat.ChatModel,
-            _current.Chat.Tier.ToString(),
-            _current.Chat.Think,
-            _current.Chat.ThinkingLevel,
-            _current.Chat.ApiKeySecret),
-        new ModelEndpointView(
-            _current.Embedding.BaseAddress.ToString(),
-            _current.Embedding.EmbeddingModel,
-            _current.Embedding.Tier.ToString(),
-            ApiKeySecret: _current.Embedding.ApiKeySecret));
+    public ModelConfigurationView Current
+    {
+        get
+        {
+            var fromFile = File.Exists(_modelsConfigPath);
+            return new ModelConfigurationView(
+                new ModelEndpointView(
+                    _current.Chat.BaseAddress.ToString(),
+                    _current.Chat.ChatModel,
+                    _current.Chat.Tier.ToString(),
+                    _current.Chat.Think,
+                    _current.Chat.ThinkingLevel,
+                    _current.Chat.ApiKeySecret),
+                new ModelEndpointView(
+                    _current.Embedding.BaseAddress.ToString(),
+                    _current.Embedding.EmbeddingModel,
+                    _current.Embedding.Tier.ToString(),
+                    ApiKeySecret: _current.Embedding.ApiKeySecret))
+            {
+                FromFile = fromFile,
+                FromEnvironment = !fromFile && ModelsConfigurationLoader.HasExplicitEnvironmentConfiguration
+            };
+        }
+    }
 
     public async Task SaveAsync(ModelConfigurationView update, CancellationToken ct)
     {

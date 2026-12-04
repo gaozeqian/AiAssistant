@@ -5,10 +5,17 @@ namespace AiAssistant.Core.Configuration;
 /// Code must reference these constants instead of string literals so the audit can prove
 /// the variable set is closed and matches docs/reference/environment-variables.md.
 /// </summary>
+/// <remarks>
+/// Three variables are security boundaries and must never gain a UI control, log line or
+/// diagnostics-export field: <see cref="DataDirectory"/>, <see cref="IpcToken"/> and
+/// <see cref="TestSecretPrefix"/>. See the review red lines in CONTRIBUTING.md.
+/// </remarks>
 public static class EnvironmentNames
 {
     // 数据与路径
     public const string ArtifactsRoot = "AIASSISTANT_ARTIFACTS_ROOT";
+
+    /// <summary>Moving this at runtime orphans the encrypted database and its key store; no UI entry.</summary>
     public const string DataDirectory = "AIASSISTANT_DATA_DIRECTORY";
     public const string CaptureDirectories = "AIASSISTANT_CAPTURE_DIRECTORIES";
     public const string ModelsConfig = "AIASSISTANT_MODELS_CONFIG";
@@ -17,6 +24,8 @@ public static class EnvironmentNames
     public const string RapidOcrModelDir = "AIASSISTANT_RAPIDOCR_MODEL_DIR";
     public const string MacHelperPath = "AIASSISTANT_MAC_HELPER_PATH";
     public const string PdfFontPath = "AIASSISTANT_PDF_FONT_PATH";
+
+    /// <summary>Inter-process authentication token; never surface it in UI, logs or exports.</summary>
     public const string IpcToken = "AIASSISTANT_IPC_TOKEN";
 
     // 采集节奏（P1-4）
@@ -48,8 +57,18 @@ public static class EnvironmentNames
     public const string AsrEngine = "AIASSISTANT_ASR_ENGINE";
     public const string KwsScore = "AIASSISTANT_KWS_SCORE";
     public const string KwsThreshold = "AIASSISTANT_KWS_THRESHOLD";
+    /// <summary>Positive alias for the wake chime; prefer this over the negated legacy name.</summary>
+    public const string VoiceWakeChime = "AIASSISTANT_VOICE_WAKE_CHIME";
+
+    /// <summary>Deprecated: negated form kept for compatibility; read only when <see cref="VoiceWakeChime"/> is unset.</summary>
     public const string VoiceDisableChime = "AIASSISTANT_VOICE_DISABLE_CHIME";
+
     public const string VoiceRecordCommandAudio = "AIASSISTANT_VOICE_RECORD_COMMAND_AUDIO";
+
+    /// <summary>
+    /// Deprecated: retention is owned by <c>retention.json</c> and the desktop 「保留与清理」 card.
+    /// The variable is still honoured as a first-launch seed but is scheduled for removal.
+    /// </summary>
     public const string VoiceAudioRetentionDays = "AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS";
 
     // 报告
@@ -61,8 +80,12 @@ public static class EnvironmentNames
     public const string MaxStorageGigabytes = "AIASSISTANT_MAX_STORAGE_GB";
 
     // 本地 MCP
+    /// <summary>Explicit value pins the listener on/off at every start; the UI switch turns read-only.</summary>
     public const string McpEnabled = "AIASSISTANT_MCP_ENABLED";
+
+    /// <summary>First-launch seed only: a port saved from the diagnostics page wins.</summary>
     public const string McpPort = "AIASSISTANT_MCP_PORT";
+
     public const string McpRpm = "AIASSISTANT_MCP_RPM";
 
     // UI
@@ -78,5 +101,7 @@ public static class EnvironmentNames
     public const string PortalE2E = "AIASSISTANT_PORTAL_E2E";
     public const string LinuxBackend = "AIASSISTANT_LINUX_BACKEND";
     public const string WaylandPipeWire = "AIASSISTANT_WAYLAND_PIPEWIRE";
+
+    /// <summary>Resolves any suffixed variable as a model secret; never surface it in UI or logs.</summary>
     public const string TestSecretPrefix = "AIASSISTANT_TEST_SECRET_";
 }

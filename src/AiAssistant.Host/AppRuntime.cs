@@ -127,10 +127,7 @@ public sealed class AppRuntime : IAsyncDisposable
             90,
             UserPreferencesAdmin.MinCadenceSeconds,
             UserPreferencesAdmin.MaxCadenceSeconds);
-        var environmentWakeChime = !string.Equals(
-            Environment.GetEnvironmentVariable(EnvironmentNames.VoiceDisableChime),
-            "true",
-            StringComparison.OrdinalIgnoreCase);
+        var environmentWakeChime = DomainRegistrations.ResolveWakeChimeFromEnvironment();
         var environmentRecordCommandAudio = string.Equals(
             Environment.GetEnvironmentVariable(EnvironmentNames.VoiceRecordCommandAudio),
             "true",
@@ -440,13 +437,27 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<ILocalMcpControl, LocalMcpControl>();
     }
 
-    private static McpServerOptions CreateMcpOptions(McpEnabledStore store, int? savedPort) => new()
+    private static McpServerOptions CreateMcpOptions(McpEnabledStore store, int? savedPort)
     {
-        Enabled = ResolveMcpEnabled(store),
-        Port = savedPort ??
-               ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpPort), 47831, 0, 65535),
-        MaxRequestsPerMinute = ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpRpm), 60, 1, 10_000)
-    };
+        var environmentEnabled = Environment.GetEnvironmentVariable(EnvironmentNames.McpEnabled);
+        var environmentPort = Environment.GetEnvironmentVariable(EnvironmentNames.McpPort);
+
+        return new McpServerOptions
+        {
+            Enabled = environmentEnabled is null
+                ? store.Load()
+                : string.Equals(environmentEnabled, "true", StringComparison.OrdinalIgnoreCase),
+            EnabledByEnvironment = environmentEnabled is not null,
+            Port = savedPort ?? ParseBoundedInt(environmentPort, 47831, 0, 65535),
+            PortFromUi = savedPort is not null,
+            PortFromEnvironment = !string.IsNullOrWhiteSpace(environmentPort),
+            MaxRequestsPerMinute = ParseBoundedInt(
+                Environment.GetEnvironmentVariable(EnvironmentNames.McpRpm),
+                60,
+                1,
+                10_000)
+        };
+    }
 
     /// <summary>
     /// Capture cadence. Accessibility-first is on by default because it strictly reduces screenshots
@@ -502,18 +513,6 @@ public sealed class AppRuntime : IAsyncDisposable
         }
 
         return normalized.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    }
-
-    /// <summary>
-    /// The explicit environment variable always wins (headless/CLI modes); otherwise the persisted
-    /// diagnostics-panel toggle is honoured so the choice survives a restart.
-    /// </summary>
-    private static bool ResolveMcpEnabled(McpEnabledStore store)
-    {
-        var envEnabled = Environment.GetEnvironmentVariable(EnvironmentNames.McpEnabled);
-        return envEnabled is null
-            ? store.Load()
-            : string.Equals(envEnabled, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int ParseBoundedInt(string? raw, int fallback, int min, int max) =>
@@ -583,6 +582,54 @@ public sealed class AppRuntime : IAsyncDisposable
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
     }
 
+    /// <summary>
+    /// Read-only startup facts for the diagnostics page. These knobs only exist as environment
+    /// variables; showing the effective state keeps support from asking users to inspect a shell.
+    /// Paths are reduced to their source to preserve the "no full paths in diagnostics" promise.
+    /// </summary>
+    private RuntimeDiagnosticsSummary CreateRuntimeDiagnosticsSummary()
+    {
+        var cadence = _services.GetRequiredService<ScreenCaptureCadenceOptions>();
+        var voice = _services.GetService<SherpaVoiceOptions>();
+
+        return new RuntimeDiagnosticsSummary(
+            CaptureCadenceText: cadence.Enabled
+                ? "事件驱动（无障碍文本优先，键鼠空闲后抑制截屏）"
+                : $"每次心跳都截屏（{EnvironmentNames.CaptureAccessibilityFirst}=false）",
+            DisplayBackendText: DescribeDisplayBackend(),
+            AsrTuningText: voice is null
+                ? "语音未接入"
+                : $"唤醒得分 {voice.KeywordsScore:0.###} · 判定阈值 {voice.KeywordsThreshold:0.###}",
+            AsrModelSourceText: string.IsNullOrWhiteSpace(
+                Environment.GetEnvironmentVariable(EnvironmentNames.SherpaModelDir))
+                ? "自动解析：数据目录优先，其次随包目录"
+                : $"环境变量 {EnvironmentNames.SherpaModelDir} 指定");
+    }
+
+    private string? DescribeDisplayBackend()
+    {
+        var backend = _services.GetService<LinuxDisplayBackendState>();
+        if (backend is null)
+        {
+            return null;
+        }
+
+        var name = backend.Decision.Backend switch
+        {
+            LinuxDisplayBackendKind.Wayland => "Wayland",
+            LinuxDisplayBackendKind.X11 => "X11",
+            _ => "不可用"
+        };
+        var pipeWireText = _services.GetService<WaylandPipeWireOptions>() switch
+        {
+            null => "未接入",
+            { EnablePipeWire: true } => "可用",
+            _ => $"已禁用（{EnvironmentNames.WaylandPipeWire}=false）"
+        };
+
+        return $"{name} · PipeWire {pipeWireText} · {backend.Decision.Summary}";
+    }
+
     public ShellViewModel CreateShellViewModel() =>
         new(
             new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>()),
@@ -596,7 +643,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 Path.Combine(_dataDirectory, "reports"),
                 _services.GetRequiredService<IModelConfigurationAdmin>(),
                 Services.Clock,
-                _services.GetRequiredService<IUserPreferencesAdmin>()),
+                _services.GetRequiredService<IUserPreferencesAdmin>(),
+                CreateRuntimeDiagnosticsSummary()),
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),

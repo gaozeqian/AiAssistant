@@ -87,6 +87,14 @@
           <TextBlock Text="文件采集白名单（每行一个目录）" Classes="muted" />
           <TextBox Text="{Binding CaptureDirectoriesText, Mode=TwoWay}" AcceptsReturn="True" MinHeight="80" TextWrapping="NoWrap"
                    automation:AutomationProperties.Name="文件采集白名单目录" />
+          <TextBlock Text="{Binding CaptureScopeSummary}" Classes="muted" />
+          <TextBlock Text="{Binding BroadCaptureScopeWarning}" IsVisible="{Binding HasBroadCaptureScope}"
+                     Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap"
+                     automation:AutomationProperties.Name="采集范围过宽警告" />
+          <CheckBox Content="我确认上述目录的采集范围（覆盖整盘或用户主目录）"
+                    IsChecked="{Binding ConfirmBroadCaptureScope, Mode=TwoWay}"
+                    IsVisible="{Binding HasBroadCaptureScope}"
+                    automation:AutomationProperties.Name="确认采集范围过宽" />
           <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingLg}">
             <StackPanel Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="空闲多少秒后停止截屏（10–3600）" Classes="muted" />
@@ -100,7 +108,8 @@
             </StackPanel>
           </Grid>
           <WrapPanel>
-            <Button Classes="primary" Content="保存采集设置" Command="{Binding SaveCaptureSettingsCommand}" Margin="0,0,8,8"
+            <Button Classes="primary" Content="保存采集设置" Command="{Binding SaveCaptureSettingsCommand}"
+                    IsEnabled="{Binding CanSaveCaptureSettings}" Margin="0,0,8,8"
                     automation:AutomationProperties.Name="保存采集设置" />
           </WrapPanel>
           <TextBlock Text="{Binding CaptureSettingsStatusMessage}" FontSize="{DynamicResource FontSizeBody}"

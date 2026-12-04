@@ -127,6 +127,69 @@ public sealed partial class DesktopViewModelTests
         Assert.False(prober.ProbeRequested);
     }
 
+    [Fact]
+    public async Task Diagnostics_McpPinnedByEnvironment_DisablesSwitchAndNamesThePortSource()
+    {
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue());
+        using var viewModel = new DiagnosticsViewModel(useCase, new PinnedEnvironmentMcpControl());
+
+        await viewModel.RefreshAsync();
+
+        Assert.True(viewModel.McpLockedByEnvironment);
+        Assert.Contains("AIASSISTANT_MCP_ENABLED", viewModel.McpStatusText, StringComparison.Ordinal);
+        Assert.Contains("限流上限 120 次/分", viewModel.McpStatusText, StringComparison.Ordinal);
+        Assert.Contains("已忽略环境变量 AIASSISTANT_MCP_PORT", viewModel.McpPortSourceText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diagnostics_EnvironmentOnlyModelConfiguration_SaysWhereTheValuesComeFrom()
+    {
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue());
+        using var viewModel = new DiagnosticsViewModel(useCase, modelConfiguration: new EnvironmentModelsAdmin());
+
+        Assert.Contains("AIASSISTANT_MODEL_BASE_URL", viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
+        Assert.Contains("保存后写入 models.json", viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
+    }
+
+    private sealed class PinnedEnvironmentMcpControl : ILocalMcpControl
+    {
+        private static readonly LocalMcpSnapshot Snapshot = LocalMcpSnapshot.Disabled with
+        {
+            LockedByEnvironment = true,
+            PortFromUi = true,
+            PortFromEnvironment = true,
+            MaxRequestsPerMinute = 120
+        };
+
+        public LocalMcpSnapshot GetSnapshot() => Snapshot;
+
+        public Task<string> RevealTokenAsync(CancellationToken ct) => Task.FromResult("token");
+
+        public Task<string> RotateTokenAsync(CancellationToken ct) => Task.FromResult("token");
+
+        public Task SetEnabledAsync(bool enabled, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class EnvironmentModelsAdmin : IModelConfigurationAdmin
+    {
+        public ModelConfigurationView Current => new(
+            new ModelEndpointView("http://127.0.0.1:11434", "gemma4:12b", "LocalOffline"),
+            new ModelEndpointView("http://127.0.0.1:11434", "embeddinggemma-2:740m", "LocalOffline"))
+        {
+            FromEnvironment = true
+        };
+
+        public Task SaveAsync(ModelConfigurationView update, CancellationToken ct) => Task.CompletedTask;
+    }
+
     private sealed class FakeModelCapabilityProber(IReadOnlyList<ModelEndpointCapability> cached) : IModelCapabilityProber
     {
         public int ConfiguredEndpointCount { get; set; } = cached.Count;

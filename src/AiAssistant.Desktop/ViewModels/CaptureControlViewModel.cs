@@ -20,6 +20,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     private int _captureMaxFrameSeconds = 90;
     private string _captureStatusMessage = "采集仅保存在本机加密数据库中";
     private string _captureSettingsStatusMessage = string.Empty;
+    private bool _confirmBroadCaptureScope;
     private string _blacklistStatusMessage = string.Empty;
     private string _autoStartStatusMessage = string.Empty;
     private string _metricsText = string.Empty;
@@ -109,8 +110,61 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     public string CaptureDirectoriesText
     {
         get => _captureDirectoriesText;
-        set => SetProperty(ref _captureDirectoriesText, value);
+        set
+        {
+            if (!SetProperty(ref _captureDirectoriesText, value))
+            {
+                return;
+            }
+
+            // Editing the list invalidates an earlier acknowledgement: a broad scope must be
+            // re-confirmed every time the text changes.
+            ConfirmBroadCaptureScope = false;
+            OnPropertyChanged(nameof(ConfiguredDirectoryCount));
+            OnPropertyChanged(nameof(CaptureScopeSummary));
+            OnPropertyChanged(nameof(BroadCaptureScopeWarning));
+            OnPropertyChanged(nameof(HasBroadCaptureScope));
+            OnPropertyChanged(nameof(CanSaveCaptureSettings));
+        }
     }
+
+    /// <summary>Number of configured capture directories, echoed next to the input.</summary>
+    public int ConfiguredDirectoryCount => ParseCaptureDirectories().Length;
+
+    public string CaptureScopeSummary => ConfiguredDirectoryCount == 0
+        ? "未配置目录：不会采集文件活动。"
+        : $"已配置 {ConfiguredDirectoryCount} 个目录。";
+
+    /// <summary>
+    /// Non-empty when a listed directory is a drive root or an ancestor of the user profile: those
+    /// turn 「file capture」 into whole-disk collection, so the save needs an explicit acknowledgement.
+    /// </summary>
+    public string BroadCaptureScopeWarning
+    {
+        get
+        {
+            var broad = ParseCaptureDirectories().Where(IsBroadCaptureScope).ToArray();
+            return broad.Length == 0
+                ? string.Empty
+                : $"以下目录覆盖整盘或用户主目录：{string.Join('、', broad)}。保存后这些位置的全部文本文件都会进入采集范围。";
+        }
+    }
+
+    public bool HasBroadCaptureScope => BroadCaptureScopeWarning.Length > 0;
+
+    public bool ConfirmBroadCaptureScope
+    {
+        get => _confirmBroadCaptureScope;
+        set
+        {
+            if (SetProperty(ref _confirmBroadCaptureScope, value))
+            {
+                OnPropertyChanged(nameof(CanSaveCaptureSettings));
+            }
+        }
+    }
+
+    public bool CanSaveCaptureSettings => !HasBroadCaptureScope || ConfirmBroadCaptureScope;
 
     public int CaptureIdleSeconds
     {
@@ -207,19 +261,24 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (HasBroadCaptureScope && !ConfirmBroadCaptureScope)
+        {
+            CaptureSettingsStatusMessage = "该目录会覆盖整盘或用户主目录，请先勾选“我确认采集范围”再保存。";
+            return;
+        }
+
         IsBusy = true;
         try
         {
-            var directories = CaptureDirectoriesText.Split(
-                ['\r', '\n', ';'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var directories = ParseCaptureDirectories();
             await _preferences.SetCaptureAsync(
                 directories,
                 CaptureIdleSeconds,
                 CaptureMaxFrameSeconds,
                 CancellationToken.None);
             ApplyCapturePreferences();
-            CaptureSettingsStatusMessage = "已保存：采集节奏立即生效；文件白名单在重启应用后生效。";
+            CaptureSettingsStatusMessage =
+                $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效；文件白名单在重启应用后生效。";
         }
         catch (ArgumentException ex)
         {
@@ -232,6 +291,49 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private string[] ParseCaptureDirectories() => CaptureDirectoriesText.Split(
+        ['\r', '\n', ';'],
+        StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>
+    /// A filesystem root, the user profile itself, or any ancestor of it — the directories that
+    /// silently turn 「file activity」 into whole-disk collection.
+    /// </summary>
+    private static bool IsBroadCaptureScope(string directory)
+    {
+        try
+        {
+            var full = Path.GetFullPath(directory);
+            var root = Path.GetPathRoot(full);
+            if (!string.IsNullOrWhiteSpace(root) &&
+                string.Equals(
+                    full.TrimEnd(Path.DirectorySeparatorChar),
+                    root.TrimEnd(Path.DirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(profile))
+            {
+                return false;
+            }
+
+            var normalizedProfile = Path.GetFullPath(profile).TrimEnd(Path.DirectorySeparatorChar);
+            var normalizedDirectory = full.TrimEnd(Path.DirectorySeparatorChar);
+            return normalizedProfile.Equals(normalizedDirectory, StringComparison.OrdinalIgnoreCase) ||
+                   normalizedProfile.StartsWith(
+                       normalizedDirectory + Path.DirectorySeparatorChar,
+                       StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+        {
+            // Invalid paths are reported by the save call; this check only classifies scope.
+            return false;
         }
     }
 

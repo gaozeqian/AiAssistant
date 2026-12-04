@@ -14,11 +14,20 @@
 - 证据通道开关（P2）：会议转录与浏览器标签页上报原先只有环境变量入口，现在并入「隐私与控制」页的「证据通道」卡片统一开关，选择写入 `<数据目录>/privacy-channels.json` 并在重启后保留。`AIASSISTANT_MEETING_TRANSCRIPTION` / `AIASSISTANT_BROWSER_TAB_INGEST` 仍可显式固定通道，此时界面开关只读并在页面说明由哪个变量控制。
 - 桌面设置入口（P2）：主题、文件采集白名单与节奏、语音识别引擎/提示音/命令音频、本地 MCP 端口原先只能通过环境变量设置，现在并入「隐私与控制」「语音」「本地诊断」与标题栏；选择统一写入 `<数据目录>/preferences.json`，优先级为 UI 保存值 > 环境变量初值 > 内置默认值。主题与命令音频开关不再在重启后丢失。
 - Windows 无障碍文本（P2）：新增自带 COM 互操作的 UI Automation 客户端（不引入新依赖）。Chromium/Electron（`Chrome_WidgetWin_*`）、Firefox 与 WinUI 框架窗口直接读 UIA 控件树，并对每个窗口发送一次 MSAA 根请求以激活 Chromium 渲染器的无障碍；其余窗口仍先用 Win32 控件树，读不到再降级 UIA。两条路径都保留密码框边界（`ES_PASSWORD` / `IsPassword`），UIA 读取带 900 ms 硬超时与单线程互斥，挂死时回落 OCR 而不是卡住采集循环。
+- 环境变量 `AIASSISTANT_VOICE_WAKE_CHIME`：正向开关唤醒提示音，优先于旧的 `AIASSISTANT_VOICE_DISABLE_CHIME`（后者转为兼容别名，下个小版本移除）。
+- 本地诊断新增「运行环境（只读）」卡片：采集节奏（事件驱动 / 每心跳截屏）、Linux 显示后端与 PipeWire 状态、唤醒词得分与判定阈值、语音模型目录来源。这些状态没有界面开关，排障时可直接截图给支持。
 
 ### Changed
 
 - 采集事件新增 `capture.trigger` 元数据（`window-switch` / `content-changed` / `periodic-fallback` / `max-interval` / `accessibility-fresh` / `browser-tab` / `meeting-audio`），便于核对截帧来源与节省效果。
 - 浏览器与 Electron 窗口不再依赖每 10 秒一次的 OCR 兜底取字：UIA 文本可用后按「文本变化才补帧」节流，截屏条数与磁盘占用随之下降。文档节点优先于窗口边框，事件记录的是页面内容而不是菜单与工具栏文字。
+- 本地 MCP 开关的环境变量语义改为显式可见：设置 `AIASSISTANT_MCP_ENABLED` 时诊断页开关只读，状态行注明「已由环境变量固定」，不再出现「重启后开关自己变回去且没有任何提示」。
+- 本地 MCP 端口：诊断页文案改为「环境变量仅作首次启动初值」，并显示端口的实际来源（界面保存值 / 环境变量初值 / 默认值），与实现一致。
+- 隐私与控制 → 文件采集：目录框下显示已配置目录数；填入整盘、系统根目录或用户主目录时给出警示，并要求勾选确认后才能保存。
+- 模型配置卡片显示当前值来源（环境变量 / `models.json`）；仅用环境变量配置时提示「保存后写入 models.json，环境变量不再参与」，避免用户在不知情时把变量值固化。
+- 本地 MCP 状态行补充限流上限（`AIASSISTANT_MCP_RPM`），只读展示。
+- 保留与清理卡片说明三项一起保存：保存后 `retention.json` 优先，三个保留/容量变量的初值不再参与。
+- 主题条目文档措辞修正：标题栏切换即时生效并持久化，不是「重启后才保留」。
 
 ### Fixed
 
@@ -26,6 +35,11 @@
 - 探测失败不再按 24 小时缓存：不可用结果只保留 3 分钟，过期后诊断页刷新即自动重试，模型随后可用时不会继续显示「不可用」。
 - 对话探测失败不再连带把流式、结构化输出、工具调用判为不可用：五项能力各自独立请求，失败的能力不再掩盖其他能力。
 - 探测失败原因写入诊断日志（HTTP 状态码、异常类型、超时），此前使用 `NullLogger` 完全静默；`--doctor` 的模型探测预算从 60 秒放宽到 3 分钟以覆盖冷启动。
+
+### Deprecated
+
+- `AIASSISTANT_VOICE_DISABLE_CHIME`：改用正向的 `AIASSISTANT_VOICE_WAKE_CHIME`；旧名仍可读取，下个小版本移除。
+- `AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS`：命令音频保留天数统一由「数据与导出 → 保留与清理」（`retention.json`）管理，变量仅作首次启动初值，计划在下个小版本移除。
 
 ## [0.1.10] - 2026-12-04
 

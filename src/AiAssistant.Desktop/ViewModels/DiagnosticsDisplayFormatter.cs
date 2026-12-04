@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
@@ -29,12 +30,22 @@ internal static class DiagnosticsDisplayFormatter
             : $"{RoleLabel(endpoint.Role)} · {TierLabel(endpoint.Tier)}：{capabilities} · {endpoint.Diagnostic}";
     }
 
-    public static string FormatMcpStatus(LocalMcpSnapshot snapshot) => snapshot switch
+    public static string FormatMcpStatus(LocalMcpSnapshot snapshot)
     {
-        { Enabled: false } => "默认关闭（仅监听 127.0.0.1）",
-        { Running: false } => "已启用但监听未启动",
-        _ => $"运行中 · {snapshot.Endpoint} · 请求 {snapshot.RequestCount} · 未授权拒绝 {snapshot.UnauthorizedCount} · 限流 {snapshot.RateLimitedCount} · 工具调用 {snapshot.ToolCallCount}"
-    };
+        var status = snapshot switch
+        {
+            { Enabled: false } => "默认关闭（仅监听 127.0.0.1）",
+            { Running: false } => "已启用但监听未启动",
+            _ => $"运行中 · {snapshot.Endpoint} · 请求 {snapshot.RequestCount} · 未授权拒绝 {snapshot.UnauthorizedCount} · 限流 {snapshot.RateLimitedCount} · 工具调用 {snapshot.ToolCallCount}"
+        };
+        var rateLimit = $"{status} · 限流上限 {snapshot.MaxRequestsPerMinute} 次/分";
+
+        // An explicit environment value wins every start; say so instead of letting the switch look
+        // broken after a restart.
+        return snapshot.LockedByEnvironment
+            ? $"已由环境变量 {EnvironmentNames.McpEnabled} 固定，界面开关不可更改。{rateLimit}"
+            : rateLimit;
+    }
 
     public static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
     {

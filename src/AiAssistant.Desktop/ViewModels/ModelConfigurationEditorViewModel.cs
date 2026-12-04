@@ -27,6 +27,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
     private bool _clearEmbeddingApiKey;
     private string? _embeddingApiKeySecret;
     private string _modelConfigStatus = "保存后需重启应用生效。";
+    private bool _configFromEnvironment;
+    private bool _configFromFile;
 
     public ModelConfigurationEditorViewModel(IModelConfigurationAdmin? modelConfiguration)
     {
@@ -34,6 +36,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
         if (modelConfiguration is not null)
         {
             var view = modelConfiguration.Current;
+            _configFromEnvironment = view.FromEnvironment;
+            _configFromFile = view.FromFile;
             _chatBaseUrl = view.Chat.BaseUrl;
             _chatModel = view.Chat.Model;
             _chatTier = TierOptions.First(option => option.Value == view.Chat.Tier);
@@ -172,6 +176,29 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
         private set => SetProperty(ref _modelConfigStatus, value);
     }
 
+    /// <summary>
+    /// Names where the displayed endpoints came from. Without this the user cannot tell that an
+    /// environment-only configuration stops applying the moment they press 保存.
+    /// </summary>
+    public string ModelConfigSourceText
+    {
+        get
+        {
+            if (_modelConfiguration is null)
+            {
+                return string.Empty;
+            }
+
+            if (_configFromEnvironment)
+            {
+                return $"当前值来自环境变量 {EnvironmentNames.ModelBaseUrl} / {EnvironmentNames.ChatModel} / "
+                    + $"{EnvironmentNames.EmbeddingModel}；保存后写入 models.json，环境变量不再参与。";
+            }
+
+            return _configFromFile ? "当前值来自 models.json。" : "尚未配置模型：选择来源并填写模型名后保存。";
+        }
+    }
+
     public IAsyncRelayCommand SaveModelConfigurationCommand { get; }
 
     /// <summary>
@@ -229,8 +256,11 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
             ClearEmbeddingApiKey = false;
             _chatApiKeySecret = _modelConfiguration.Current.Chat.ApiKeySecret;
             _embeddingApiKeySecret = _modelConfiguration.Current.Embedding.ApiKeySecret;
+            _configFromEnvironment = false;
+            _configFromFile = true;
             OnPropertyChanged(nameof(ChatApiKeyHint));
             OnPropertyChanged(nameof(EmbeddingApiKeyHint));
+            OnPropertyChanged(nameof(ModelConfigSourceText));
             ModelConfigStatus = "已保存模型配置，正在重启应用…";
             RestartRequested?.Invoke();
         }

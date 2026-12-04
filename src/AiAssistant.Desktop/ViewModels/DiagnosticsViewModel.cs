@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -46,7 +47,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private string _mcpStatusText = "本地 MCP 默认关闭";
     private string _mcpTokenText = "点击“显示令牌”获取本地凭据";
     private string _mcpPortStatusMessage = string.Empty;
+    private string _mcpPortSourceText = "端口使用默认值 47831。";
     private bool _mcpEnabled;
+    private bool _mcpLockedByEnvironment;
     private int _mcpPort = 47831;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
@@ -58,13 +61,15 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         string? exportDirectory = null,
         IModelConfigurationAdmin? modelConfiguration = null,
         IClock? clock = null,
-        IUserPreferencesAdmin? userPreferences = null)
+        IUserPreferencesAdmin? userPreferences = null,
+        RuntimeDiagnosticsSummary? runtimeStatus = null)
     {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
         _mcp = mcp;
         _userPreferences = userPreferences;
         _exportDirectory = exportDirectory;
+        RuntimeStatus = runtimeStatus;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
@@ -79,9 +84,19 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             McpPort = _userPreferences.Current.McpPort;
         }
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
-        _mcpEnabled = _mcp?.GetSnapshot().Enabled ?? false;
+        if (_mcp?.GetSnapshot() is { } mcpSnapshot)
+        {
+            _mcpEnabled = mcpSnapshot.Enabled;
+            _mcpLockedByEnvironment = mcpSnapshot.LockedByEnvironment;
+            _mcpPortSourceText = FormatMcpPortSource(mcpSnapshot);
+        }
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
     }
+
+    /// <summary>Read-only startup facts; null when the host did not wire them (headless tests).</summary>
+    public RuntimeDiagnosticsSummary? RuntimeStatus { get; }
+
+    public bool HasRuntimeStatus => RuntimeStatus is not null;
 
     public ObservableCollection<CapabilityItem> Capabilities { get; } = [];
 
@@ -225,6 +240,20 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _mcpPortStatusMessage, value);
     }
 
+    /// <summary>True when <c>AIASSISTANT_MCP_ENABLED</c> pins the switch for this process.</summary>
+    public bool McpLockedByEnvironment
+    {
+        get => _mcpLockedByEnvironment;
+        private set => SetProperty(ref _mcpLockedByEnvironment, value);
+    }
+
+    /// <summary>Explains which source the effective port came from, replacing the old (wrong) caption.</summary>
+    public string McpPortSourceText
+    {
+        get => _mcpPortSourceText;
+        private set => SetProperty(ref _mcpPortSourceText, value);
+    }
+
     public string McpTokenText
     {
         get => _mcpTokenText;
@@ -321,6 +350,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             {
                 var mcpSnapshot = _mcp.GetSnapshot();
                 McpEnabled = mcpSnapshot.Enabled;
+                McpLockedByEnvironment = mcpSnapshot.LockedByEnvironment;
+                McpPortSourceText = FormatMcpPortSource(mcpSnapshot);
                 McpStatusText = DiagnosticsDisplayFormatter.FormatMcpStatus(mcpSnapshot);
             }
             LastRefreshText = $"最后刷新：{_clock.LocalNow:yyyy-MM-dd HH:mm:ss} · 诊断不包含正文、密钥或完整文件路径";
@@ -471,7 +502,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         {
             await _userPreferences.SetMcpPortAsync(McpPort, CancellationToken.None);
             McpPort = _userPreferences.Current.McpPort;
-            McpPortStatusMessage = "端口已保存，重启应用后生效。";
+            var environmentPortWasSet = _mcp?.GetSnapshot() is { PortFromEnvironment: true };
+            McpPortStatusMessage = environmentPortWasSet
+                ? $"端口已保存，重启应用后生效；环境变量 {EnvironmentNames.McpPort} 仅作首次启动初值，此后不再生效。"
+                : "端口已保存，重启应用后生效。";
+            // The live options still describe the startup resolution, so state the post-save truth
+            // instead of re-deriving from a snapshot that has not been rebuilt yet.
+            McpPortSourceText = $"端口已保存为 {McpPort}；重启后以界面保存值为准。";
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
@@ -480,6 +517,20 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
                 : "端口保存失败，请检查数据目录权限。";
         }
     }
+
+    /// <summary>
+    /// Names the winning source for the effective MCP port. The old caption claimed the environment
+    /// variable always won at startup, which is the opposite of what the host resolves.
+    /// </summary>
+    private static string FormatMcpPortSource(LocalMcpSnapshot snapshot) => snapshot switch
+    {
+        { PortFromUi: true, PortFromEnvironment: true } =>
+            $"端口来自界面保存值；已忽略环境变量 {EnvironmentNames.McpPort}（该变量仅作首次启动初值）。",
+        { PortFromUi: true } => "端口来自界面保存值。",
+        { PortFromEnvironment: true } =>
+            $"端口来自环境变量 {EnvironmentNames.McpPort}（首次启动初值）；在此保存后以界面值为准。",
+        _ => "端口使用默认值 47831。"
+    };
 
     private static string FormatModelSummary(ModelCapabilitySnapshot model)
     {

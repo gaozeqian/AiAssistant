@@ -497,9 +497,13 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
     /// built-in default model here made the app report a model it had never been pointed at.
     /// </summary>
     private static ModelsConfiguration CreateUnconfiguredOrEnvironmentFallback() =>
-        HasExplicitEnvironmentModel() ? CreateEnvironmentFallback() : CreateUnconfigured();
+        HasExplicitEnvironmentConfiguration ? CreateEnvironmentFallback() : CreateUnconfigured();
 
-    private static bool HasExplicitEnvironmentModel() =>
+    /// <summary>
+    /// True when at least one of the three model variables is set, i.e. the process runs without a
+    /// <c>models.json</c> and the endpoints come from the environment.
+    /// </summary>
+    public static bool HasExplicitEnvironmentConfiguration =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.ModelBaseUrl)) ||
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.ChatModel)) ||
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingModel));

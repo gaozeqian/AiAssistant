@@ -72,6 +72,27 @@
           </StackPanel>
         </Border>
       </Grid>
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasRuntimeStatus}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="运行环境（只读）" FontWeight="SemiBold" />
+          <TextBlock Text="以下状态由环境变量或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto"
+                ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="采集节奏" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding RuntimeStatus.CaptureCadenceText}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="1" Text="显示后端" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
+                       IsVisible="{Binding RuntimeStatus.HasDisplayBackend}" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RuntimeStatus.DisplayBackendText}" TextWrapping="Wrap"
+                       IsVisible="{Binding RuntimeStatus.HasDisplayBackend}" />
+            <TextBlock Grid.Row="2" Text="语音调参" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RuntimeStatus.AsrTuningText}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="3" Text="语音模型目录" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding RuntimeStatus.AsrModelSourceText}" TextWrapping="Wrap" />
+          </Grid>
+        </StackPanel>
+      </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="本机模型网关" FontWeight="SemiBold" />
@@ -82,6 +103,9 @@
               <TextBlock Text="模型配置" FontWeight="SemiBold" />
               <TextBlock Text="对话与向量模型各自独立配置来源、地址、模型名与接口密钥，保存后重启应用生效。"
                          FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding ModelConfig.ModelConfigSourceText}"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap"
+                         automation:AutomationProperties.Name="模型配置来源" />
 
               <TextBlock Text="对话模型" FontWeight="SemiBold" />
               <!-- 标签列固定 96：之前用 *,* 时标签与输入之间空出 400px，扫读时对不上。 -->
@@ -172,9 +196,12 @@
           <TextBlock Text="只读本地 MCP" FontWeight="SemiBold" />
           <ToggleSwitch IsChecked="{Binding McpEnabled, Mode=OneWay}"
                         Command="{Binding ToggleMcpEnabledCommand}"
+                        IsEnabled="{Binding !McpLockedByEnvironment}"
                         OnContent="已启用" OffContent="已关闭"
                         automation:AutomationProperties.Name="启用本地 MCP" />
           <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="未设置 AIASSISTANT_MCP_ENABLED 时，开关会保存并在重启后保留；该变量存在时开关只读，由变量决定开关状态。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
             <TextBlock Text="端口（修改后重启应用生效）" Classes="muted" />
             <Grid ColumnDefinitions="140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
@@ -185,7 +212,7 @@
             </Grid>
             <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-            <TextBlock Text="环境变量 AIASSISTANT_MCP_PORT 在启动时优先于此处设置；限流上限由 AIASSISTANT_MCP_RPM 控制。"
+            <TextBlock Text="{Binding McpPortSourceText}"
                        FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           </StackPanel>
           <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report 四个只读工具；无写工具，强制 loopback 与本地令牌。"

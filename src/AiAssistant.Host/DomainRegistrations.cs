@@ -107,22 +107,41 @@ internal static class DomainRegistrations
     /// </summary>
     internal static VoiceSessionOptions CreateVoiceSessionOptions(
         bool? savedWakeChime = null,
-        bool? savedRecordCommandAudio = null) => new()
+        bool? savedRecordCommandAudio = null)
     {
-        EnableWakeChime = savedWakeChime ?? !string.Equals(
+        return new VoiceSessionOptions
+        {
+            EnableWakeChime = savedWakeChime ?? ResolveWakeChimeFromEnvironment(),
+            RecordCommandAudio = savedRecordCommandAudio ?? string.Equals(
+                Environment.GetEnvironmentVariable(EnvironmentNames.VoiceRecordCommandAudio),
+                "true",
+                StringComparison.OrdinalIgnoreCase),
+            // 只作首次启动初值：RetentionPolicyApplier 启动时会用 retention.json（或环境变量回退）覆盖。
+            CommandAudioRetention = TimeSpan.FromDays(ParseBoundedInt(
+                Environment.GetEnvironmentVariable(EnvironmentNames.VoiceAudioRetentionDays),
+                7,
+                1,
+                365))
+        };
+    }
+
+    /// <summary>
+    /// The positive <c>AIASSISTANT_VOICE_WAKE_CHIME</c> wins; the negated legacy name is only read when
+    /// the positive one is unset, so existing deployments keep working during the deprecation window.
+    /// </summary>
+    internal static bool ResolveWakeChimeFromEnvironment()
+    {
+        var positive = Environment.GetEnvironmentVariable(EnvironmentNames.VoiceWakeChime);
+        if (!string.IsNullOrWhiteSpace(positive))
+        {
+            return string.Equals(positive.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return !string.Equals(
             Environment.GetEnvironmentVariable(EnvironmentNames.VoiceDisableChime),
             "true",
-            StringComparison.OrdinalIgnoreCase),
-        RecordCommandAudio = savedRecordCommandAudio ?? string.Equals(
-            Environment.GetEnvironmentVariable(EnvironmentNames.VoiceRecordCommandAudio),
-            "true",
-            StringComparison.OrdinalIgnoreCase),
-        CommandAudioRetention = TimeSpan.FromDays(ParseBoundedInt(
-            Environment.GetEnvironmentVariable(EnvironmentNames.VoiceAudioRetentionDays),
-            7,
-            1,
-            365))
-    };
+            StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static void RegisterVoice(
         IServiceCollection services,
