@@ -112,6 +112,18 @@ internal static partial class Win32Native
     [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
 
+    /// <summary>LASTINPUTINFO: tick count of the last keyboard/mouse event, used for idle suppression.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LastInputInfo
+    {
+        public uint Size;
+        public uint Time;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetLastInputInfo(ref LastInputInfo plii);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowTextW(nint hWnd, [Out] char[] lpString, int nMaxCount);
 

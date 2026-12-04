@@ -17,6 +17,7 @@
   - 测试工程按模块拆为 15 个；新增 `Testing.Common`、Desktop/Host/Application/Models/LocalApi/Soak 工程；显式 Skip 替代静默 return。
   - 发布态二进制统一为 `AiAssistant` / `aiassistant`；安装包遵循各 OS 原生命名与目录规范。
   - 文档从 44 篇收敛为 25 篇，单一事实源与自动可达性检查。
+  - P1 采集与证据补齐：事件驱动截帧 + 无障碍文本优先（`ScreenCaptureCadencePolicy`）、浏览器标签页写入通道（`/ingest/browser-tab` + `tools/browser-extension/`）、可选会议转录（`MeetingTranscriptionService`）。
 
 ## 2. 门禁基线
 
@@ -28,7 +29,7 @@ bash tools/audit-conventions.sh
 python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 ```
 
-- 当前测试：300 例（295 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。
+- 当前测试：412 例（407 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。
 - 架构测试 13 项，审计 50+ 项；SBOM CycloneDX 1.6 校验通过。
 - macOS Swift 构建/测试/`--smoke-check` 由 macOS CI 与本地 `build/native/mac-helper.sh` 验证。
 
@@ -51,6 +52,10 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 
 ### P2（能力扩展）
 
+- [ ] 会议转录与浏览器采集的桌面端开关（当前只有环境变量入口），并纳入「隐私与控制」页统一管理。
+- [ ] 浏览器扩展适配 Firefox MV3 命名空间，并把端口从扩展设置改为自动发现。
+- [ ] macOS / Linux 的原生键鼠空闲探针（CGEventSource / XScreenSaver），替代当前的“内容稳定度”近似。
+- [ ] Windows 用 UI Automation 替代 `EnumChildWindows` 读取浏览器与 Electron 应用文本，让“无障碍优先”在 Windows 上真正覆盖浏览器（当前这类窗口仍走 OCR 周期）。
 - [ ] 可选 Whisper/说话人分离资产的按需打包矩阵。
 - [ ] MCP 工具级审计与更细粒度限流（保持只读与默认关闭）。
 - [x] 跨设备加密备份/迁移：每个备份独立生成 256 位密钥（Crockford Base32），AES-256-GCM 分块加密数据库、媒体与主密钥；恢复时重新绑定目标机器的系统密钥库。备份密钥轮换仍待补充。

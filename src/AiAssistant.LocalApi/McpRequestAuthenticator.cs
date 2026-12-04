@@ -66,6 +66,43 @@ internal sealed class McpRequestAuthenticator
         return true;
     }
 
+    /// <summary>Host header must name this loopback endpoint; used by routes that accept a browser origin.</summary>
+    public bool IsTrustedHostHeader(Dictionary<string, string> headers) =>
+        headers.TryGetValue("Host", out var host) && IsLoopbackAuthority(host, Port);
+
+    /// <summary>
+    /// Browser extension origins are the only non-loopback origin accepted, and only on the ingest
+    /// route. A missing Origin means a local CLI/script, which the bearer token still gates.
+    /// Web page origins are rejected: a site cannot attach the bearer token without a preflight this
+    /// server never approves, but refusing them here keeps the rule explicit rather than incidental.
+    /// </summary>
+    public static bool IsExtensionOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin))
+        {
+            return true;
+        }
+
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        // The value is echoed back in Access-Control-Allow-Origin, so never let a header break through.
+        if (origin.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            return false;
+        }
+
+        if (uri.Scheme is "chrome-extension" or "moz-extension" or "safari-web-extension")
+        {
+            return true;
+        }
+
+        // Local test harnesses (a loopback page during development) stay allowed.
+        return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback;
+    }
+
     public bool IsAuthorized(Dictionary<string, string> headers)
     {
         var expected = _token;

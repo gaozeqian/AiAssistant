@@ -1,6 +1,6 @@
 # 安全与隐私
 
-> **状态**：living ｜ **最后更新**：2026-12-01 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：威胁模型、加密、权限、日志或数据保留策略变化时
+> **状态**：living ｜ **最后更新**：2026-12-04 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：威胁模型、加密、权限、日志或数据保留策略变化时
 
 本文件合并原 `release/privacy.md`、`release/known-limitations.md` 与部分 `release/performance.md`；漏洞报告流程见 [SECURITY.md](../../SECURITY.md)。
 
@@ -37,7 +37,14 @@ Schema 迁移与密钥库设计见 [ADR-0003](../adr/0003-sqlite3mc-keystore-and
 - 仅绑定 `127.0.0.1`；拒绝非 loopback peer。
 - Host/Origin 白名单防 DNS rebinding；未授权请求不消耗限流配额。
 - Bearer 固定时间比较；`MCP-Protocol-Version` 协商；默认关闭。
-- 只暴露四个只读工具，无写工具。
+- MCP 工具面只暴露四个只读工具，无写工具。
+
+**浏览器标签页写入通道**
+
+- 唯一写入路径：`POST /ingest/browser-tab`，与只读 MCP 共用监听器与令牌，仅在本地端点开启时可达。
+- Origin 只接受浏览器扩展（`chrome-extension://` / `moz-extension://` / `safari-web-extension://`）、loopback 页面或缺失（本机 CLI）；网页 Origin 一律 403。
+- 只接受 `http`/`https`；丢弃查询串、锚点与 `user:pass@`；标题先脱敏再落库；无痕标签页（`incognito=true`）与黑名单标题直接拒绝；30 秒内相同 URL+标题只写一次。
+- 不采集页面正文、截图、Cookie 或表单内容。
 
 ## 4. 模型调用与数据外发
 
@@ -57,6 +64,8 @@ Schema 迁移与密钥库设计见 [ADR-0003](../adr/0003-sqlite3mc-keystore-and
 
 - 只采集明确白名单目录的文件活动；默认不监视全盘、不记录按键或剪贴板。
 - 应用/窗口黑名单内置密码管理器与隐私浏览规则；用户可追加关键字。多显示器下每块屏按各自显示的顶层窗口判定，命中即丢弃该屏画面；Wayland portal 只能获得合成画面，改为按 AT-SPI 枚举画面内的所有窗口，命中任一即丢弃整帧（未暴露 AT-SPI 的应用无法覆盖）。
+- 截图按事件驱动：切窗必截，无障碍文本变化才截，文本稳定时最多每 `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` 补一帧；键鼠空闲超过 `AIASSISTANT_CAPTURE_IDLE_SECONDS` 时只保留文本心跳，不再截屏。
+- 会议转录默认关闭；仅在 `AIASSISTANT_MEETING_TRANSCRIPTION=true` 时订阅麦克风，转录文本经脱敏后写入加密库，音频本身不落盘。
 - 暂停会立即阻断入口并清空待处理队列；恢复后**不补采**暂停期间内容。
 - 媒体默认保留 30 天；命令音频默认不落盘，开启后保留 7 天。保留天数与存储上限可在「数据与导出」页调整，超限时从最旧媒体开始擦除。
 - 退出应用前可选择清理数据；`--purge-data --confirm-purge` 删除结构化事件、媒体、日报、任务与语音日志。

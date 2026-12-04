@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- 采集节奏（P1-4）：新增 `ScreenCaptureCadencePolicy`，截帧改为事件驱动——前台窗口切换必截，无障碍文本变化才补帧，文本稳定时最多每 90 秒补一帧；键鼠空闲 90 秒后只保留文本心跳。三平台窗口源优先读取无障碍树，只有取不到文本时才按周期截屏走 OCR；`AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST=false` 可恢复旧行为。
+- 浏览器标签页采集（P1-5）：本地端点新增 `POST /ingest/browser-tab`，配套 `tools/browser-extension/`（Manifest V3）。只接受扩展 Origin + Bearer 令牌；URL 去掉查询串/锚点/凭据，标题先脱敏；无痕标签页、黑名单标题与重复上报直接拒绝。
+- 会议转录（P1-5）：新增 `MeetingTranscriptionService`，`AIASSISTANT_MEETING_TRANSCRIPTION=true` 时订阅 AudioHub，经 Silero VAD 切段、本机 ASR 转录、脱敏后以 `MicrophoneAudio` 事件写入加密库；音频不落盘，默认关闭。
+
+### Changed
+
+- 采集事件新增 `capture.trigger` 元数据（`window-switch` / `content-changed` / `periodic-fallback` / `max-interval` / `accessibility-fresh` / `browser-tab` / `meeting-audio`），便于核对截帧来源与节省效果。
+
 ### Fixed
 
 - 端点能力探测不再把可用的模型误判为不可用：单次探测预算改为跟随端点配置的超时（下限 20 秒、上限 2 分钟），整轮扫描上限按实际请求数与各自预算推算。此前固定 20 秒会掐断一次冷加载（本机 gemma4:12b 冷启动实测 71 秒），导致对话、流式、结构化、工具全部被判为不可用。

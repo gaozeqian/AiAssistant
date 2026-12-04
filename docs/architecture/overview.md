@@ -67,7 +67,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | 数据库 | SQLite3MC 加密；master key 由系统密钥库（DPAPI / Keychain / libsecret）保护 |
 | 媒体 | AES-GCM；密钥只在选中预览或导出时解密，明文不落临时文件 |
 | 平台 IPC | macOS 版本化 AF_UNIX JSON 帧；随机一次性 token；socket 位于用户私有目录（≤96 字节） |
-| 本地 MCP | 仅 127.0.0.1；Host/Origin 白名单；Bearer 固定时间比较；协议版本校验；限流；四个只读工具 |
+| 本地 MCP | 仅 127.0.0.1；Host/Origin 白名单；Bearer 固定时间比较；协议版本校验；限流；四个只读工具。浏览器标签页写入走同一监听器的独立路由 `/ingest/browser-tab`，扩展 Origin 白名单 + 令牌 + URL 脱敏 |
 | 日志 | 结构化脱敏；禁止正文、密钥与完整路径；空 `catch` 必须走 `SuppressedExceptionLog` |
 | 模型 | 三档策略与公网显式同意；loopback 端点绕过系统代理；密钥值只写不读 |
 
@@ -79,6 +79,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 - 日报任务持久化、幂等，启动时恢复中断任务；日报按版本追加而非覆盖（[ADR-0010](../adr/0010-idempotent-jobs-and-report-versioning.md)）。
 - 自动检查针对前一天：每天配置时间（默认 00:30）或启动时触发；无活动不生成，已有日报后又有活动则追加版本（[ADR-0011](../adr/0011-previous-day-report-schedule.md)）。
 - 采集暂停会清空待处理队列，恢复后不补采暂停区间；重复帧按 pHash + 窗口键在时间窗内合并。
+- 截帧由事件驱动：前台窗口切换必截，无障碍文本变化才补帧，文本稳定时最多每 `MaxCaptureInterval` 补一帧，键鼠空闲则只留文本心跳（`ScreenCaptureCadencePolicy`）。平台窗口源先取无障碍文本，取不到才落回 OCR 周期。
 
 ## 7. 跨平台策略
 

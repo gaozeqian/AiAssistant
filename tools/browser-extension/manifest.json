@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "AiAssistant 标签页采集",
+  "version": "0.1.0",
+  "description": "把当前标签页的标题与去参数 URL 报告给本机 AiAssistant，用于本地工作记忆。数据只发往 127.0.0.1。",
+  "permissions": ["tabs", "storage", "idle"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "AiAssistant 标签页采集"
+  }
+}

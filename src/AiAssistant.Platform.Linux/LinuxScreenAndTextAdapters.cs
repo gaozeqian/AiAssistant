@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using AiAssistant.Application.Imaging;
+using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
@@ -319,10 +320,14 @@ public sealed class LinuxWindowActivitySource(
     LinuxDisplayBackendState backend,
     IAtSpiAccessibilityClient atSpi,
     IClock clock,
-    X11ScreenCapture x11ScreenCapture) : IWindowActivitySource
+    X11ScreenCapture x11ScreenCapture,
+    ITextExtractor? textExtractor = null,
+    IInputIdleProbe? idleProbe = null,
+    ScreenCaptureCadenceOptions? cadenceOptions = null) : IWindowActivitySource
 {
     private readonly AtSpiWindowActivitySource _waylandSource = new(atSpi, clock);
     private readonly X11WindowActivitySource _x11Source = new(clock);
+    private readonly ScreenCaptureCadencePolicy _cadence = new(cadenceOptions);
 
     public SourceKind Kind => SourceKind.WindowActivity;
 
@@ -337,8 +342,17 @@ public sealed class LinuxWindowActivitySource(
 
     public async IAsyncEnumerable<CapturedSample> CaptureAsync(CaptureContext context, [EnumeratorCancellation] CancellationToken ct)
     {
+        var options = _cadence.Options;
+        var fallbackInterval = options.Enabled
+            ? options.FallbackInterval
+            : context.FallbackInterval <= TimeSpan.Zero ? TimeSpan.FromSeconds(10) : context.FallbackInterval;
+
         string? lastSignature = null;
+        string? lastAccessibilityText = null;
+        var accessibilityAvailable = false;
         var lastEmit = DateTimeOffset.MinValue;
+        var lastAccessibilitySampleUtc = DateTimeOffset.MinValue;
+
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(450));
         while (await timer.WaitForNextTickAsync(ct))
         {
@@ -352,25 +366,59 @@ public sealed class LinuxWindowActivitySource(
             }
 
             var signature = $"{current.AppName}\u001F{current.WindowTitle}";
-            if (string.Equals(signature, lastSignature, StringComparison.Ordinal) && clock.UtcNow - lastEmit < context.FallbackInterval)
+            var nowUtc = clock.UtcNow;
+            var windowChanged = !string.Equals(signature, lastSignature, StringComparison.Ordinal);
+
+            var sample = await SampleAccessibilityAsync(
+                current,
+                windowChanged,
+                nowUtc,
+                lastAccessibilitySampleUtc,
+                windowChanged ? null : lastAccessibilityText,
+                ct);
+
+            var textChanged = false;
+            if (sample.Sampled)
+            {
+                lastAccessibilitySampleUtc = nowUtc;
+                accessibilityAvailable = sample.Available;
+                lastAccessibilityText = sample.Available ? sample.Text : null;
+                textChanged = sample.Available && sample.Changed;
+            }
+
+            var sinceEmit = nowUtc - lastEmit;
+            var isFallbackDue = sinceEmit >= fallbackInterval;
+            var isContentDue = options.Enabled && textChanged && sinceEmit >= options.MinCaptureInterval;
+            if (!windowChanged && !isFallbackDue && !isContentDue)
             {
                 continue;
             }
 
             lastSignature = signature;
-            lastEmit = clock.UtcNow;
+            lastEmit = nowUtc;
+
+            var decision = _cadence.Evaluate(new ScreenCaptureObservation(
+                windowChanged,
+                accessibilityAvailable,
+                textChanged,
+                idleProbe?.GetIdleDuration(),
+                nowUtc));
 
             // Only X11 attaches continuous screen frames; Wayland portal capture is user-triggered to avoid recurring prompts.
-            if (!isWayland && x11ScreenCapture.Capability.IsOperational)
+            if (decision.CaptureFrame && !isWayland && x11ScreenCapture.Capability.IsOperational)
             {
                 var frames = await x11ScreenCapture.CaptureDisplaysAsync(
                     new ScreenCaptureTarget(current.NativeWindowHandle),
                     ct);
                 if (frames.Count > 0)
                 {
+                    _cadence.RecordCapture(nowUtc);
+
                     foreach (var frame in frames)
                     {
-                        var metadata = ScreenCaptureMetadata.FromDisplay(frame);
+                        var metadata = ScreenCaptureMetadata.WithTrigger(
+                            ScreenCaptureMetadata.FromDisplay(frame),
+                            decision.Trigger.ToMetadataValue());
                         if (frame.IsForegroundDisplay)
                         {
                             yield return current with
@@ -383,7 +431,8 @@ public sealed class LinuxWindowActivitySource(
                                 Metadata = metadata,
                                 // Wayland portal streams cover an area the compositor picked, so the
                                 // adapter lists every window inside it; null for X11 (exact identity).
-                                VisibleWindows = frame.VisibleWindows
+                                VisibleWindows = frame.VisibleWindows,
+                                ExtractedText = accessibilityAvailable ? lastAccessibilityText : null
                             };
                         }
                         else
@@ -407,11 +456,58 @@ public sealed class LinuxWindowActivitySource(
                 }
             }
 
-            yield return current;
+            yield return current with
+            {
+                ExtractedText = accessibilityAvailable ? lastAccessibilityText : null,
+                Metadata = ScreenCaptureMetadata.WithTrigger(current.Metadata, decision.Trigger.ToMetadataValue())
+            };
         }
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private async Task<AccessibilitySample> SampleAccessibilityAsync(
+        CapturedSample current,
+        bool windowChanged,
+        DateTimeOffset nowUtc,
+        DateTimeOffset lastSampleUtc,
+        string? previousText,
+        CancellationToken ct)
+    {
+        if (textExtractor is null)
+        {
+            return AccessibilitySample.NotSampled;
+        }
+
+        if (!windowChanged && nowUtc - lastSampleUtc < _cadence.Options.AccessibilityRefreshInterval)
+        {
+            return AccessibilitySample.NotSampled;
+        }
+
+        try
+        {
+            var result = await textExtractor.ExtractAsync(
+                new TextExtractionRequest(current.NativeWindowHandle, current.AppName, current.WindowTitle),
+                ct);
+            if (result.Method == TextExtractionMethod.AccessibilityTree && !string.IsNullOrWhiteSpace(result.Text))
+            {
+                var changed = !string.Equals(result.Text, previousText, StringComparison.Ordinal);
+                return new AccessibilitySample(true, result.Text, true, changed);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // AT-SPI/D-Bus can time out mid-call; degrade to OCR cadence instead of ending the stream.
+            return new AccessibilitySample(true, null, false, false);
+        }
+
+        return new AccessibilitySample(true, null, false, false);
+    }
+
+    private readonly record struct AccessibilitySample(bool Sampled, string? Text, bool Available, bool Changed)
+    {
+        public static AccessibilitySample NotSampled => new(false, null, false, false);
+    }
 }
 
 public sealed class LinuxTextExtractor(

@@ -19,6 +19,17 @@ public static class EnvironmentNames
     public const string PdfFontPath = "AIASSISTANT_PDF_FONT_PATH";
     public const string IpcToken = "AIASSISTANT_IPC_TOKEN";
 
+    // 采集节奏（P1-4）
+    public const string CaptureAccessibilityFirst = "AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST";
+    public const string CaptureIdleSeconds = "AIASSISTANT_CAPTURE_IDLE_SECONDS";
+    public const string CaptureMaxFrameSeconds = "AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS";
+
+    // 浏览器标签页采集（P1-5）
+    public const string BrowserTabIngest = "AIASSISTANT_BROWSER_TAB_INGEST";
+
+    // 会议转录（P1-5）
+    public const string MeetingTranscription = "AIASSISTANT_MEETING_TRANSCRIPTION";
+
     // 备份
     public const string BackupKey = "AIASSISTANT_BACKUP_KEY";
 

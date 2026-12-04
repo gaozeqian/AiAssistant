@@ -15,12 +15,20 @@ namespace AiAssistant.LocalApi;
 public sealed class LoopbackMcpServer : IAsyncDisposable
 {
     private const string McpPath = "/mcp";
+
+    /// <summary>
+    /// Optional browser-tab ingest route. It is the only write path on this listener and it only
+    /// accepts sanitized tab metadata; the MCP tool surface stays strictly read-only.
+    /// </summary>
+    public const string BrowserTabIngestPath = "/ingest/browser-tab";
+
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
     private readonly McpServerOptions _options;
     private readonly LocalMcpTokenStore _tokens;
     private readonly McpJsonRpcDispatcher _dispatcher;
     private readonly McpRequestAuthenticator _authenticator;
+    private readonly BrowserTabIngestHandler? _browserTabIngest;
     private readonly ILogger<LoopbackMcpServer> _logger;
     private readonly Lock _sync = new();
     private TcpListener? _listener;
@@ -31,6 +39,7 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
     private long _unauthorized;
     private long _rateLimited;
     private long _toolCalls;
+    private long _browserTabEvents;
     private bool _disposed;
 
     public LoopbackMcpServer(
@@ -38,7 +47,8 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
         LocalMcpTokenStore tokens,
         McpToolCatalog tools,
         IClock clock,
-        ILogger<LoopbackMcpServer> logger)
+        ILogger<LoopbackMcpServer> logger,
+        BrowserTabIngestHandler? browserTabIngest = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(tokens);
@@ -49,8 +59,12 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
         _tokens = tokens;
         _dispatcher = new McpJsonRpcDispatcher(tools);
         _authenticator = new McpRequestAuthenticator(options, clock);
+        _browserTabIngest = browserTabIngest;
         _logger = logger;
     }
+
+    /// <summary>Tab reports accepted since start; exposed for diagnostics and soak assertions.</summary>
+    public long AcceptedBrowserTabEvents => Interlocked.Read(ref _browserTabEvents);
 
     public bool IsRunning
     {
@@ -272,6 +286,12 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
         Interlocked.Increment(ref _requests);
         var request = outcome.Request;
 
+        if (string.Equals(request.Path, BrowserTabIngestPath, StringComparison.Ordinal))
+        {
+            await HandleBrowserTabIngestAsync(stream, request, token);
+            return;
+        }
+
         // MCP Streamable HTTP 安全规范：先校验来源头，再校验路径/方法，最后鉴权与限流。
         // 未授权请求不得消耗限流配额，否则本地攻击者可用伪造请求造成 DoS。
         if (!_authenticator.IsTrustedTransportHeaders(request.Headers))
@@ -364,5 +384,113 @@ public sealed class LoopbackMcpServer : IAsyncDisposable
             json: dispatch.Json,
             contentType: "application/json; charset=utf-8",
             sessionId: sessionId);
+    }
+
+    /// <summary>
+    /// Browser-tab ingest: loopback peer, loopback Host, extension origin, bearer token and rate limit
+    /// in that order. It answers CORS preflight so the extension can read the result, but a web page
+    /// still cannot use it because it never learns the token.
+    /// </summary>
+    private async Task HandleBrowserTabIngestAsync(NetworkStream stream, McpHttpRequest request, CancellationToken ct)
+    {
+        if (!_authenticator.IsTrustedHostHeader(request.Headers))
+        {
+            Interlocked.Increment(ref _unauthorized);
+            await McpHttpTransport.WriteResponseAsync(stream, 403, "Forbidden", ct);
+            return;
+        }
+
+        request.Headers.TryGetValue("Origin", out var origin);
+        if (!McpRequestAuthenticator.IsExtensionOrigin(origin))
+        {
+            Interlocked.Increment(ref _unauthorized);
+            await McpHttpTransport.WriteResponseAsync(stream, 403, "Forbidden", ct);
+            return;
+        }
+
+        var cors = BuildCorsHeaders(origin);
+
+        if (string.Equals(request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+        {
+            await McpHttpTransport.WriteResponseAsync(stream, 204, "No Content", ct, cors);
+            return;
+        }
+
+        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            await McpHttpTransport.WriteResponseAsync(
+                stream,
+                405,
+                "Method Not Allowed",
+                ct,
+                cors + "Allow: POST, OPTIONS\r\n");
+            return;
+        }
+
+        if (!_authenticator.IsAuthorized(request.Headers))
+        {
+            Interlocked.Increment(ref _unauthorized);
+            await McpHttpTransport.WriteResponseAsync(
+                stream,
+                401,
+                "Unauthorized",
+                ct,
+                cors + "WWW-Authenticate: Bearer\r\n");
+            return;
+        }
+
+        if (!_authenticator.TryAcquireRateLimit(out var retryAfter))
+        {
+            Interlocked.Increment(ref _rateLimited);
+            await McpHttpTransport.WriteResponseAsync(
+                stream,
+                429,
+                "Too Many Requests",
+                ct,
+                cors + string.Create(CultureInfo.InvariantCulture, $"Retry-After: {retryAfter}\r\n"));
+            return;
+        }
+
+        if (_browserTabIngest is null)
+        {
+            await McpHttpTransport.WriteResponseAsync(stream, 404, "Not Found", ct, cors);
+            return;
+        }
+
+        var result = await _browserTabIngest.HandleAsync(request.Body, ct);
+        if (result.Stored)
+        {
+            Interlocked.Increment(ref _browserTabEvents);
+        }
+
+        var json = result.Stored
+            ? "{\"ok\":true,\"stored\":true}"
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"{{\"ok\":false,\"stored\":false,\"reason\":\"{result.Reason}\"}}");
+
+        await McpHttpTransport.WriteResponseAsync(
+            stream,
+            result.Stored ? 202 : 200,
+            result.Stored ? "Accepted" : "OK",
+            ct,
+            cors,
+            json: json,
+            contentType: "application/json; charset=utf-8");
+    }
+
+    private static string BuildCorsHeaders(string? origin)
+    {
+        var builder = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(origin))
+        {
+            builder.Append(CultureInfo.InvariantCulture, $"Access-Control-Allow-Origin: {origin}\r\n");
+            builder.Append("Vary: Origin\r\n");
+        }
+
+        builder.Append("Access-Control-Allow-Methods: POST, OPTIONS\r\n");
+        builder.Append("Access-Control-Allow-Headers: authorization, content-type\r\n");
+        builder.Append("Access-Control-Max-Age: 600\r\n");
+        return builder.ToString();
     }
 }

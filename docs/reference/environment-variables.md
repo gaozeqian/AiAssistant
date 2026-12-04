@@ -1,6 +1,6 @@
 # 环境变量
 
-> **状态**：living ｜ **最后更新**：2026-11-27 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量或改默认值时
+> **状态**：living ｜ **最后更新**：2026-12-04 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量或改默认值时
 
 本文件是全部环境变量的唯一权威。代码只能通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，禁止字面量散落（审计 R9）。
 
@@ -18,6 +18,31 @@
 | `AIASSISTANT_MAC_HELPER_PATH` | Swift Helper 可执行文件 | `.app/Contents/MacOS/aiassistant-mac-helper` |
 | `AIASSISTANT_PDF_FONT_PATH` | PDF 中文字体 | 内置回退 |
 | `AIASSISTANT_IPC_TOKEN` | Helper IPC 一次性令牌 | 运行时随机 |
+
+## 采集节奏
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` | `false` 关闭事件驱动节奏，恢复“每次心跳都截屏” | 开 |
+| `AIASSISTANT_CAPTURE_IDLE_SECONDS` | 键鼠空闲超过该秒数后不再截屏（10–3600） | `90` |
+| `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` | 无障碍文本稳定时仍保证截一帧的最大间隔（10–3600） | `90` |
+
+> 关闭 `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` 会让每个窗口心跳都落一张截图，磁盘与 CPU 占用回到 0.1.10 的水平，仅建议排障时使用。
+> 键鼠空闲判定当前由 Windows `GetLastInputInfo` 提供；macOS / Linux 没有等价的免依赖探针，改用“无障碍文本在最大间隔内未变化”来近似停顿，因此这两个平台的抑制更保守。
+
+## 浏览器标签页采集
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `AIASSISTANT_BROWSER_TAB_INGEST` | `false` 关闭 `/ingest/browser-tab` 写入通道 | 开（但本地端点本身默认关闭） |
+
+> 通道只在本地 MCP 端点运行时可达；仍需浏览器扩展携带 Bearer 令牌。扩展见 `tools/browser-extension/`。
+
+## 会议转录
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `AIASSISTANT_MEETING_TRANSCRIPTION` | `true` 启用会议音频转录（麦克风常开，本机 ASR） | 关 |
 
 ## 备份
 

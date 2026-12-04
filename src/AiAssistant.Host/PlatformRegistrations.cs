@@ -1,3 +1,4 @@
+using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Configuration;
 using AiAssistant.LocalApi;
@@ -32,7 +33,6 @@ internal static class PlatformRegistrations
     internal static void RegisterWindows(IServiceCollection services, IClock clock, IKeyStore keyStore, string dataDirectory)
     {
         var screenCapture = new WindowsScreenCapture(clock);
-        var windowSource = new WindowsWindowActivitySource(clock, screenCapture);
         var fileSource = new WhitelistedFileActivitySource(clock);
         var processPath = Environment.ProcessPath;
         var executableCommand = string.IsNullOrWhiteSpace(processPath) ? "AiAssistant.Host" : $"\"{processPath}\"";
@@ -40,9 +40,18 @@ internal static class PlatformRegistrations
         var audioCaptureFactory = new WindowsAudioCaptureFactory(clock);
 
         services.AddSingleton<IScreenCapture>(screenCapture);
-        services.AddSingleton<IWindowActivitySource>(windowSource);
+        services.AddSingleton<IInputIdleProbe, WindowsInputIdleProbe>();
+
+        // Built from a factory: the window source needs the accessibility extractor and the cadence
+        // policy, which are registered after this method returns.
+        services.AddSingleton<IWindowActivitySource>(provider => new WindowsWindowActivitySource(
+            clock,
+            screenCapture,
+            provider.GetService<ITextExtractor>(),
+            provider.GetService<IInputIdleProbe>(),
+            provider.GetRequiredService<ScreenCaptureCadenceOptions>()));
         services.AddSingleton<IFileActivitySource>(fileSource);
-        services.AddSingleton<ICaptureSource>(windowSource);
+        services.AddSingleton<ICaptureSource>(provider => provider.GetRequiredService<IWindowActivitySource>());
         services.AddSingleton<ICaptureSource>(fileSource);
         services.AddSingleton<IAutoStartService>(autoStart);
         services.AddSingleton<IAudioCaptureFactory>(audioCaptureFactory);
@@ -72,7 +81,7 @@ internal static class PlatformRegistrations
             var voice = provider.GetService<IVoiceSession>();
             return new WindowsCapabilityProvider(
                 screenCapture,
-                windowSource,
+                provider.GetRequiredService<IWindowActivitySource>(),
                 fileSource,
                 provider.GetRequiredService<ITextExtractor>(),
                 keyStore,
@@ -102,7 +111,10 @@ internal static class PlatformRegistrations
             new WindowActivitySource(
                 provider.GetRequiredService<IMacHelperSupervisor>(),
                 clock,
-                provider.GetRequiredService<IScreenCapture>()));
+                provider.GetRequiredService<IScreenCapture>(),
+                provider.GetService<ITextExtractor>(),
+                provider.GetService<IInputIdleProbe>(),
+                provider.GetRequiredService<ScreenCaptureCadenceOptions>()));
         services.AddSingleton<IFileActivitySource>(provider =>
             new FileActivitySource(provider.GetRequiredService<IMacHelperSupervisor>(), clock));
         services.AddSingleton<ICaptureSource>(provider => provider.GetRequiredService<IWindowActivitySource>());
@@ -184,7 +196,10 @@ internal static class PlatformRegistrations
             backendState,
             provider.GetRequiredService<IAtSpiAccessibilityClient>(),
             clock,
-            provider.GetRequiredService<X11ScreenCapture>()));
+            provider.GetRequiredService<X11ScreenCapture>(),
+            provider.GetService<ITextExtractor>(),
+            provider.GetService<IInputIdleProbe>(),
+            provider.GetRequiredService<ScreenCaptureCadenceOptions>()));
         services.AddSingleton<IFileActivitySource>(new LinuxInotifyFileActivitySource(clock));
         services.AddSingleton<ICaptureSource>(provider => provider.GetRequiredService<IWindowActivitySource>());
         services.AddSingleton<ICaptureSource>(provider => provider.GetRequiredService<IFileActivitySource>());

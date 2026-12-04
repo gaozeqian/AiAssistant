@@ -87,6 +87,12 @@ public static class ScreenCaptureMetadata
     public const string DisplayPrimary = "display.primary";
     public const string DisplayForeground = "display.foreground";
 
+    /// <summary>
+    /// Why this record exists: <c>window-switch</c>, <c>content-changed</c>, <c>periodic-fallback</c>,
+    /// <c>max-interval</c> or <c>accessibility-fresh</c> (a text heartbeat without a frame).
+    /// </summary>
+    public const string CaptureTrigger = "capture.trigger";
+
     public static IReadOnlyDictionary<string, string> FromDisplay(ScreenCaptureFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -105,5 +111,17 @@ public static class ScreenCaptureMetadata
             [DisplayPrimary] = frame.Display.IsPrimary ? "true" : "false",
             [DisplayForeground] = frame.IsForegroundDisplay ? "true" : "false"
         };
+    }
+
+    /// <summary>Adds the cadence trigger without mutating the caller's dictionary (it may be shared).</summary>
+    public static IReadOnlyDictionary<string, string> WithTrigger(
+        IReadOnlyDictionary<string, string>? metadata,
+        string trigger)
+    {
+        var copy = metadata is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(metadata, StringComparer.Ordinal);
+        copy[CaptureTrigger] = trigger;
+        return copy;
     }
 }

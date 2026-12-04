@@ -1,6 +1,6 @@
 # 本机模型配置与语音模型安装
 
-> **状态**：living ｜ **最后更新**：2026-11-27 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：默认模型、端点策略、语音模型安装或 UI 联调方式变化时
+> **状态**：living ｜ **最后更新**：2026-12-04 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：默认模型、端点策略、语音模型安装或 UI 联调方式变化时
 
 应用安装后不带任何模型配置：第一次需要在诊断页「模型配置」里选定来源并填写模型名（见第 5 节），或显式用环境变量配置。未配置时对话、检索与日报只降级，不会自动套用某个「默认模型」。默认只使用本机端点（`http://127.0.0.1:11434`），不向云端发送数据。所有端点统一走 **OpenAI 兼容协议**（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）：Ollama、LM Studio、vLLM 与云厂商只差地址、模型名和密钥，没有 provider 开关。配置键权威清单见 [配置参考](../reference/configuration.md)。
 
@@ -60,6 +60,8 @@ tts/  model.onnx tokens.txt lexicon.txt *.fst dict/
 ```
 
 `keywords.txt` 每行一个唤醒词，例如 `n ǐ h ǎo sh í g uāng @你好时光`。安装后无需设置 `AIASSISTANT_SHERPA_MODEL_DIR`；也可显式指向外部模型根目录。
+
+> 会议转录（`AIASSISTANT_MEETING_TRANSCRIPTION=true`）复用同一套 Silero VAD 与 Paraformer ASR 资产：VAD 负责切段，ASR 逐段转录，文本脱敏后写入加密事件库，音频本身不落盘。资产缺失时服务启动但不产生事件，`MeetingTranscriptionService.Capability` 会报出缺哪一项。
 
 ## 3. 随包模型
 

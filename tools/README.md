@@ -6,6 +6,7 @@
 |---|---|---|
 | `AiAssistant.Diagnostics.Host/` | 开发者专用宿主：`--ui-e2e` 真实窗口自驱动，ASR/KWS/OCR/检索基准 | Windows / macOS / Linux |
 | `audit-conventions.sh` | 仓库规范审计（R1–R10 及补充规则），CI 与本地共用 | POSIX（macOS / Linux / Git Bash） |
+| `browser-extension/` | Manifest V3 标签页采集扩展（只上报标题与去参数 URL），配合本地端点使用 | Chrome / Edge |
 | `clean-artifacts.sh` | 按保留策略清理 `artifacts/`，默认 dry-run | POSIX |
 | `install-voice-models.sh` | 把已下载的语音模型装到应用数据目录（按 OS 解析默认路径） | macOS / Linux |
 | `install-desktop-entry.sh` | Linux 桌面入口与图标 | Linux |

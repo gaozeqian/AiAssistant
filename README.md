@@ -13,13 +13,14 @@
 | macOS arm64 | `AiAssistant-<ver>-macos-arm64.app.zip` + `.pkg` | `AiAssistant` |
 | Linux x64 | `aiassistant-<ver>-linux-x64.tar.gz` + `aiassistant_<ver>_amd64.deb` | `aiassistant` |
 
-- **采集**：前台窗口与焦点、白名单目录文件活动、按需与连续两档截图；暂停后不补采。
+- **采集**：前台窗口与焦点、白名单目录文件活动、按需与连续两档截图；截帧按切窗/内容变化/空闲事件驱动，无障碍文本优先于 OCR；暂停后不补采。
+- **浏览器**：可选扩展上报标签页标题与去参数 URL（无痕与黑名单拒绝），补足浏览器内证据。
 - **存储**：SQLite3MC 加密库、系统密钥库、媒体 AES-GCM、`sqlite-vec` 向量索引与降级兜底。
 - **汇总**：每天 00:30 或启动时检查前一天；有活动才生成，日报生成后又有新活动会自动追加版本；时间可在界面调整。
 - **模型**：本机 / 内网 / 公网三档策略，统一走 OpenAI 兼容协议（默认对接本机 Ollama）；默认对话 `gemma4:12b`、embedding `embeddinggemma-2:740m`。
-- **语音**：唤醒词「你好时光」→ Paraformer ASR → 指令执行；MeloTTS 播报。
+- **语音**：唤醒词「你好时光」→ Paraformer ASR → 指令执行；MeloTTS 播报。可选会议转录（`AIASSISTANT_MEETING_TRANSCRIPTION=true`）把语音片段脱敏后写入证据库。
 - **导出**：日报、周报/区间报告、问答、诊断与模型基准统一支持 Markdown / SVG / PNG / PDF / JSON；数据备份为独立 ZIP。
-- **本地 MCP**：默认关闭的只读 Loopback 端点，Bearer 令牌 + Origin/Host 白名单 + 限流。
+- **本地 MCP**：默认关闭的只读 Loopback 端点，Bearer 令牌 + Origin/Host 白名单 + 限流；同一监听器另有一个默认关闭的浏览器标签写入路由。
 
 ## 5 分钟跑起来
 
@@ -72,7 +73,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 
 ## 当前状态
 
-版本 `0.1.10`。三平台构建、测试、打包与文档体系已收口；当前测试 368 例（363 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
+版本 `0.1.10`。三平台构建、测试、打包与文档体系已收口；当前测试 412 例（407 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
 
 ## 隐私与许可
 

@@ -169,6 +169,7 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton(modelsConfiguration);
         DomainRegistrations.RegisterReports(services, modelsConfiguration, dataDirectory, clock);
         services.AddSingleton(new CapturePipelineOptions { WhitelistedDirectories = whitelist });
+        services.AddSingleton(CreateCaptureCadenceOptions());
         services.AddSingleton<PrivacyBlacklistPolicy>();
         if (linuxBackendState is not null)
         {
@@ -216,6 +217,16 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<IAudioHub>(provider => new AudioHub(
             provider.GetRequiredService<IAudioCaptureFactory>(),
             provider.GetRequiredService<ILogger<AudioHub>>()));
+
+        // Meeting transcription is opt-in: without the flag the microphone is never opened by this path.
+        services.AddSingleton(new MeetingTranscriptionOptions
+        {
+            Enabled = string.Equals(
+                Environment.GetEnvironmentVariable(EnvironmentNames.MeetingTranscription),
+                "true",
+                StringComparison.OrdinalIgnoreCase)
+        });
+        services.AddSingleton<MeetingTranscriptionService>();
         var voiceSessionOptions = DomainRegistrations.CreateVoiceSessionOptions();
         DomainRegistrations.RegisterVoice(services, dataDirectory, clock, voiceSessionOptions);
 
@@ -314,6 +325,24 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IReportRepository>(),
             provider.GetRequiredService<IClock>()));
+        // The ingest route only exists while the loopback listener runs, and the listener is off until
+        // the user enables local MCP; this flag narrows it further without adding a second listener.
+        var browserTabOptions = new BrowserTabIngestOptions
+        {
+            Enabled = !string.Equals(
+                Environment.GetEnvironmentVariable(EnvironmentNames.BrowserTabIngest),
+                "false",
+                StringComparison.OrdinalIgnoreCase)
+        };
+        services.AddSingleton(browserTabOptions);
+        services.AddSingleton(provider => new BrowserTabIngestHandler(
+            provider.GetRequiredService<IEventRepository>(),
+            provider.GetRequiredService<IClock>(),
+            provider.GetRequiredService<PrivacyBlacklistPolicy>(),
+            provider.GetRequiredService<ITextRedactor>(),
+            browserTabOptions,
+            provider.GetRequiredService<ILogger<BrowserTabIngestHandler>>(),
+            provider.GetService<ICaptureCoordinator>()));
         services.AddSingleton<LoopbackMcpServer>();
         services.AddSingleton<ILocalMcpControl, LocalMcpControl>();
     }
@@ -324,6 +353,34 @@ public sealed class AppRuntime : IAsyncDisposable
         Port = ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpPort), 47831, 0, 65535),
         MaxRequestsPerMinute = ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpRpm), 60, 1, 10_000)
     };
+
+    /// <summary>
+    /// Capture cadence from environment variables. Accessibility-first is on by default because it
+    /// strictly reduces screenshots for applications whose text is readable; the two numeric knobs
+    /// only bound how long a stable window can go without a frame and when idleness stops frames.
+    /// </summary>
+    private static ScreenCaptureCadenceOptions CreateCaptureCadenceOptions()
+    {
+        var accessibilityFirst = !string.Equals(
+            Environment.GetEnvironmentVariable(EnvironmentNames.CaptureAccessibilityFirst),
+            "false",
+            StringComparison.OrdinalIgnoreCase);
+
+        return new ScreenCaptureCadenceOptions
+        {
+            Enabled = accessibilityFirst,
+            MaxCaptureInterval = TimeSpan.FromSeconds(ParseBoundedInt(
+                Environment.GetEnvironmentVariable(EnvironmentNames.CaptureMaxFrameSeconds),
+                90,
+                10,
+                3600)),
+            IdleSuppressionThreshold = TimeSpan.FromSeconds(ParseBoundedInt(
+                Environment.GetEnvironmentVariable(EnvironmentNames.CaptureIdleSeconds),
+                90,
+                10,
+                3600))
+        };
+    }
 
     /// <summary>
     /// The explicit environment variable always wins (headless/CLI modes); otherwise the persisted
@@ -390,6 +447,7 @@ public sealed class AppRuntime : IAsyncDisposable
         await _services.GetRequiredService<ReportJobWorker>().StartAsync(ct);
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
         await _services.GetRequiredService<ICaptureCoordinator>().StartAsync(ct);
+        await _services.GetRequiredService<MeetingTranscriptionService>().StartAsync(ct);
         _services.GetRequiredService<ILogger<AppRuntime>>().LogInformation(
             "Runtime initialized cleanly; recoveredJobs={RecoveredJobs}.",
             RecoveredJobCount);

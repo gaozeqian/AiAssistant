@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>AiAssistant 标签页采集设置</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      margin: 0;
+      padding: 28px;
+      max-width: 560px;
+    }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    p.hint { margin: 0 0 20px; opacity: .72; }
+    label { display: block; margin: 16px 0 6px; font-weight: 600; }
+    input[type="text"], input[type="number"] { width: 100%; padding: 8px 10px; box-sizing: border-box; }
+    .row { display: flex; gap: 12px; align-items: center; }
+    button { padding: 8px 16px; cursor: pointer; }
+    #status { margin-top: 16px; min-height: 22px; }
+    .ok { color: #1a7f37; }
+    .bad { color: #c0392b; }
+    code { background: rgba(127,127,127,.16); padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>AiAssistant 标签页采集</h1>
+  <p class="hint">
+    只上报标签页标题与去掉查询串、锚点的 URL。不上报页面正文、截图或 Cookie。
+    需要先在 AiAssistant「本地诊断」中开启本地端点并复制令牌。
+  </p>
+
+  <label><input type="checkbox" id="enabled" /> 启用标签页采集</label>
+
+  <label for="token">访问令牌</label>
+  <input type="text" id="token" placeholder="在 AiAssistant「本地诊断 → 显示令牌」复制" autocomplete="off" spellcheck="false" />
+
+  <label for="port">本地端口</label>
+  <input type="number" id="port" min="1" max="65535" />
+
+  <div class="row" style="margin-top:20px">
+    <button id="save">保存</button>
+    <button id="test">发送测试</button>
+  </div>
+
+  <div id="status"></div>
+
+  <script src="options.js"></script>
+</body>
+</html>
