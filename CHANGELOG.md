@@ -11,10 +11,13 @@
 - 采集节奏（P1-4）：新增 `ScreenCaptureCadencePolicy`，截帧改为事件驱动——前台窗口切换必截，无障碍文本变化才补帧，文本稳定时最多每 90 秒补一帧；键鼠空闲 90 秒后只保留文本心跳。三平台窗口源优先读取无障碍树，只有取不到文本时才按周期截屏走 OCR；`AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST=false` 可恢复旧行为。
 - 浏览器标签页采集（P1-5）：本地端点新增 `POST /ingest/browser-tab`，配套 `tools/browser-extension/`（Manifest V3）。只接受扩展 Origin + Bearer 令牌；URL 去掉查询串/锚点/凭据，标题先脱敏；无痕标签页、黑名单标题与重复上报直接拒绝。
 - 会议转录（P1-5）：新增 `MeetingTranscriptionService`，`AIASSISTANT_MEETING_TRANSCRIPTION=true` 时订阅 AudioHub，经 Silero VAD 切段、本机 ASR 转录、脱敏后以 `MicrophoneAudio` 事件写入加密库；音频不落盘，默认关闭。
+- 证据通道开关（P2）：会议转录与浏览器标签页上报原先只有环境变量入口，现在并入「隐私与控制」页的「证据通道」卡片统一开关，选择写入 `<数据目录>/privacy-channels.json` 并在重启后保留。`AIASSISTANT_MEETING_TRANSCRIPTION` / `AIASSISTANT_BROWSER_TAB_INGEST` 仍可显式固定通道，此时界面开关只读并在页面说明由哪个变量控制。
+- Windows 无障碍文本（P2）：新增自带 COM 互操作的 UI Automation 客户端（不引入新依赖）。Chromium/Electron（`Chrome_WidgetWin_*`）、Firefox 与 WinUI 框架窗口直接读 UIA 控件树，并对每个窗口发送一次 MSAA 根请求以激活 Chromium 渲染器的无障碍；其余窗口仍先用 Win32 控件树，读不到再降级 UIA。两条路径都保留密码框边界（`ES_PASSWORD` / `IsPassword`），UIA 读取带 900 ms 硬超时与单线程互斥，挂死时回落 OCR 而不是卡住采集循环。
 
 ### Changed
 
 - 采集事件新增 `capture.trigger` 元数据（`window-switch` / `content-changed` / `periodic-fallback` / `max-interval` / `accessibility-fresh` / `browser-tab` / `meeting-audio`），便于核对截帧来源与节省效果。
+- 浏览器与 Electron 窗口不再依赖每 10 秒一次的 OCR 兜底取字：UIA 文本可用后按「文本变化才补帧」节流，截屏条数与磁盘占用随之下降。文档节点优先于窗口边框，事件记录的是页面内容而不是菜单与工具栏文字。
 
 ### Fixed
 

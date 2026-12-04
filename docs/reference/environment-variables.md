@@ -34,15 +34,19 @@
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
-| `AIASSISTANT_BROWSER_TAB_INGEST` | `false` 关闭 `/ingest/browser-tab` 写入通道 | 开（但本地端点本身默认关闭） |
+| `AIASSISTANT_BROWSER_TAB_INGEST` | `false` 关闭 `/ingest/browser-tab` 写入通道（设置后即固定，界面开关只读） | 开（但本地端点本身默认关闭） |
 
 > 通道只在本地 MCP 端点运行时可达；仍需浏览器扩展携带 Bearer 令牌。扩展见 `tools/browser-extension/`。
+> 日常开关请用桌面端「隐私与控制」页的「证据通道」卡片；该选择写入 `<数据目录>/privacy-channels.json`，重启后保留。
 
 ## 会议转录
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
-| `AIASSISTANT_MEETING_TRANSCRIPTION` | `true` 启用会议音频转录（麦克风常开，本机 ASR） | 关 |
+| `AIASSISTANT_MEETING_TRANSCRIPTION` | `true` 启用会议音频转录（麦克风常开，本机 ASR；设置后即固定，界面开关只读） | 关（可在「隐私与控制」页开启） |
+
+> 桌面端「隐私与控制」页的「证据通道」卡片是日常入口，选择写入 `<数据目录>/privacy-channels.json`。
+> 环境变量只在显式设置时生效，并固定该通道的开关状态（用于无界面运行与企业统一管控）。
 
 ## 备份
 

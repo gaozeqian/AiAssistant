@@ -1,5 +1,6 @@
 using System.Globalization;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using Microsoft.Extensions.Logging;
@@ -14,7 +15,11 @@ public sealed class MeetingTranscriptionOptions
 {
     public static MeetingTranscriptionOptions Disabled { get; } = new();
 
-    public bool Enabled { get; init; }
+    /// <summary>
+    /// Settable because the desktop「隐私与控制」page switches the channel at runtime; the service reads
+    /// it on every start, so flipping it without calling the service changes nothing on its own.
+    /// </summary>
+    public bool Enabled { get; set; }
 
     /// <summary>Segments shorter than this are treated as noise and dropped.</summary>
     public TimeSpan MinSegment { get; init; } = TimeSpan.FromSeconds(1.2);
@@ -104,7 +109,7 @@ public sealed class MeetingTranscriptionService : IAsyncDisposable
                 return CapabilityState.Degraded(
                     CapabilityKind.AudioCapture,
                     "会议转录未启用（默认关闭）",
-                    "设置 AIASSISTANT_MEETING_TRANSCRIPTION=true 后重启应用。");
+                    $"可在「隐私与控制」页开启，或设置 {EnvironmentNames.MeetingTranscription}=true 后重启。");
             }
 
             if (!_audioHub.Capability.IsOperational)
@@ -155,6 +160,24 @@ public sealed class MeetingTranscriptionService : IAsyncDisposable
 
         _logger.LogInformation("Meeting transcription started; microphone is shared with the voice session.");
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Applies the desktop switch in one step: the flag and the microphone subscription always move
+    /// together, so a disabled service can never keep the shared audio hub open on its own.
+    /// </summary>
+    public async Task SetEnabledAsync(bool enabled, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _options.Enabled = enabled;
+        if (enabled)
+        {
+            await StartAsync(ct);
+            return;
+        }
+
+        await StopAsync(ct);
+        _logger.LogInformation("Meeting transcription disabled; microphone subscription released.");
     }
 
     public async Task StopAsync(CancellationToken ct)

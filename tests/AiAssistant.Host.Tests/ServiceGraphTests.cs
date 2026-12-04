@@ -38,5 +38,10 @@ public sealed class ServiceGraphTests
         using var shell = runtime.CreateShellViewModel();
         Assert.NotNull(shell.Voice);
         Assert.NotNull(shell.Data);
+
+        // The 「隐私与控制」 channel switches live in the composition root, so building the shell also
+        // proves both option objects and the persisted store are wired.
+        Assert.True(shell.Capture.Channels.IsAvailable);
+        Assert.False(shell.Capture.Channels.MeetingTranscriptionEnabled);
     }
 }

@@ -131,6 +131,34 @@ public sealed class MeetingTranscriptionTests
         Assert.Equal(0, asr.Calls);
     }
 
+    [Fact]
+    public async Task DesktopSwitch_StartsAndStopsTheMicrophoneSubscriptionAtRuntime()
+    {
+        var repository = new RecordingEventRepository();
+        var hub = new ScriptedAudioHub(Frame());
+        await using var service = new MeetingTranscriptionService(
+            hub,
+            new ScriptedVad([NewSegment(seconds: 1.5f)]),
+            new ScriptedAsr("讨论项目进度"),
+            repository,
+            new ReplacingRedactor("x", "y"),
+            new SystemClock(),
+            new MeetingTranscriptionOptions { Enabled = false },
+            NullLogger<MeetingTranscriptionService>.Instance);
+
+        // Off at startup: the 「隐私与控制」 switch is the only thing that opens the microphone.
+        await service.StartAsync(CancellationToken.None);
+        Assert.Equal(0, hub.SubscribeCalls);
+
+        await service.SetEnabledAsync(true, CancellationToken.None);
+        Assert.True(service.IsRunning);
+        await WaitUntilAsync(() => repository.Events.Count == 1);
+
+        await service.SetEnabledAsync(false, CancellationToken.None);
+        Assert.False(service.IsRunning);
+        Assert.Equal(CapabilityStatus.Degraded, service.Capability.Status);
+    }
+
     private static MeetingTranscriptionService CreateService(
         RecordingEventRepository repository,
         IAudioHub hub,

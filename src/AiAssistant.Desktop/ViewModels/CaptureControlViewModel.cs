@@ -21,19 +21,23 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     private string _autoStartText = "尚未启用开机自启";
     private bool _disposed;
 
-    public CaptureControlViewModel(CaptureControlUseCase capture)
+    public CaptureControlViewModel(CaptureControlUseCase capture, IPrivacyChannelControl? privacyChannels = null)
     {
         _capture = capture ?? throw new ArgumentNullException(nameof(capture));
         TogglePauseCommand = new AsyncRelayCommand(TogglePauseAsync);
         SaveBlacklistCommand = new AsyncRelayCommand(SaveBlacklistAsync);
         CaptureSnapshotCommand = new AsyncRelayCommand(CaptureSnapshotAsync);
         ToggleAutoStartCommand = new AsyncRelayCommand(ToggleAutoStartAsync);
+        Channels = new PrivacyChannelViewModel(privacyChannels);
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
         _capture.MetricsUpdated += OnMetricsUpdated;
         ApplyMetrics(_capture.GetMetrics());
     }
 
     public event EventHandler? StateChanged;
+
+    /// <summary>Opt-in evidence channels (meeting transcription, browser tab ingest) shown on the same page.</summary>
+    public PrivacyChannelViewModel Channels { get; }
 
     public IAsyncRelayCommand TogglePauseCommand { get; }
 
@@ -119,6 +123,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     {
         AutoStartEnabled = await _capture.IsAutoStartEnabledAsync();
         ApplyMetrics(_capture.GetMetrics());
+        Channels.Refresh();
     }
 
     public void Dispose()

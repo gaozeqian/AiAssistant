@@ -204,4 +204,33 @@ internal static partial class Win32Native
 
     [DllImport("advapi32.dll")]
     public static extern int RegCloseKey(nuint hKey);
+
+    /// <summary>
+    /// The UI Automation reader runs on its own thread, so it has to establish a COM apartment there.
+    /// S_OK/S_FALSE both mean "initialized"; anything negative leaves the existing apartment untouched.
+    /// </summary>
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CoInitializeEx(nint pvReserved, uint dwCoInit);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern void CoUninitialize();
+
+    /// <summary>Creates the <c>CUIAutomation</c> client object; the last argument is an <c>IUnknown**</c>.</summary>
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CoCreateInstance(
+        in Guid rclsid,
+        nint pUnkOuter,
+        uint dwClsContext,
+        in Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+    /// <summary>OBJID_CLIENT, the MSAA root every assistive client asks for on attach.</summary>
+    public const uint ObjidClient = unchecked((uint)-4);
+
+    [DllImport("oleacc.dll")]
+    public static extern int AccessibleObjectFromWindow(
+        nint hwnd,
+        uint dwId,
+        in Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object? ppvObject);
 }

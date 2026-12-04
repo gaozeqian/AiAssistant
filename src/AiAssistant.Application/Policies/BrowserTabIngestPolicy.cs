@@ -8,8 +8,12 @@ public sealed class BrowserTabIngestOptions
 {
     public static BrowserTabIngestOptions Default { get; } = new();
 
-    /// <summary>When false the route answers 403 and never writes, even with a valid token.</summary>
-    public bool Enabled { get; init; } = true;
+    /// <summary>
+    /// When false the route answers 403 and never writes, even with a valid token. Settable because the
+    /// desktop「隐私与控制」page switches the channel at runtime; reads are atomic and take effect on
+    /// the next request instead of requiring a restart.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 
     /// <summary>
     /// Domain allowlist. Empty means "any public site"; a value restricts capture to that host and its

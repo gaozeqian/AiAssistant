@@ -202,7 +202,9 @@ public sealed partial class DesktopViewModelTests
         data = new DataManagementViewModel(new FakeDataDeletionService());
         return new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(repository, mediaStore, clock)),
-            new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
+            new CaptureControlViewModel(
+                new CaptureControlUseCase(coordinator, new FakeAutoStartService()),
+                new FakePrivacyChannelControl()),
             new DiagnosticsViewModel(diagnostics),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),

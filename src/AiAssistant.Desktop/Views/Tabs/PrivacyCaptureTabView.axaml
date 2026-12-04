@@ -5,7 +5,7 @@
              x:Class="AiAssistant.Desktop.Views.Tabs.PrivacyCaptureTabView"
              x:DataType="vm:ShellViewModel">
   <ScrollViewer DataContext="{Binding Capture}" x:DataType="vm:CaptureControlViewModel" Margin="0,12,0,0">
-    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto">
       <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="采集状态" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -38,7 +38,33 @@
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}">
+      <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
+        <StackPanel DataContext="{Binding Channels}" x:DataType="vm:PrivacyChannelViewModel" Spacing="{DynamicResource SpacingLg}">
+          <TextBlock Text="证据通道" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="会议转录默认关闭，浏览器标签页上报默认开启；选择会被保存，重启后保留。被环境变量固定时开关只读，并在此说明由哪个变量控制。"
+                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <ToggleSwitch IsChecked="{Binding MeetingTranscriptionEnabled, Mode=OneWay}"
+                          Command="{Binding ToggleMeetingTranscriptionCommand}"
+                          IsEnabled="{Binding CanToggleMeetingTranscription}"
+                          OnContent="已开启" OffContent="已关闭"
+                          automation:AutomationProperties.Name="会议转录" />
+            <TextBlock Text="{Binding MeetingTranscriptionDetail}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
+                       Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <ToggleSwitch IsChecked="{Binding BrowserTabIngestEnabled, Mode=OneWay}"
+                          Command="{Binding ToggleBrowserTabIngestCommand}"
+                          IsEnabled="{Binding CanToggleBrowserTabIngest}"
+                          OnContent="已开启" OffContent="已关闭"
+                          automation:AutomationProperties.Name="浏览器标签页上报" />
+            <TextBlock Text="{Binding BrowserTabIngestDetail}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
+                       Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="应用与窗口黑名单" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="每行一个关键字，匹配应用名或窗口标题，不区分大小写。密码管理器与隐私浏览的内置规则也会显示在下方。"

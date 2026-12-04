@@ -218,13 +218,24 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<IAudioCaptureFactory>(),
             provider.GetRequiredService<ILogger<AudioHub>>()));
 
+        // The two opt-in evidence channels used to be environment-only. The desktop「隐私与控制」page
+        // owns them now: an explicit environment variable pins the channel (headless/enterprise), the
+        // persisted switch is honoured otherwise.
+        var privacyChannelStore = new PrivacyChannelSettingsStore(dataDirectory);
+        services.AddSingleton<IPrivacyChannelSettingsStore>(privacyChannelStore);
+        var persistedPrivacyChannels = privacyChannelStore.Load();
+        var meetingTranscriptionEnvironment = PrivacyChannelPolicy.ParseMeetingTranscription(
+            Environment.GetEnvironmentVariable(EnvironmentNames.MeetingTranscription));
+        var browserTabIngestEnvironment = PrivacyChannelPolicy.ParseBrowserTabIngest(
+            Environment.GetEnvironmentVariable(EnvironmentNames.BrowserTabIngest));
+
         // Meeting transcription is opt-in: without the flag the microphone is never opened by this path.
         services.AddSingleton(new MeetingTranscriptionOptions
         {
-            Enabled = string.Equals(
-                Environment.GetEnvironmentVariable(EnvironmentNames.MeetingTranscription),
-                "true",
-                StringComparison.OrdinalIgnoreCase)
+            Enabled = PrivacyChannelPolicy.Resolve(
+                meetingTranscriptionEnvironment,
+                persistedPrivacyChannels.MeetingTranscriptionEnabled,
+                PrivacyChannelSettings.Default.MeetingTranscriptionEnabled)
         });
         services.AddSingleton<MeetingTranscriptionService>();
         var voiceSessionOptions = DomainRegistrations.CreateVoiceSessionOptions();
@@ -253,7 +264,25 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<CaptureControlUseCase>();
         services.AddSingleton<DiagnosticsUseCase>();
         services.AddSingleton<ReportUseCase>();
-        RegisterSearchAndLocalApi(services, dataDirectory, keyStore, modelsConfiguration);
+        // The ingest route only exists while the loopback listener runs, and the listener is off until
+        // the user enables local MCP; this flag narrows it further without adding a second listener.
+        var browserTabOptions = new BrowserTabIngestOptions
+        {
+            Enabled = PrivacyChannelPolicy.Resolve(
+                browserTabIngestEnvironment,
+                persistedPrivacyChannels.BrowserTabIngestEnabled,
+                PrivacyChannelSettings.Default.BrowserTabIngestEnabled)
+        };
+        services.AddSingleton(browserTabOptions);
+        services.AddSingleton<IPrivacyChannelControl>(provider => new PrivacyChannelControl(
+            provider.GetRequiredService<MeetingTranscriptionOptions>(),
+            provider.GetRequiredService<MeetingTranscriptionService>(),
+            browserTabOptions,
+            provider.GetRequiredService<IPrivacyChannelSettingsStore>(),
+            meetingTranscriptionEnvironment,
+            browserTabIngestEnvironment,
+            provider.GetRequiredService<ILogger<PrivacyChannelControl>>()));
+        RegisterSearchAndLocalApi(services, dataDirectory, keyStore, modelsConfiguration, browserTabOptions);
         var provider = services.BuildServiceProvider();
         SuppressedExceptionLog.Configure(provider.GetRequiredService<ILoggerFactory>());
         return new AppRuntime(provider, dataDirectory) { LinuxBackendState = linuxBackendState };
@@ -263,7 +292,8 @@ public sealed class AppRuntime : IAsyncDisposable
         IServiceCollection services,
         string dataDirectory,
         IKeyStore keyStore,
-        ModelsConfiguration configuration)
+        ModelsConfiguration configuration,
+        BrowserTabIngestOptions browserTabOptions)
     {
         services.AddSingleton<IRangeReportService>(provider => new ActivityRangeReportService(
             provider.GetRequiredService<IEventRepository>(),
@@ -325,16 +355,6 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IReportRepository>(),
             provider.GetRequiredService<IClock>()));
-        // The ingest route only exists while the loopback listener runs, and the listener is off until
-        // the user enables local MCP; this flag narrows it further without adding a second listener.
-        var browserTabOptions = new BrowserTabIngestOptions
-        {
-            Enabled = !string.Equals(
-                Environment.GetEnvironmentVariable(EnvironmentNames.BrowserTabIngest),
-                "false",
-                StringComparison.OrdinalIgnoreCase)
-        };
-        services.AddSingleton(browserTabOptions);
         services.AddSingleton(provider => new BrowserTabIngestHandler(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IClock>(),
@@ -464,7 +484,9 @@ public sealed class AppRuntime : IAsyncDisposable
     public ShellViewModel CreateShellViewModel() =>
         new(
             new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>()),
-            new CaptureControlViewModel(_services.GetRequiredService<CaptureControlUseCase>()),
+            new CaptureControlViewModel(
+                _services.GetRequiredService<CaptureControlUseCase>(),
+                _services.GetRequiredService<IPrivacyChannelControl>()),
             new DiagnosticsViewModel(
                 _services.GetRequiredService<DiagnosticsUseCase>(),
                 _services.GetRequiredService<ILocalMcpControl>(),

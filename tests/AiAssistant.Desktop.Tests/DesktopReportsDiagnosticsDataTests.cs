@@ -1001,7 +1001,9 @@ public sealed partial class DesktopViewModelTests
             new FakeReportJobQueue());
         return new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(repository, new FakeMediaStore(), clock)),
-            new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
+            new CaptureControlViewModel(
+                new CaptureControlUseCase(coordinator, new FakeAutoStartService()),
+                new FakePrivacyChannelControl()),
             new DiagnosticsViewModel(diagnostics),
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),

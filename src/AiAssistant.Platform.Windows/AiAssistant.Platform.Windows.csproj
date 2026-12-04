@@ -11,4 +11,8 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="NAudio" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Accessibility routing/aggregation is internal; its unit tests live in the platform test project. -->
+    <InternalsVisibleTo Include="AiAssistant.Platform.Tests" />
+  </ItemGroup>
 </Project>
