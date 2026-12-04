@@ -24,10 +24,10 @@ public sealed class ScreenCaptureCadenceOptions
     public TimeSpan MinCaptureInterval { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Upper bound: even a perfectly stable, accessibility-readable window gets a frame this often.</summary>
-    public TimeSpan MaxCaptureInterval { get; init; } = TimeSpan.FromSeconds(90);
+    public TimeSpan MaxCaptureInterval { get; set; } = TimeSpan.FromSeconds(90);
 
     /// <summary>While the user has touched neither keyboard nor mouse for this long, frames are skipped.</summary>
-    public TimeSpan IdleSuppressionThreshold { get; init; } = TimeSpan.FromSeconds(90);
+    public TimeSpan IdleSuppressionThreshold { get; set; } = TimeSpan.FromSeconds(90);
 }
 
 /// <summary>One polling observation handed to <see cref="ScreenCaptureCadencePolicy"/>.</summary>

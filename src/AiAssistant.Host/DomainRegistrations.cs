@@ -71,17 +71,26 @@ internal static class DomainRegistrations
             : markers.Any(marker => File.Exists(Path.Combine(directory, marker)));
 
     /// <summary>Whisper is opt-in for high-quality batch recognition; sherpa-onnx stays the default.</summary>
-    internal static void RegisterAsrEngine(IServiceCollection services, string dataDirectory)
+    internal static void RegisterAsrEngine(
+        IServiceCollection services,
+        string dataDirectory,
+        string? savedEngine = null,
+        string? savedWhisperModelPath = null)
     {
         var kind = AsrEngineSelection.Parse(
-            Environment.GetEnvironmentVariable(AsrEngineSelection.EnvironmentVariableName));
+            savedEngine ?? Environment.GetEnvironmentVariable(AsrEngineSelection.EnvironmentVariableName));
         if (kind != AsrEngineKind.Whisper)
         {
             services.AddSingleton<IAsrEngine, SherpaOnnxAsrEngine>();
             return;
         }
 
-        var modelPath = Environment.GetEnvironmentVariable(EnvironmentNames.WhisperModelPath);
+        var modelPath = savedWhisperModelPath;
+        if (string.IsNullOrWhiteSpace(modelPath))
+        {
+            modelPath = Environment.GetEnvironmentVariable(EnvironmentNames.WhisperModelPath);
+        }
+
         if (string.IsNullOrWhiteSpace(modelPath))
         {
             modelPath = ResolveModelFile(dataDirectory, "whisper", "ggml-small.bin");
@@ -92,16 +101,19 @@ internal static class DomainRegistrations
     }
 
     /// <summary>
-    /// Voice session policy from environment variables. The retention window is only the initial
-    /// value: the retention settings page overwrites the same instance at startup and on save.
+    /// Voice session policy: a UI-saved choice wins, then the environment variable seeds the first
+    /// launch. The retention window is only the initial value; the retention page overwrites the same
+    /// instance at startup and on save.
     /// </summary>
-    internal static VoiceSessionOptions CreateVoiceSessionOptions() => new()
+    internal static VoiceSessionOptions CreateVoiceSessionOptions(
+        bool? savedWakeChime = null,
+        bool? savedRecordCommandAudio = null) => new()
     {
-        EnableWakeChime = !string.Equals(
+        EnableWakeChime = savedWakeChime ?? !string.Equals(
             Environment.GetEnvironmentVariable(EnvironmentNames.VoiceDisableChime),
             "true",
             StringComparison.OrdinalIgnoreCase),
-        RecordCommandAudio = string.Equals(
+        RecordCommandAudio = savedRecordCommandAudio ?? string.Equals(
             Environment.GetEnvironmentVariable(EnvironmentNames.VoiceRecordCommandAudio),
             "true",
             StringComparison.OrdinalIgnoreCase),

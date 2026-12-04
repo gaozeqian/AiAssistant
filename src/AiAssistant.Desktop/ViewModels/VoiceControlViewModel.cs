@@ -15,9 +15,14 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     private readonly IVoiceSession _session;
     private readonly IVoiceCommandLog? _commandLog;
     private readonly ICommandAudioPlayer? _commandAudioPlayer;
+    private readonly IUserPreferencesAdmin? _preferences;
     private bool _isEnabled;
     private bool _isBusy;
     private bool _isReplaying;
+    private bool _wakeChimeEnabled = true;
+    private VoiceEngineOption _selectedAsrEngine = new("sherpa", "sherpa-onnx（默认，低延迟）");
+    private string _whisperModelPath = string.Empty;
+    private string _voiceSettingsStatusMessage = string.Empty;
     private VoiceSessionState _lastState = VoiceSessionState.Sleeping;
     private string _statusText = "语音休眠";
     private string _capabilityText = "尚未检查语音能力";
@@ -35,13 +40,27 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     public VoiceControlViewModel(
         IVoiceSession session,
         IVoiceCommandLog? commandLog = null,
-        ICommandAudioPlayer? commandAudioPlayer = null)
+        ICommandAudioPlayer? commandAudioPlayer = null,
+        IUserPreferencesAdmin? preferences = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _commandLog = commandLog;
         _commandAudioPlayer = commandAudioPlayer;
+        _preferences = preferences;
+        if (_preferences is not null)
+        {
+            var current = _preferences.Current;
+            _wakeChimeEnabled = current.WakeChimeEnabled;
+            _selectedAsrEngine = AsrEngineOptions.FirstOrDefault(option =>
+                                     string.Equals(option.Value, current.AsrEngine, StringComparison.OrdinalIgnoreCase))
+                                 ?? AsrEngineOptions[0];
+            _whisperModelPath = current.WhisperModelPath ?? string.Empty;
+        }
+
         ToggleCommand = new AsyncRelayCommand(ToggleAsync);
         ToggleCommandAudioCommand = new AsyncRelayCommand(ToggleCommandAudioAsync);
+        ToggleWakeChimeCommand = new AsyncRelayCommand(ToggleWakeChimeAsync);
+        SaveVoiceEngineCommand = new AsyncRelayCommand(SaveVoiceEngineAsync);
         RefreshHistoryCommand = new AsyncRelayCommand(RefreshHistoryAsync);
         // Replay must not serialize the whole list behind one command: a slow clip would grey out
         // every row. Each row carries its own "playing" state and a new click supersedes the old clip.
@@ -63,11 +82,57 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
 
     public IAsyncRelayCommand ToggleCommandAudioCommand { get; }
 
+    public IAsyncRelayCommand ToggleWakeChimeCommand { get; }
+
+    public IAsyncRelayCommand SaveVoiceEngineCommand { get; }
+
     public IAsyncRelayCommand RefreshHistoryCommand { get; }
 
     public IAsyncRelayCommand<VoiceCommandHistoryItem?> ReplayCommand { get; }
 
     public bool HasCommandHistory => CommandHistory.Count > 0;
+
+    /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
+    public bool HasVoicePreferences => _preferences is not null;
+
+    public IReadOnlyList<VoiceEngineOption> AsrEngineOptions { get; } =
+    [
+        new("sherpa", "sherpa-onnx（默认，低延迟）"),
+        new("whisper", "Whisper（高质量批处理）")
+    ];
+
+    public bool WakeChimeEnabled
+    {
+        get => _wakeChimeEnabled;
+        private set => SetProperty(ref _wakeChimeEnabled, value);
+    }
+
+    public VoiceEngineOption SelectedAsrEngine
+    {
+        get => _selectedAsrEngine;
+        set
+        {
+            if (SetProperty(ref _selectedAsrEngine, value))
+            {
+                OnPropertyChanged(nameof(IsWhisperSelected));
+            }
+        }
+    }
+
+    public bool IsWhisperSelected =>
+        string.Equals(SelectedAsrEngine.Value, "whisper", StringComparison.OrdinalIgnoreCase);
+
+    public string WhisperModelPath
+    {
+        get => _whisperModelPath;
+        set => SetProperty(ref _whisperModelPath, value);
+    }
+
+    public string VoiceSettingsStatusMessage
+    {
+        get => _voiceSettingsStatusMessage;
+        private set => SetProperty(ref _voiceSettingsStatusMessage, value);
+    }
 
     /// <summary>Explicit opt-in reflected from the session; command audio is never persisted by default.</summary>
     public bool RecordsCommandAudio
@@ -230,10 +295,25 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
             await _session.SetCommandAudioRecordingAsync(!RecordsCommandAudio, CancellationToken.None);
             RecordsCommandAudio = _session.RecordsCommandAudio;
             CommandAudioStatus = DescribeCommandAudio(RecordsCommandAudio);
+            if (_preferences is not null)
+            {
+                await _preferences.SetVoiceSwitchesAsync(
+                    WakeChimeEnabled,
+                    RecordsCommandAudio,
+                    CancellationToken.None);
+            }
         }
         catch (InvalidOperationException)
         {
             ErrorMessage = "当前会话未接入加密媒体库，无法记录命令音频。";
+        }
+        catch (ArgumentException ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "命令音频设置已生效，但偏好保存失败，请检查数据目录权限。";
         }
         catch (AiAssistant.Core.Exceptions.AiAssistantDomainException)
         {
@@ -244,6 +324,80 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
             IsBusy = false;
         }
     }
+
+    private async Task ToggleWakeChimeAsync()
+    {
+        if (_preferences is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        ErrorMessage = string.Empty;
+        try
+        {
+            var enabled = !WakeChimeEnabled;
+            await _preferences.SetVoiceSwitchesAsync(
+                enabled,
+                RecordsCommandAudio,
+                CancellationToken.None);
+            WakeChimeEnabled = _preferences.Current.WakeChimeEnabled;
+            VoiceSettingsStatusMessage = enabled ? "已开启唤醒提示音" : "已关闭唤醒提示音";
+        }
+        catch (ArgumentException ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "提示音设置保存失败，请检查数据目录权限。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task SaveVoiceEngineAsync()
+    {
+        if (_preferences is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        ErrorMessage = string.Empty;
+        try
+        {
+            var modelPath = NormalizeWhisperPath();
+            if (SelectedAsrEngine.Value == "whisper" && modelPath is not null && !File.Exists(modelPath))
+            {
+                ErrorMessage = "Whisper 模型文件不存在，请检查路径。";
+                return;
+            }
+
+            await _preferences.SetAsrEngineAsync(
+                SelectedAsrEngine.Value,
+                modelPath,
+                CancellationToken.None);
+            VoiceSettingsStatusMessage = "已保存识别引擎，重启应用后生效。";
+        }
+        catch (ArgumentException ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "识别引擎设置保存失败，请检查数据目录权限。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private string? NormalizeWhisperPath() =>
+        string.IsNullOrWhiteSpace(WhisperModelPath) ? null : WhisperModelPath.Trim();
 
     private static string DescribeCommandAudio(bool enabled) => enabled
         ? "命令音频已开启：唤醒后的命令音频会以 AES-GCM 加密保存，按「数据与导出 → 保留与清理」中的保留期自动擦除；可在下方记录中重听。"

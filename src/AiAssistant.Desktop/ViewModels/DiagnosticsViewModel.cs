@@ -28,6 +28,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private readonly DiagnosticsUseCase _diagnostics;
     private readonly IClock _clock;
     private readonly ILocalMcpControl? _mcp;
+    private readonly IUserPreferencesAdmin? _userPreferences;
     private readonly string? _exportDirectory;
     private readonly ProgressPulseController _progressPulse;
     private CancellationTokenSource? _modelProbePollCts;
@@ -44,7 +45,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private string _errorMessage = string.Empty;
     private string _mcpStatusText = "本地 MCP 默认关闭";
     private string _mcpTokenText = "点击“显示令牌”获取本地凭据";
+    private string _mcpPortStatusMessage = string.Empty;
     private bool _mcpEnabled;
+    private int _mcpPort = 47831;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
     private bool _isLoading;
@@ -54,11 +57,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         ILocalMcpControl? mcp = null,
         string? exportDirectory = null,
         IModelConfigurationAdmin? modelConfiguration = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        IUserPreferencesAdmin? userPreferences = null)
     {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
         _mcp = mcp;
+        _userPreferences = userPreferences;
         _exportDirectory = exportDirectory;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration);
@@ -68,6 +73,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         RevealMcpTokenCommand = new AsyncRelayCommand(RevealMcpTokenAsync);
         RotateMcpTokenCommand = new AsyncRelayCommand(RotateMcpTokenAsync);
         ToggleMcpEnabledCommand = new AsyncRelayCommand(ToggleMcpEnabledAsync);
+        SaveMcpPortCommand = new AsyncRelayCommand(SaveMcpPortAsync);
+        if (_userPreferences is not null)
+        {
+            McpPort = _userPreferences.Current.McpPort;
+        }
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
         _mcpEnabled = _mcp?.GetSnapshot().Enabled ?? false;
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
@@ -102,12 +112,17 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 
     public IAsyncRelayCommand ToggleMcpEnabledCommand { get; }
 
+    public IAsyncRelayCommand SaveMcpPortCommand { get; }
+
     public IRelayCommand<CapabilityAction?> ExecuteCapabilityCommand { get; }
 
     /// <summary>Raised when a capability hint asks the user to continue on the voice page.</summary>
     public event EventHandler? VoicePageRequested;
 
     public bool HasMcpControl => _mcp is not null;
+
+    /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
+    public bool HasMcpPortSetting => _userPreferences is not null;
 
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
@@ -196,6 +211,18 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     {
         get => _mcpEnabled;
         private set => SetProperty(ref _mcpEnabled, value);
+    }
+
+    public int McpPort
+    {
+        get => _mcpPort;
+        set => SetProperty(ref _mcpPort, value);
+    }
+
+    public string McpPortStatusMessage
+    {
+        get => _mcpPortStatusMessage;
+        private set => SetProperty(ref _mcpPortStatusMessage, value);
     }
 
     public string McpTokenText
@@ -430,6 +457,27 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             ErrorMessage = "无法更新本地 MCP 开关，请检查权限或端口占用。";
             // Revert the optimistic toggle so the control reflects the real (unchanged) state.
             OnPropertyChanged(nameof(McpEnabled));
+        }
+    }
+
+    private async Task SaveMcpPortAsync()
+    {
+        if (_userPreferences is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _userPreferences.SetMcpPortAsync(McpPort, CancellationToken.None);
+            McpPort = _userPreferences.Current.McpPort;
+            McpPortStatusMessage = "端口已保存，重启应用后生效。";
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
+        {
+            McpPortStatusMessage = ex is ArgumentOutOfRangeException
+                ? ex.Message
+                : "端口保存失败，请检查数据目录权限。";
         }
     }
 

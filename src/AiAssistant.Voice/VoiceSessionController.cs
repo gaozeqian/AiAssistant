@@ -32,7 +32,7 @@ public sealed class VoiceSessionOptions
     /// </summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
-    public bool EnableWakeChime { get; init; } = true;
+    public bool EnableWakeChime { get; set; } = true;
 
     /// <summary>Explicit opt-in; command audio is discarded after processing unless enabled.</summary>
     public bool RecordCommandAudio { get; set; }

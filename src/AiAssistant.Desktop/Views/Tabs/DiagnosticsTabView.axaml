@@ -175,6 +175,19 @@
                         OnContent="已启用" OffContent="已关闭"
                         automation:AutomationProperties.Name="启用本地 MCP" />
           <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
+            <TextBlock Text="端口（修改后重启应用生效）" Classes="muted" />
+            <Grid ColumnDefinitions="140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+              <NumericUpDown Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                             automation:AutomationProperties.Name="本地 MCP 端口" />
+              <Button Grid.Column="1" Classes="secondary" Content="保存端口" Command="{Binding SaveMcpPortCommand}"
+                      automation:AutomationProperties.Name="保存本地 MCP 端口" />
+            </Grid>
+            <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+            <TextBlock Text="环境变量 AIASSISTANT_MCP_PORT 在启动时优先于此处设置；限流上限由 AIASSISTANT_MCP_RPM 控制。"
+                       FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          </StackPanel>
           <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report 四个只读工具；无写工具，强制 loopback 与本地令牌。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <TextBox Text="{Binding McpTokenText}" IsReadOnly="True" FontFamily="Cascadia Mono,Consolas,monospace"

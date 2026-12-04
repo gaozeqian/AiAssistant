@@ -1,0 +1,187 @@
+using AiAssistant.Application.Policies;
+using AiAssistant.Application.Ports;
+using AiAssistant.Voice;
+
+namespace AiAssistant.Host;
+
+/// <summary>
+/// Environment-seeded defaults that apply when the UI has not saved a choice for a preference.
+/// The composition root resolves these once so the admin can keep the documented precedence.
+/// </summary>
+internal sealed record UserPreferenceDefaults(
+    string? Theme,
+    IReadOnlyList<string> CaptureDirectories,
+    int CaptureIdleSeconds,
+    int CaptureMaxFrameSeconds,
+    bool WakeChimeEnabled,
+    bool RecordCommandAudio,
+    string AsrEngine,
+    string? WhisperModelPath,
+    int McpPort);
+
+/// <summary>
+/// Single writer for <c>preferences.json</c>. Live option objects are updated where the runtime can
+/// observe a change without restarting; everything else is persisted for the next start.
+/// </summary>
+internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
+{
+    internal const int MinCadenceSeconds = 10;
+    internal const int MaxCadenceSeconds = 3600;
+
+    private readonly IUserPreferencesStore _store;
+    private readonly UserPreferenceDefaults _defaults;
+    private readonly VoiceSessionOptions _voiceOptions;
+    private readonly ScreenCaptureCadenceOptions _cadenceOptions;
+    private UserPreferencesData _data;
+    private UserPreferencesSnapshot _current;
+
+    public UserPreferencesAdmin(
+        IUserPreferencesStore store,
+        UserPreferencesData data,
+        UserPreferenceDefaults defaults,
+        VoiceSessionOptions voiceOptions,
+        ScreenCaptureCadenceOptions cadenceOptions)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _data = data ?? throw new ArgumentNullException(nameof(data));
+        _defaults = defaults ?? throw new ArgumentNullException(nameof(defaults));
+        _voiceOptions = voiceOptions ?? throw new ArgumentNullException(nameof(voiceOptions));
+        _cadenceOptions = cadenceOptions ?? throw new ArgumentNullException(nameof(cadenceOptions));
+        _current = BuildSnapshot();
+    }
+
+    public UserPreferencesSnapshot Current => _current;
+
+    public async Task SetThemeAsync(string? theme, CancellationToken ct = default)
+    {
+        var normalized = theme is "light" or "dark" ? theme : null;
+        await UpdateAsync(_data with { Theme = normalized }, ct);
+    }
+
+    public async Task SetCaptureAsync(
+        IReadOnlyList<string> directories,
+        int idleSeconds,
+        int maxFrameSeconds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(directories);
+        var normalized = NormalizeDirectories(directories);
+        var idle = Math.Clamp(idleSeconds, MinCadenceSeconds, MaxCadenceSeconds);
+        var maxFrame = Math.Clamp(maxFrameSeconds, MinCadenceSeconds, MaxCadenceSeconds);
+
+        await UpdateAsync(
+            _data with
+            {
+                CaptureDirectories = normalized,
+                CaptureIdleSeconds = idle,
+                CaptureMaxFrameSeconds = maxFrame
+            },
+            ct);
+
+        // The cadence policy reads these on every window heartbeat, so a saved value takes effect
+        // without restarting. The directory list is captured when the sources start and needs a restart.
+        _cadenceOptions.IdleSuppressionThreshold = TimeSpan.FromSeconds(idle);
+        _cadenceOptions.MaxCaptureInterval = TimeSpan.FromSeconds(maxFrame);
+    }
+
+    public async Task SetVoiceSwitchesAsync(
+        bool wakeChimeEnabled,
+        bool recordCommandAudio,
+        CancellationToken ct = default)
+    {
+        await UpdateAsync(
+            _data with
+            {
+                WakeChimeEnabled = wakeChimeEnabled,
+                RecordCommandAudio = recordCommandAudio
+            },
+            ct);
+
+        _voiceOptions.EnableWakeChime = wakeChimeEnabled;
+        _voiceOptions.RecordCommandAudio = recordCommandAudio;
+    }
+
+    public async Task SetAsrEngineAsync(
+        string asrEngine,
+        string? whisperModelPath,
+        CancellationToken ct = default)
+    {
+        var engine = NormalizeEngine(asrEngine);
+        var modelPath = string.IsNullOrWhiteSpace(whisperModelPath)
+            ? null
+            : Path.GetFullPath(whisperModelPath.Trim());
+
+        await UpdateAsync(
+            _data with
+            {
+                AsrEngine = engine,
+                WhisperModelPath = engine == "whisper" ? modelPath : null
+            },
+            ct);
+    }
+
+    public async Task SetMcpPortAsync(int port, CancellationToken ct = default)
+    {
+        if (port is < 1 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), "端口必须在 1–65535 之间。");
+        }
+
+        await UpdateAsync(_data with { McpPort = port }, ct);
+    }
+
+    private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
+    {
+        await _store.SaveAsync(next, ct);
+        _data = next;
+        _current = BuildSnapshot();
+    }
+
+    private UserPreferencesSnapshot BuildSnapshot() =>
+        new(
+            Theme: _data.Theme ?? _defaults.Theme,
+            CaptureDirectories: _data.CaptureDirectories ?? _defaults.CaptureDirectories,
+            CaptureIdleSeconds: _data.CaptureIdleSeconds ?? _defaults.CaptureIdleSeconds,
+            CaptureMaxFrameSeconds: _data.CaptureMaxFrameSeconds ?? _defaults.CaptureMaxFrameSeconds,
+            WakeChimeEnabled: _data.WakeChimeEnabled ?? _defaults.WakeChimeEnabled,
+            RecordCommandAudio: _data.RecordCommandAudio ?? _defaults.RecordCommandAudio,
+            AsrEngine: _data.AsrEngine ?? _defaults.AsrEngine,
+            WhisperModelPath: _data.WhisperModelPath ?? _defaults.WhisperModelPath,
+            McpPort: _data.McpPort ?? _defaults.McpPort);
+
+    private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
+    {
+        var normalized = new List<string>();
+        foreach (var directory in directories)
+        {
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                continue;
+            }
+
+            try
+            {
+                normalized.Add(Path.GetFullPath(directory.Trim()));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new ArgumentException($"目录无效：{directory}", ex);
+            }
+        }
+
+        var distinct = normalized.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        foreach (var directory in distinct)
+        {
+            if (!Directory.Exists(directory))
+            {
+                throw new ArgumentException($"目录不存在：{directory}");
+            }
+        }
+
+        return distinct;
+    }
+
+    private static string NormalizeEngine(string asrEngine) =>
+        string.Equals(asrEngine, "whisper", StringComparison.OrdinalIgnoreCase) ? "whisper" : "sherpa";
+}

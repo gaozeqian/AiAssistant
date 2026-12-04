@@ -9,6 +9,7 @@ namespace AiAssistant.Desktop.ViewModels;
 
 public sealed class ShellViewModel : ObservableObject, IDisposable
 {
+    private readonly IUserPreferencesAdmin? _preferences;
     private int _selectedSectionIndex;
     private string _captureStatus = "本机加密存储";
     private readonly VoiceNavigationHub? _voiceNavigation;
@@ -23,8 +24,10 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         VoiceControlViewModel? voice = null,
         VoiceNavigationHub? voiceNavigation = null,
         SearchViewModel? search = null,
-        DataManagementViewModel? data = null)
+        DataManagementViewModel? data = null,
+        IUserPreferencesAdmin? preferences = null)
     {
+        _preferences = preferences;
         Timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
         Capture = capture ?? throw new ArgumentNullException(nameof(capture));
         Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -105,6 +108,12 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Saved theme choice, with the environment variable as the first-launch seed. Null means the
+    /// user has not chosen and no variable was set, so the shell follows the operating system.
+    /// </summary>
+    public string? ThemePreference => _preferences?.Current.Theme;
+
     /// <summary>The mode this button switches TO (not the current mode).</summary>
     public string ThemeToggleText => ThemeVariant == ThemeVariant.Dark ? "浅色模式" : "深色模式";
 
@@ -114,6 +123,32 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private void ToggleTheme()
     {
         ThemeVariant = ThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
+        PersistTheme(ThemeVariant);
+    }
+
+    private void PersistTheme(ThemeVariant variant)
+    {
+        if (_preferences is null)
+        {
+            return;
+        }
+
+        _ = PersistThemeAsync(variant == ThemeVariant.Dark ? "dark" : "light");
+    }
+
+    private async Task PersistThemeAsync(string theme)
+    {
+        try
+        {
+            await _preferences!.SetThemeAsync(theme, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // A theme that cannot be saved still applies for this session; the next start falls back.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.ShellViewModel.PersistThemeAsync",
+                ex);
+        }
     }
 
     public int SelectedSectionIndex

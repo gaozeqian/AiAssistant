@@ -107,11 +107,50 @@ public sealed class AppRuntime : IAsyncDisposable
         dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
 
-        var whitelist = (Environment.GetEnvironmentVariable(EnvironmentNames.CaptureDirectories) ?? string.Empty)
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        // UI-saved preferences win over the environment, which only seeds the first launch.
+        var preferencesStore = new UserPreferencesStore(dataDirectory);
+        var storedPreferences = preferencesStore.Load();
+        var environmentWhitelist = ParseCaptureDirectories(
+            Environment.GetEnvironmentVariable(EnvironmentNames.CaptureDirectories));
+        var whitelist = storedPreferences.CaptureDirectories is { } savedWhitelist
+            ? NormalizeCaptureDirectories(savedWhitelist)
+            : environmentWhitelist;
+
+        // Environment seeds for the preferences the desktop page can override.
+        var environmentIdleSeconds = ParseBoundedInt(
+            Environment.GetEnvironmentVariable(EnvironmentNames.CaptureIdleSeconds),
+            90,
+            UserPreferencesAdmin.MinCadenceSeconds,
+            UserPreferencesAdmin.MaxCadenceSeconds);
+        var environmentMaxFrameSeconds = ParseBoundedInt(
+            Environment.GetEnvironmentVariable(EnvironmentNames.CaptureMaxFrameSeconds),
+            90,
+            UserPreferencesAdmin.MinCadenceSeconds,
+            UserPreferencesAdmin.MaxCadenceSeconds);
+        var environmentWakeChime = !string.Equals(
+            Environment.GetEnvironmentVariable(EnvironmentNames.VoiceDisableChime),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
+        var environmentRecordCommandAudio = string.Equals(
+            Environment.GetEnvironmentVariable(EnvironmentNames.VoiceRecordCommandAudio),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
+        var environmentAsrEngine = AsrEngineSelection.Parse(
+            Environment.GetEnvironmentVariable(EnvironmentNames.AsrEngine)) == AsrEngineKind.Whisper
+            ? "whisper"
+            : "sherpa";
+        var environmentWhisperModelPath = Environment.GetEnvironmentVariable(EnvironmentNames.WhisperModelPath);
+        var environmentMcpPort = ParseBoundedInt(
+            Environment.GetEnvironmentVariable(EnvironmentNames.McpPort),
+            47831,
+            0,
+            65535);
+        var environmentTheme = Environment.GetEnvironmentVariable(EnvironmentNames.Theme) switch
+        {
+            "light" => "light",
+            "dark" => "dark",
+            _ => null
+        };
 
         var options = new StorageOptions { DataDirectory = dataDirectory };
         var clock = new SystemClock();
@@ -168,8 +207,12 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton(secretStore);
         services.AddSingleton(modelsConfiguration);
         DomainRegistrations.RegisterReports(services, modelsConfiguration, dataDirectory, clock);
-        services.AddSingleton(new CapturePipelineOptions { WhitelistedDirectories = whitelist });
-        services.AddSingleton(CreateCaptureCadenceOptions());
+        var capturePipelineOptions = new CapturePipelineOptions { WhitelistedDirectories = whitelist };
+        services.AddSingleton(capturePipelineOptions);
+        var captureCadenceOptions = CreateCaptureCadenceOptions(
+            storedPreferences.CaptureIdleSeconds ?? environmentIdleSeconds,
+            storedPreferences.CaptureMaxFrameSeconds ?? environmentMaxFrameSeconds);
+        services.AddSingleton(captureCadenceOptions);
         services.AddSingleton<PrivacyBlacklistPolicy>();
         if (linuxBackendState is not null)
         {
@@ -202,7 +245,11 @@ public sealed class AppRuntime : IAsyncDisposable
         }
 
         services.AddSingleton(new SherpaOnnxOptions { ModelDirectory = Path.GetFullPath(sherpaModelDirectory) });
-        DomainRegistrations.RegisterAsrEngine(services, dataDirectory);
+        DomainRegistrations.RegisterAsrEngine(
+            services,
+            dataDirectory,
+            storedPreferences.AsrEngine,
+            storedPreferences.WhisperModelPath);
         services.AddSingleton<IVadSegmenter, SherpaOnnxVadSegmenter>();
         services.AddSingleton<ISpeakerDiarizationEngine, SherpaOnnxDiarizationEngine>();
         services.AddSingleton<IEventEnrichmentPipeline>(provider => new ProcessingPipeline(
@@ -238,8 +285,27 @@ public sealed class AppRuntime : IAsyncDisposable
                 PrivacyChannelSettings.Default.MeetingTranscriptionEnabled)
         });
         services.AddSingleton<MeetingTranscriptionService>();
-        var voiceSessionOptions = DomainRegistrations.CreateVoiceSessionOptions();
+        var voiceSessionOptions = DomainRegistrations.CreateVoiceSessionOptions(
+            storedPreferences.WakeChimeEnabled,
+            storedPreferences.RecordCommandAudio);
         DomainRegistrations.RegisterVoice(services, dataDirectory, clock, voiceSessionOptions);
+
+        services.AddSingleton<IUserPreferencesStore>(preferencesStore);
+        services.AddSingleton<IUserPreferencesAdmin>(new UserPreferencesAdmin(
+            preferencesStore,
+            storedPreferences,
+            new UserPreferenceDefaults(
+                environmentTheme,
+                environmentWhitelist,
+                environmentIdleSeconds,
+                environmentMaxFrameSeconds,
+                environmentWakeChime,
+                environmentRecordCommandAudio,
+                environmentAsrEngine,
+                environmentWhisperModelPath,
+                environmentMcpPort),
+            voiceSessionOptions,
+            captureCadenceOptions));
 
         // UI-saved retention wins; environment variables only seed the first launch. Applying here
         // happens before capture starts, so the first write already uses the user's policy.
@@ -282,7 +348,13 @@ public sealed class AppRuntime : IAsyncDisposable
             meetingTranscriptionEnvironment,
             browserTabIngestEnvironment,
             provider.GetRequiredService<ILogger<PrivacyChannelControl>>()));
-        RegisterSearchAndLocalApi(services, dataDirectory, keyStore, modelsConfiguration, browserTabOptions);
+        RegisterSearchAndLocalApi(
+            services,
+            dataDirectory,
+            keyStore,
+            modelsConfiguration,
+            browserTabOptions,
+            storedPreferences.McpPort);
         var provider = services.BuildServiceProvider();
         SuppressedExceptionLog.Configure(provider.GetRequiredService<ILoggerFactory>());
         return new AppRuntime(provider, dataDirectory) { LinuxBackendState = linuxBackendState };
@@ -293,7 +365,8 @@ public sealed class AppRuntime : IAsyncDisposable
         string dataDirectory,
         IKeyStore keyStore,
         ModelsConfiguration configuration,
-        BrowserTabIngestOptions browserTabOptions)
+        BrowserTabIngestOptions browserTabOptions,
+        int? savedMcpPort)
     {
         services.AddSingleton<IRangeReportService>(provider => new ActivityRangeReportService(
             provider.GetRequiredService<IEventRepository>(),
@@ -349,7 +422,7 @@ public sealed class AppRuntime : IAsyncDisposable
 
         var mcpEnabledStore = new McpEnabledStore(dataDirectory);
         services.AddSingleton(mcpEnabledStore);
-        services.AddSingleton(CreateMcpOptions(mcpEnabledStore));
+        services.AddSingleton(CreateMcpOptions(mcpEnabledStore, savedMcpPort));
         services.AddSingleton(new LocalMcpTokenStore(Path.Combine(dataDirectory, "security"), keyStore));
         services.AddSingleton(provider => new McpToolCatalog(
             provider.GetRequiredService<IEventRepository>(),
@@ -367,19 +440,22 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<ILocalMcpControl, LocalMcpControl>();
     }
 
-    private static McpServerOptions CreateMcpOptions(McpEnabledStore store) => new()
+    private static McpServerOptions CreateMcpOptions(McpEnabledStore store, int? savedPort) => new()
     {
         Enabled = ResolveMcpEnabled(store),
-        Port = ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpPort), 47831, 0, 65535),
+        Port = savedPort ??
+               ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpPort), 47831, 0, 65535),
         MaxRequestsPerMinute = ParseBoundedInt(Environment.GetEnvironmentVariable(EnvironmentNames.McpRpm), 60, 1, 10_000)
     };
 
     /// <summary>
-    /// Capture cadence from environment variables. Accessibility-first is on by default because it
-    /// strictly reduces screenshots for applications whose text is readable; the two numeric knobs
-    /// only bound how long a stable window can go without a frame and when idleness stops frames.
+    /// Capture cadence. Accessibility-first is on by default because it strictly reduces screenshots
+    /// for applications whose text is readable; the two numeric knobs only bound how long a stable
+    /// window can go without a frame and when idleness stops frames.
     /// </summary>
-    private static ScreenCaptureCadenceOptions CreateCaptureCadenceOptions()
+    private static ScreenCaptureCadenceOptions CreateCaptureCadenceOptions(
+        int idleSeconds,
+        int maxFrameSeconds)
     {
         var accessibilityFirst = !string.Equals(
             Environment.GetEnvironmentVariable(EnvironmentNames.CaptureAccessibilityFirst),
@@ -389,17 +465,43 @@ public sealed class AppRuntime : IAsyncDisposable
         return new ScreenCaptureCadenceOptions
         {
             Enabled = accessibilityFirst,
-            MaxCaptureInterval = TimeSpan.FromSeconds(ParseBoundedInt(
-                Environment.GetEnvironmentVariable(EnvironmentNames.CaptureMaxFrameSeconds),
-                90,
-                10,
-                3600)),
-            IdleSuppressionThreshold = TimeSpan.FromSeconds(ParseBoundedInt(
-                Environment.GetEnvironmentVariable(EnvironmentNames.CaptureIdleSeconds),
-                90,
-                10,
-                3600))
+            MaxCaptureInterval = TimeSpan.FromSeconds(Math.Clamp(
+                maxFrameSeconds,
+                UserPreferencesAdmin.MinCadenceSeconds,
+                UserPreferencesAdmin.MaxCadenceSeconds)),
+            IdleSuppressionThreshold = TimeSpan.FromSeconds(Math.Clamp(
+                idleSeconds,
+                UserPreferencesAdmin.MinCadenceSeconds,
+                UserPreferencesAdmin.MaxCadenceSeconds))
         };
+    }
+
+    private static string[] ParseCaptureDirectories(string? raw) =>
+        NormalizeCaptureDirectories((raw ?? string.Empty).Split(
+            Path.PathSeparator,
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private static string[] NormalizeCaptureDirectories(IEnumerable<string> directories)
+    {
+        var normalized = new List<string>();
+        foreach (var directory in directories)
+        {
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                continue;
+            }
+
+            try
+            {
+                normalized.Add(Path.GetFullPath(directory.Trim()));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                SuppressedExceptionLog.Trace("Host.AppRuntime.NormalizeCaptureDirectories", ex);
+            }
+        }
+
+        return normalized.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     /// <summary>
@@ -486,13 +588,15 @@ public sealed class AppRuntime : IAsyncDisposable
             new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>()),
             new CaptureControlViewModel(
                 _services.GetRequiredService<CaptureControlUseCase>(),
-                _services.GetRequiredService<IPrivacyChannelControl>()),
+                _services.GetRequiredService<IPrivacyChannelControl>(),
+                _services.GetRequiredService<IUserPreferencesAdmin>()),
             new DiagnosticsViewModel(
                 _services.GetRequiredService<DiagnosticsUseCase>(),
                 _services.GetRequiredService<ILocalMcpControl>(),
                 Path.Combine(_dataDirectory, "reports"),
                 _services.GetRequiredService<IModelConfigurationAdmin>(),
-                Services.Clock),
+                Services.Clock,
+                _services.GetRequiredService<IUserPreferencesAdmin>()),
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),
@@ -503,7 +607,8 @@ public sealed class AppRuntime : IAsyncDisposable
             new VoiceControlViewModel(
                 _services.GetRequiredService<IVoiceSession>(),
                 _services.GetRequiredService<IVoiceCommandLog>(),
-                _services.GetRequiredService<ICommandAudioPlayer>()),
+                _services.GetRequiredService<ICommandAudioPlayer>(),
+                _services.GetRequiredService<IUserPreferencesAdmin>()),
             _services.GetRequiredService<VoiceNavigationHub>(),
             new SearchViewModel(
                 _services.GetRequiredService<EvidenceSearchUseCase>(),
@@ -514,7 +619,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 Services.Clock,
                 _services.GetRequiredService<IDatabaseMaintenanceService>(),
                 _services.GetRequiredService<IRetentionService>(),
-                _services.GetRequiredService<RetentionSettingsUseCase>()));
+                _services.GetRequiredService<RetentionSettingsUseCase>()),
+            _services.GetRequiredService<IUserPreferencesAdmin>());
 
     public async ValueTask DisposeAsync()
     {

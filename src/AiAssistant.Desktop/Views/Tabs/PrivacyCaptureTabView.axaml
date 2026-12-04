@@ -5,7 +5,7 @@
              x:Class="AiAssistant.Desktop.Views.Tabs.PrivacyCaptureTabView"
              x:DataType="vm:ShellViewModel">
   <ScrollViewer DataContext="{Binding Capture}" x:DataType="vm:CaptureControlViewModel" Margin="0,12,0,0">
-    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto">
+    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto">
       <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="采集状态" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -64,7 +64,8 @@
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}">
+      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+              Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="应用与窗口黑名单" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="每行一个关键字，匹配应用名或窗口标题，不区分大小写。密码管理器与隐私浏览的内置规则也会显示在下方。"
@@ -74,6 +75,36 @@
           <Button Classes="primary" Content="保存并立即生效" Command="{Binding SaveBlacklistCommand}" HorizontalAlignment="Left"
                   automation:AutomationProperties.Name="保存黑名单并立即生效" />
           <TextBlock Text="{Binding BlacklistStatusMessage}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <Border Grid.Row="3" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+              Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasCapturePreferences}">
+        <StackPanel Spacing="{DynamicResource SpacingMd}">
+          <TextBlock Text="文件采集与节奏（高级）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="只采集下列目录中的文本/代码文件；留空表示不采集文件活动。白名单在重启应用后生效，采集节奏保存后立即生效。"
+                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="文件采集白名单（每行一个目录）" Classes="muted" />
+          <TextBox Text="{Binding CaptureDirectoriesText, Mode=TwoWay}" AcceptsReturn="True" MinHeight="80" TextWrapping="NoWrap"
+                   automation:AutomationProperties.Name="文件采集白名单目录" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingLg}">
+            <StackPanel Spacing="{DynamicResource SpacingXs}">
+              <TextBlock Text="空闲多少秒后停止截屏（10–3600）" Classes="muted" />
+              <NumericUpDown Value="{Binding CaptureIdleSeconds, Mode=TwoWay}" Minimum="10" Maximum="3600" Increment="10" FormatString="0"
+                             automation:AutomationProperties.Name="采集空闲秒数" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="{DynamicResource SpacingXs}">
+              <TextBlock Text="文本稳定时最长补帧间隔（10–3600）" Classes="muted" />
+              <NumericUpDown Value="{Binding CaptureMaxFrameSeconds, Mode=TwoWay}" Minimum="10" Maximum="3600" Increment="10" FormatString="0"
+                             automation:AutomationProperties.Name="最长补帧间隔秒数" />
+            </StackPanel>
+          </Grid>
+          <WrapPanel>
+            <Button Classes="primary" Content="保存采集设置" Command="{Binding SaveCaptureSettingsCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="保存采集设置" />
+          </WrapPanel>
+          <TextBlock Text="{Binding CaptureSettingsStatusMessage}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
     </Grid>

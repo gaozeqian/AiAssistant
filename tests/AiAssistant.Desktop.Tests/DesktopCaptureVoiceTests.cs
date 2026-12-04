@@ -45,6 +45,26 @@ public sealed partial class DesktopViewModelTests
         Assert.True(viewModel.AutoStartEnabled);
     });
 
+    [Fact]
+    public Task CapturePanel_SavesWhitelistAndCadenceThroughPreferences() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        using var viewModel = new CaptureControlViewModel(
+            new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService()),
+            preferences: preferences);
+        await viewModel.InitializeAsync();
+
+        viewModel.CaptureDirectoriesText = Path.GetTempPath();
+        viewModel.CaptureIdleSeconds = 120;
+        viewModel.CaptureMaxFrameSeconds = 240;
+        await viewModel.SaveCaptureSettingsCommand.ExecuteAsync(null);
+
+        Assert.Equal(120, preferences.Current.CaptureIdleSeconds);
+        Assert.Equal(240, preferences.Current.CaptureMaxFrameSeconds);
+        Assert.Single(preferences.Current.CaptureDirectories);
+        Assert.Contains("重启", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
+    });
+
 
     [Fact]
     public Task VoicePanel_TogglesSessionAndReflectsListeningState() => RunInHeadlessSession(async () =>
@@ -67,6 +87,26 @@ public sealed partial class DesktopViewModelTests
         await viewModel.ToggleCommand.ExecuteAsync(null);
         Assert.False(viewModel.IsEnabled);
         Assert.Equal("语音休眠", viewModel.StatusText);
+    });
+
+    [Fact]
+    public Task VoicePanel_PersistsCommandAudioChimeAndEngine() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        using var viewModel = new VoiceControlViewModel(new FakeVoiceSession(), preferences: preferences);
+        Assert.True(viewModel.HasVoicePreferences);
+        Assert.True(viewModel.WakeChimeEnabled);
+
+        await viewModel.ToggleCommandAudioCommand.ExecuteAsync(null);
+        Assert.True(preferences.Current.RecordCommandAudio);
+
+        await viewModel.ToggleWakeChimeCommand.ExecuteAsync(null);
+        Assert.False(preferences.Current.WakeChimeEnabled);
+
+        viewModel.SelectedAsrEngine = viewModel.AsrEngineOptions.Single(option => option.Value == "whisper");
+        await viewModel.SaveVoiceEngineCommand.ExecuteAsync(null);
+        Assert.Equal("whisper", preferences.Current.AsrEngine);
+        Assert.Contains("重启", viewModel.VoiceSettingsStatusMessage, StringComparison.Ordinal);
     });
 
     [Fact]

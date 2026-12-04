@@ -795,4 +795,66 @@ public sealed partial class DesktopViewModelTests
             return Task.FromResult<IReadOnlyList<ReportJob>>(jobs);
         }
     }
+
+    private sealed class FakeUserPreferencesAdmin : IUserPreferencesAdmin
+    {
+        public UserPreferencesSnapshot Current { get; private set; } = new(
+            "light", [], 90, 90, true, false, "sherpa", null, 47831);
+
+        public int VoiceSaveCount { get; private set; }
+
+        public Task SetThemeAsync(string? theme, CancellationToken ct = default)
+        {
+            Current = Current with { Theme = theme };
+            return Task.CompletedTask;
+        }
+
+        public Task SetCaptureAsync(
+            IReadOnlyList<string> directories,
+            int idleSeconds,
+            int maxFrameSeconds,
+            CancellationToken ct = default)
+        {
+            Current = Current with
+            {
+                CaptureDirectories = directories,
+                CaptureIdleSeconds = idleSeconds,
+                CaptureMaxFrameSeconds = maxFrameSeconds
+            };
+            return Task.CompletedTask;
+        }
+
+        public Task SetVoiceSwitchesAsync(
+            bool wakeChimeEnabled,
+            bool recordCommandAudio,
+            CancellationToken ct = default)
+        {
+            VoiceSaveCount++;
+            Current = Current with
+            {
+                WakeChimeEnabled = wakeChimeEnabled,
+                RecordCommandAudio = recordCommandAudio
+            };
+            return Task.CompletedTask;
+        }
+
+        public Task SetAsrEngineAsync(
+            string asrEngine,
+            string? whisperModelPath,
+            CancellationToken ct = default)
+        {
+            Current = Current with
+            {
+                AsrEngine = asrEngine,
+                WhisperModelPath = whisperModelPath
+            };
+            return Task.CompletedTask;
+        }
+
+        public Task SetMcpPortAsync(int port, CancellationToken ct = default)
+        {
+            Current = Current with { McpPort = port };
+            return Task.CompletedTask;
+        }
+    }
 }

@@ -12,7 +12,11 @@
 | macOS | `~/Library/Application Support/AiAssistant` |
 | Linux | `~/.local/share/AiAssistant` |
 
-覆盖：`AIASSISTANT_DATA_DIRECTORY`。目录内存放加密数据库、系统密钥库引用、媒体库、向量索引、语音日志、`models.json`、`report-schedule.json`（日报定时设置）与 `retention.json`（保留与容量策略）。
+覆盖：`AIASSISTANT_DATA_DIRECTORY`。目录内存放加密数据库、系统密钥库引用、媒体库、向量索引、语音日志、`models.json`、`report-schedule.json`（日报定时设置）、`retention.json`（保留与容量策略）与 `preferences.json`（桌面偏好）。
+
+### 桌面偏好
+
+`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、语音引擎/提示音/命令音频、本地 MCP 端口。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
 
 ## 2. 加密与保留
 

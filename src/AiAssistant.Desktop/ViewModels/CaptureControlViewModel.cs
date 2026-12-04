@@ -10,26 +10,37 @@ namespace AiAssistant.Desktop.ViewModels;
 public sealed class CaptureControlViewModel : ObservableObject, IDisposable
 {
     private readonly CaptureControlUseCase _capture;
+    private readonly IUserPreferencesAdmin? _preferences;
     private bool _isPaused;
     private bool _isBusy;
     private bool _autoStartEnabled;
     private string _blacklistText = string.Empty;
+    private string _captureDirectoriesText = string.Empty;
+    private int _captureIdleSeconds = 90;
+    private int _captureMaxFrameSeconds = 90;
     private string _captureStatusMessage = "采集仅保存在本机加密数据库中";
+    private string _captureSettingsStatusMessage = string.Empty;
     private string _blacklistStatusMessage = string.Empty;
     private string _autoStartStatusMessage = string.Empty;
     private string _metricsText = string.Empty;
     private string _autoStartText = "尚未启用开机自启";
     private bool _disposed;
 
-    public CaptureControlViewModel(CaptureControlUseCase capture, IPrivacyChannelControl? privacyChannels = null)
+    public CaptureControlViewModel(
+        CaptureControlUseCase capture,
+        IPrivacyChannelControl? privacyChannels = null,
+        IUserPreferencesAdmin? preferences = null)
     {
         _capture = capture ?? throw new ArgumentNullException(nameof(capture));
+        _preferences = preferences;
         TogglePauseCommand = new AsyncRelayCommand(TogglePauseAsync);
         SaveBlacklistCommand = new AsyncRelayCommand(SaveBlacklistAsync);
+        SaveCaptureSettingsCommand = new AsyncRelayCommand(SaveCaptureSettingsAsync);
         CaptureSnapshotCommand = new AsyncRelayCommand(CaptureSnapshotAsync);
         ToggleAutoStartCommand = new AsyncRelayCommand(ToggleAutoStartAsync);
         Channels = new PrivacyChannelViewModel(privacyChannels);
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
+        ApplyCapturePreferences();
         _capture.MetricsUpdated += OnMetricsUpdated;
         ApplyMetrics(_capture.GetMetrics());
     }
@@ -42,6 +53,8 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand TogglePauseCommand { get; }
 
     public IAsyncRelayCommand SaveBlacklistCommand { get; }
+
+    public IAsyncRelayCommand SaveCaptureSettingsCommand { get; }
 
     public IAsyncRelayCommand CaptureSnapshotCommand { get; }
 
@@ -89,6 +102,34 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _blacklistText, value);
     }
 
+    /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
+    public bool HasCapturePreferences => _preferences is not null;
+
+    /// <summary>One directory per line; empty means file activity stays off.</summary>
+    public string CaptureDirectoriesText
+    {
+        get => _captureDirectoriesText;
+        set => SetProperty(ref _captureDirectoriesText, value);
+    }
+
+    public int CaptureIdleSeconds
+    {
+        get => _captureIdleSeconds;
+        set => SetProperty(ref _captureIdleSeconds, value);
+    }
+
+    public int CaptureMaxFrameSeconds
+    {
+        get => _captureMaxFrameSeconds;
+        set => SetProperty(ref _captureMaxFrameSeconds, value);
+    }
+
+    public string CaptureSettingsStatusMessage
+    {
+        get => _captureSettingsStatusMessage;
+        private set => SetProperty(ref _captureSettingsStatusMessage, value);
+    }
+
     public string CaptureStatusMessage
     {
         get => _captureStatusMessage;
@@ -121,6 +162,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
 
     public async Task InitializeAsync()
     {
+        ApplyCapturePreferences();
         AutoStartEnabled = await _capture.IsAutoStartEnabledAsync();
         ApplyMetrics(_capture.GetMetrics());
         Channels.Refresh();
@@ -156,6 +198,54 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
             BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
             BlacklistStatusMessage = "黑名单已生效；匹配的应用或窗口不会写入事件";
         }, message => BlacklistStatusMessage = message);
+    }
+
+    private async Task SaveCaptureSettingsAsync()
+    {
+        if (_preferences is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var directories = CaptureDirectoriesText.Split(
+                ['\r', '\n', ';'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            await _preferences.SetCaptureAsync(
+                directories,
+                CaptureIdleSeconds,
+                CaptureMaxFrameSeconds,
+                CancellationToken.None);
+            ApplyCapturePreferences();
+            CaptureSettingsStatusMessage = "已保存：采集节奏立即生效；文件白名单在重启应用后生效。";
+        }
+        catch (ArgumentException ex)
+        {
+            CaptureSettingsStatusMessage = ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            CaptureSettingsStatusMessage = "保存失败，请检查数据目录权限。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void ApplyCapturePreferences()
+    {
+        if (_preferences is null)
+        {
+            return;
+        }
+
+        var current = _preferences.Current;
+        CaptureDirectoriesText = string.Join(Environment.NewLine, current.CaptureDirectories);
+        CaptureIdleSeconds = current.CaptureIdleSeconds;
+        CaptureMaxFrameSeconds = current.CaptureMaxFrameSeconds;
     }
 
     private async Task CaptureSnapshotAsync()

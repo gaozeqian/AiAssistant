@@ -83,9 +83,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 }
             }
 
-            // Follow the system theme on first launch, then honour manual toggles.
-            // AIASSISTANT_THEME=light|dark pins a variant (useful for tests and user preference).
-            var themeOverride = Environment.GetEnvironmentVariable(EnvironmentNames.Theme);
+            // A saved UI choice wins, AIASSISTANT_THEME seeds the first launch, and otherwise the
+            // shell follows the system theme. Manual toggles are persisted by the view model.
+            var themeOverride = shell.ThemePreference
+                ?? Environment.GetEnvironmentVariable(EnvironmentNames.Theme);
             shell.ThemeVariant = themeOverride switch
             {
                 "light" => ThemeVariant.Light,

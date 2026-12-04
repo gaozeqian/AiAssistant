@@ -1,0 +1,87 @@
+namespace AiAssistant.Application.Ports;
+
+/// <summary>
+/// Effective desktop-editable preferences. Values already resolve the documented precedence:
+/// a choice saved through the UI wins, an environment variable seeds the first launch, and the
+/// built-in default applies when neither is present. <see cref="Theme"/> stays null when the user
+/// has not chosen one and no environment variable pins it; the shell then follows the OS.
+/// </summary>
+public sealed record UserPreferencesSnapshot(
+    string? Theme,
+    IReadOnlyList<string> CaptureDirectories,
+    int CaptureIdleSeconds,
+    int CaptureMaxFrameSeconds,
+    bool WakeChimeEnabled,
+    bool RecordCommandAudio,
+    string AsrEngine,
+    string? WhisperModelPath,
+    int McpPort);
+
+/// <summary>
+/// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
+/// in the UI", so the environment variable or the built-in default still decides. An empty
+/// <see cref="CaptureDirectories"/> list is a real choice (file activity deliberately off).
+/// </summary>
+public sealed record UserPreferencesData(
+    string? Theme = null,
+    bool? WakeChimeEnabled = null,
+    bool? RecordCommandAudio = null,
+    string? AsrEngine = null,
+    string? WhisperModelPath = null,
+    IReadOnlyList<string>? CaptureDirectories = null,
+    int? CaptureIdleSeconds = null,
+    int? CaptureMaxFrameSeconds = null,
+    int? McpPort = null);
+
+/// <summary>
+/// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
+/// A corrupt or unreadable file must never block startup: callers fall back to the environment and
+/// the built-in defaults.
+/// </summary>
+public interface IUserPreferencesStore
+{
+    UserPreferencesData Load();
+
+    Task SaveAsync(UserPreferencesData data, CancellationToken ct);
+}
+
+/// <summary>
+/// Read and update the desktop preferences that used to be environment-only. Implementations apply
+/// what can change live (capture cadence, wake chime, command-audio opt-in) and persist everything
+/// else for the next start (file whitelist, ASR engine, MCP port).
+/// </summary>
+public interface IUserPreferencesAdmin
+{
+    UserPreferencesSnapshot Current { get; }
+
+    /// <summary>Persists a <c>light</c>/<c>dark</c> choice; any other value clears it (follow the OS).</summary>
+    Task SetThemeAsync(string? theme, CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves the file-capture whitelist and capture cadence. Cadence changes apply immediately; the
+    /// whitelist is read when capture sources start, so it needs an application restart.
+    /// </summary>
+    Task SetCaptureAsync(
+        IReadOnlyList<string> directories,
+        int idleSeconds,
+        int maxFrameSeconds,
+        CancellationToken ct = default);
+
+    /// <summary>Saves the two voice switches; both apply immediately.</summary>
+    Task SetVoiceSwitchesAsync(
+        bool wakeChimeEnabled,
+        bool recordCommandAudio,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves the ASR engine and optional Whisper model path. The change needs an application restart
+    /// because the engine is registered at startup, and the model path is only kept for Whisper.
+    /// </summary>
+    Task SetAsrEngineAsync(
+        string asrEngine,
+        string? whisperModelPath,
+        CancellationToken ct = default);
+
+    /// <summary>Persists the local MCP port; the listener reads it at startup.</summary>
+    Task SetMcpPortAsync(int port, CancellationToken ct = default);
+}

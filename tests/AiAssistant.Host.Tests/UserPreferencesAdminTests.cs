@@ -1,0 +1,112 @@
+using AiAssistant.Application.Policies;
+using AiAssistant.Application.Ports;
+using AiAssistant.Storage;
+using AiAssistant.Voice;
+using AiAssistant.Testing.Common;
+
+namespace AiAssistant.Host.Tests;
+
+/// <summary>
+/// The UI-saved preference must outrank the environment seed, apply live where the runtime can see
+/// it, and be readable again after a restart.
+/// </summary>
+[Trait("Category", "Unit")]
+public sealed class UserPreferencesAdminTests
+{
+    [Fact]
+    public void Current_ResolvesSavedChoiceOverTheEnvironmentSeed()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(
+            directory,
+            new UserPreferencesData(Theme: "dark", McpPort: 47832),
+            out _,
+            out _);
+
+        Assert.Equal("dark", admin.Current.Theme);
+        Assert.Equal(47832, admin.Current.McpPort);
+        Assert.Equal("sherpa", admin.Current.AsrEngine);
+        Assert.Equal(90, admin.Current.CaptureIdleSeconds);
+        Assert.Empty(admin.Current.CaptureDirectories);
+    }
+
+    [Fact]
+    public async Task Setters_ApplyLiveOptionsAndPersistEveryChoice()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(
+            directory,
+            new UserPreferencesData(),
+            out var voice,
+            out var cadence);
+
+        await admin.SetCaptureAsync([directory.Path], 120, 240, CancellationToken.None);
+        Assert.Equal(120, admin.Current.CaptureIdleSeconds);
+        Assert.Equal(240, admin.Current.CaptureMaxFrameSeconds);
+        Assert.Equal(TimeSpan.FromSeconds(120), cadence.IdleSuppressionThreshold);
+        Assert.Equal(TimeSpan.FromSeconds(240), cadence.MaxCaptureInterval);
+        Assert.Single(admin.Current.CaptureDirectories);
+
+        await admin.SetVoiceSwitchesAsync(false, true, CancellationToken.None);
+        Assert.False(voice.EnableWakeChime);
+        Assert.True(voice.RecordCommandAudio);
+
+        await admin.SetAsrEngineAsync("whisper", null, CancellationToken.None);
+        Assert.Equal("whisper", admin.Current.AsrEngine);
+
+        await admin.SetMcpPortAsync(47900, CancellationToken.None);
+        Assert.Equal(47900, admin.Current.McpPort);
+
+        // A fresh admin reads the same choices back from preferences.json.
+        var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
+        Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
+        Assert.Equal(240, reloaded.Current.CaptureMaxFrameSeconds);
+        Assert.Equal("whisper", reloaded.Current.AsrEngine);
+        Assert.False(reloaded.Current.WakeChimeEnabled);
+        Assert.True(reloaded.Current.RecordCommandAudio);
+        Assert.Equal(47900, reloaded.Current.McpPort);
+    }
+
+    [Fact]
+    public async Task SetCapture_RejectsMissingDirectoriesAndOutOfRangePorts()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(directory, new UserPreferencesData(), out _, out _);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => admin.SetCaptureAsync(
+            [Path.Combine(directory.Path, "missing")],
+            90,
+            90,
+            CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => admin.SetMcpPortAsync(0, CancellationToken.None));
+    }
+
+    private static UserPreferencesAdmin CreateAdmin(
+        TempArtifactDirectory directory,
+        UserPreferencesData data,
+        out VoiceSessionOptions voice,
+        out ScreenCaptureCadenceOptions cadence)
+    {
+        voice = new VoiceSessionOptions { EnableWakeChime = true, RecordCommandAudio = false };
+        cadence = new ScreenCaptureCadenceOptions
+        {
+            MaxCaptureInterval = TimeSpan.FromSeconds(90),
+            IdleSuppressionThreshold = TimeSpan.FromSeconds(90)
+        };
+        return new UserPreferencesAdmin(
+            new UserPreferencesStore(directory.Path),
+            data,
+            new UserPreferenceDefaults(
+                Theme: "light",
+                CaptureDirectories: [],
+                CaptureIdleSeconds: 90,
+                CaptureMaxFrameSeconds: 90,
+                WakeChimeEnabled: true,
+                RecordCommandAudio: false,
+                AsrEngine: "sherpa",
+                WhisperModelPath: null,
+                McpPort: 47831),
+            voice,
+            cadence);
+    }
+}
