@@ -509,7 +509,8 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
 
         Assert.Equal("gemma4:12b", configuration.Chat.ChatModel);
         Assert.Equal("http://127.0.0.1:11434/", configuration.Embedding.BaseAddress.ToString());
-        Assert.Equal(ModelDefaults.EmbeddingModel, configuration.Embedding.EmbeddingModel);
+        // No baked-in embedding model: the endpoint is reported as unconfigured until the user names one.
+        Assert.Equal(string.Empty, configuration.Embedding.EmbeddingModel);
         Assert.Equal(ModelEndpointTier.LocalOffline, configuration.Embedding.Tier);
     }
 

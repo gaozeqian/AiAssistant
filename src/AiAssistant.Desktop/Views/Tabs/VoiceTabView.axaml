@@ -70,8 +70,8 @@
                      IsVisible="{Binding IsWhisperSelected}"
                      automation:AutomationProperties.Name="Whisper 模型路径" />
             <WrapPanel>
-              <Button Classes="secondary" Content="保存引擎设置" Command="{Binding SaveVoiceEngineCommand}"
-                      automation:AutomationProperties.Name="保存识别引擎设置" />
+              <Button Classes="secondary" Content="保存并重启" Command="{Binding SaveVoiceEngineCommand}"
+                      automation:AutomationProperties.Name="保存识别引擎设置并重启" />
             </WrapPanel>
             <TextBlock Text="{Binding VoiceSettingsStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />

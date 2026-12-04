@@ -1,17 +1,16 @@
 namespace AiAssistant.Core.Configuration;
 
 /// <summary>
-/// Single source of truth for local model endpoints, default model names and model-family markers.
-/// Referencing this type avoids fragile string duplication across gateway options, file configuration,
-/// diagnostics UI and embedding-profile detection.
+/// Shared model-endpoint facts. There is deliberately no default base address or default model name:
+/// a fresh installation ships unconfigured and the user picks a runtime (Ollama, LM Studio, vLLM or a
+/// cloud API) in the diagnostics page. The loopback constant below is only a placeholder for the
+/// internal settings shape of an unconfigured endpoint; it is never written to a file or shown as a
+/// value in the UI.
 /// </summary>
 public static class ModelDefaults
 {
-    /// <summary>Default loopback endpoint; any OpenAI-compatible runtime (Ollama, LM Studio, vLLM) serves it.</summary>
-    public const string LocalBaseUrl = "http://127.0.0.1:11434";
-
-    public const string ChatModel = "gemma4:12b";
-    public const string EmbeddingModel = "embeddinggemma-2:740m";
+    /// <summary>Internal placeholder for an unconfigured endpoint; the UI renders an empty field instead.</summary>
+    public const string UnconfiguredPlaceholderBaseUrl = "http://127.0.0.1:11434";
 
     /// <summary>Model-family marker used for capability detection by explicit comparison.</summary>
     public const string EmbeddingGemmaFamily = "embeddinggemma";

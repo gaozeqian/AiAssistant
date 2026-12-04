@@ -38,7 +38,8 @@ public sealed class UserPreferencesStoreTests
             CaptureDirectories: [],
             CaptureIdleSeconds: 120,
             CaptureMaxFrameSeconds: 240,
-            McpPort: 47832);
+            McpPort: 47832,
+            VoiceEnabled: true);
 
         await store.SaveAsync(saved, CancellationToken.None);
         var reloaded = new UserPreferencesStore(directory.Path).Load();
@@ -53,6 +54,7 @@ public sealed class UserPreferencesStoreTests
         Assert.Equal(120, reloaded.CaptureIdleSeconds);
         Assert.Equal(240, reloaded.CaptureMaxFrameSeconds);
         Assert.Equal(47832, reloaded.McpPort);
+        Assert.True(reloaded.VoiceEnabled);
         Assert.True(File.Exists(directory.Combine("preferences.json")));
     }
 

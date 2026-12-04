@@ -48,6 +48,9 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
 
     public event EventHandler? StateChanged;
 
+    /// <summary>Raised when a saved change only takes effect in a new process (the file whitelist).</summary>
+    public event EventHandler? RestartRequested;
+
     /// <summary>Opt-in evidence channels (meeting transcription, browser tab ingest) shown on the same page.</summary>
     public PrivacyChannelViewModel Channels { get; }
 
@@ -271,14 +274,24 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
         try
         {
             var directories = ParseCaptureDirectories();
+            // The whitelist is captured when the sources start, so only a real change needs a restart;
+            // a cadence-only save takes effect immediately and must not relaunch the app.
+            var whitelistChanged = !directories.SequenceEqual(
+                _preferences.Current.CaptureDirectories,
+                StringComparer.OrdinalIgnoreCase);
             await _preferences.SetCaptureAsync(
                 directories,
                 CaptureIdleSeconds,
                 CaptureMaxFrameSeconds,
                 CancellationToken.None);
             ApplyCapturePreferences();
-            CaptureSettingsStatusMessage =
-                $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效；文件白名单在重启应用后生效。";
+            CaptureSettingsStatusMessage = whitelistChanged
+                ? $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效；文件白名单需要重启，正在重启应用…"
+                : $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效。";
+            if (whitelistChanged)
+            {
+                RestartRequested?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch (ArgumentException ex)
         {

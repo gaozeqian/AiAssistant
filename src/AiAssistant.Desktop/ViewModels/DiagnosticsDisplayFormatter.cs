@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Ports;
-using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 
@@ -40,10 +39,10 @@ internal static class DiagnosticsDisplayFormatter
         };
         var rateLimit = $"{status} · 限流上限 {snapshot.MaxRequestsPerMinute} 次/分";
 
-        // An explicit environment value wins every start; say so instead of letting the switch look
-        // broken after a restart.
+        // A deployment-pinned value wins every start; say that the switch is fixed without naming an
+        // environment variable, which is an operator detail rather than a user-facing setting.
         return snapshot.LockedByEnvironment
-            ? $"已由环境变量 {EnvironmentNames.McpEnabled} 固定，界面开关不可更改。{rateLimit}"
+            ? $"已由部署配置固定，界面开关不可更改。{rateLimit}"
             : rateLimit;
     }
 

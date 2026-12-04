@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -16,6 +17,7 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     private readonly IVoiceCommandLog? _commandLog;
     private readonly ICommandAudioPlayer? _commandAudioPlayer;
     private readonly IUserPreferencesAdmin? _preferences;
+    private readonly IClock _clock;
     private bool _isEnabled;
     private bool _isBusy;
     private bool _isReplaying;
@@ -34,6 +36,9 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     private string _commandHistoryStatus = "尚无命令记录。启用语音后说「你好时光」开始。";
     private bool _refreshingHistory;
     private bool _historyRefreshPending;
+
+    /// <summary>When command audio recording started; commands after it must carry an audio reference.</summary>
+    private DateTimeOffset? _commandAudioExpectedSince;
     private CancellationTokenSource? _replayCts;
     private bool _disposed;
 
@@ -41,12 +46,14 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
         IVoiceSession session,
         IVoiceCommandLog? commandLog = null,
         ICommandAudioPlayer? commandAudioPlayer = null,
-        IUserPreferencesAdmin? preferences = null)
+        IUserPreferencesAdmin? preferences = null,
+        IClock? clock = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _commandLog = commandLog;
         _commandAudioPlayer = commandAudioPlayer;
         _preferences = preferences;
+        _clock = clock ?? new SystemClock();
         if (_preferences is not null)
         {
             var current = _preferences.Current;
@@ -74,6 +81,7 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
         UpdateStatus(_session.State);
         RecordsCommandAudio = _session.RecordsCommandAudio;
         CommandAudioStatus = DescribeCommandAudio(RecordsCommandAudio);
+        _commandAudioExpectedSince = RecordsCommandAudio ? _clock.UtcNow : null;
     }
 
     public ObservableCollection<VoiceCommandHistoryItem> CommandHistory { get; } = [];
@@ -89,6 +97,9 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand RefreshHistoryCommand { get; }
 
     public IAsyncRelayCommand<VoiceCommandHistoryItem?> ReplayCommand { get; }
+
+    /// <summary>Raised when a saved setting only takes effect in a new process.</summary>
+    public event EventHandler? RestartRequested;
 
     public bool HasCommandHistory => CommandHistory.Count > 0;
 
@@ -224,7 +235,69 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
     /// <summary>Loads the persisted command history; called by the shell once the window exists.</summary>
-    public Task InitializeAsync() => RefreshHistoryAsync();
+    public Task InitializeAsync() => InitializeCoreAsync();
+
+    /// <summary>
+    /// Restores the saved voice switch: the user asked for voice commands to stay on across
+    /// restarts, so arming happens here instead of requiring a click every launch. A capability
+    /// failure leaves the switch off with a remediation hint and keeps the saved choice untouched.
+    /// </summary>
+    private async Task InitializeCoreAsync()
+    {
+        await RefreshHistoryAsync();
+        if (_preferences?.Current.VoiceEnabled != true || IsEnabled || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await ArmAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or AiAssistant.Core.Exceptions.AiAssistantDomainException)
+        {
+            ErrorMessage = "语音未能自动启用，请检查麦克风权限和模型资产。";
+            IsEnabled = false;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>Arms the session and mirrors what actually happened into the switch.</summary>
+    private async Task ArmAsync()
+    {
+        ErrorMessage = string.Empty;
+        await _session.StartAsync(CancellationToken.None);
+        // The session can refuse to arm (for example missing wake-word assets); the switch must
+        // follow what actually happened, not the capability alone.
+        IsEnabled = _session.IsActive;
+        CapabilityText = _session.Capability.Summary;
+        if (!IsEnabled)
+        {
+            ErrorMessage = _session.Capability.RemediationHint ?? "语音模型或设备不可用。";
+        }
+    }
+
+    /// <summary>Persists the effective switch state; a failure keeps the session working for this run.</summary>
+    private async Task PersistVoiceEnabledAsync()
+    {
+        if (_preferences is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _preferences.SetVoiceEnabledAsync(IsEnabled, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "语音开关已生效，但偏好保存失败，重启后需要重新开启。";
+        }
+    }
 
     public void Dispose()
     {
@@ -258,16 +331,11 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
             }
             else
             {
-                await _session.StartAsync(CancellationToken.None);
-                // The session can refuse to arm (for example missing wake-word assets); the switch
-                // must follow what actually happened, not the capability alone.
-                IsEnabled = _session.IsActive;
-                CapabilityText = _session.Capability.Summary;
-                if (!IsEnabled)
-                {
-                    ErrorMessage = _session.Capability.RemediationHint ?? "语音模型或设备不可用。";
-                }
+                await ArmAsync();
             }
+
+            // Remember the choice so the switch survives a restart instead of defaulting to off.
+            await PersistVoiceEnabledAsync();
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or AiAssistant.Core.Exceptions.AiAssistantDomainException)
         {
@@ -285,6 +353,8 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     {
         if (IsBusy)
         {
+            // The checkbox already flipped itself; snap it back to the session's real opt-in.
+            SyncCommandAudioState();
             return;
         }
 
@@ -293,13 +363,11 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
         try
         {
             await _session.SetCommandAudioRecordingAsync(!RecordsCommandAudio, CancellationToken.None);
-            RecordsCommandAudio = _session.RecordsCommandAudio;
-            CommandAudioStatus = DescribeCommandAudio(RecordsCommandAudio);
             if (_preferences is not null)
             {
                 await _preferences.SetVoiceSwitchesAsync(
                     WakeChimeEnabled,
-                    RecordsCommandAudio,
+                    _session.RecordsCommandAudio,
                     CancellationToken.None);
             }
         }
@@ -321,8 +389,30 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            // Reflect what the session actually does, not what the click tried to do: a rejected or
+            // failed switch that stays visually checked makes the command history look broken
+            // ("已勾选记录音频，但记录里没有音频").
+            SyncCommandAudioState();
             IsBusy = false;
+            // Recompute the list caption so 「已留存/未留存」 matches the new opt-in immediately.
+            _ = RefreshHistoryAsync();
         }
+    }
+
+    /// <summary>
+    /// Mirrors the session's real command-audio opt-in into the checkbox. The control is one-way
+    /// bound and toggles itself on click, so the bound value has to be re-announced even when it did
+    /// not change.
+    /// </summary>
+    private void SyncCommandAudioState()
+    {
+        RecordsCommandAudio = _session.RecordsCommandAudio;
+        CommandAudioStatus = DescribeCommandAudio(RecordsCommandAudio);
+        _commandAudioExpectedSince = RecordsCommandAudio
+            ? _commandAudioExpectedSince ?? _clock.UtcNow
+            : null;
+        OnPropertyChanged(nameof(RecordsCommandAudio));
+        OnPropertyChanged(nameof(CommandAudioStatus));
     }
 
     private async Task ToggleWakeChimeAsync()
@@ -380,7 +470,10 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
                 SelectedAsrEngine.Value,
                 modelPath,
                 CancellationToken.None);
-            VoiceSettingsStatusMessage = "已保存识别引擎，重启应用后生效。";
+            VoiceSettingsStatusMessage = "已保存识别引擎，正在重启应用…";
+            // The engine is registered at startup, so saving alone would leave the page claiming a
+            // change that is not in effect. Every restart-bound setting uses the same flow.
+            RestartRequested?.Invoke(this, EventArgs.Empty);
         }
         catch (ArgumentException ex)
         {
@@ -533,9 +626,19 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     private string BuildHistoryStatus()
     {
         var cleared = CommandHistory.Count(entry => entry.WasAudioCleared);
-        return cleared == 0
+        var status = cleared == 0
             ? $"最近 {CommandHistory.Count} 条（新→旧）"
             : $"最近 {CommandHistory.Count} 条（新→旧）· {cleared} 条音频已清理";
+
+        // Recording is on but a command since then carries no reference: say so instead of leaving the
+        // row at 「未留存」 with no explanation (quota or an unavailable encrypted store are the causes).
+        var missing = _commandAudioExpectedSince is { } since
+            ? CommandHistory.Count(entry =>
+                !entry.HasAudio && !entry.WasAudioCleared && entry.Record.OccurredAtUtc >= since)
+            : 0;
+        return missing == 0
+            ? status
+            : $"{status} · {missing} 条命令未留存音频（存储空间不足或加密媒体库不可用）";
     }
 
     private void OnStateChanged(object? sender, VoiceSessionState state) =>

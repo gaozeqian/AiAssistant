@@ -101,6 +101,9 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         _voiceOptions.RecordCommandAudio = recordCommandAudio;
     }
 
+    public Task SetVoiceEnabledAsync(bool enabled, CancellationToken ct = default) =>
+        UpdateAsync(_data with { VoiceEnabled = enabled }, ct);
+
     public async Task SetAsrEngineAsync(
         string asrEngine,
         string? whisperModelPath,
@@ -147,7 +150,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             RecordCommandAudio: _data.RecordCommandAudio ?? _defaults.RecordCommandAudio,
             AsrEngine: _data.AsrEngine ?? _defaults.AsrEngine,
             WhisperModelPath: _data.WhisperModelPath ?? _defaults.WhisperModelPath,
-            McpPort: _data.McpPort ?? _defaults.McpPort);
+            McpPort: _data.McpPort ?? _defaults.McpPort,
+            VoiceEnabled: _data.VoiceEnabled ?? false);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {

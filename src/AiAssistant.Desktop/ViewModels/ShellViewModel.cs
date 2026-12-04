@@ -42,6 +42,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         RequestExitCommand = new RelayCommand(RequestExit);
         Capture.StateChanged += OnCaptureStateChanged;
+        Capture.RestartRequested += OnRestartBoundSettingSaved;
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
@@ -57,6 +58,14 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
         Diagnostics.ModelConfig.RestartRequested += OnRestartRequested;
         Diagnostics.VoicePageRequested += OnVoicePageRequested;
+        // Both restart-bound settings (voice engine, local MCP port) use the same flow as the model
+        // configuration: save, then relaunch so the change is actually in effect.
+        Diagnostics.RestartRequested += OnRestartBoundSettingSaved;
+        if (Voice is not null)
+        {
+            Voice.RestartRequested += OnRestartBoundSettingSaved;
+        }
+
         if (Data is not null)
         {
             Data.RestartRequested += OnDataRestartRequested;
@@ -292,6 +301,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         Capture.StateChanged -= OnCaptureStateChanged;
+        Capture.RestartRequested -= OnRestartBoundSettingSaved;
         _exitArmCts?.Cancel();
         _exitArmCts?.Dispose();
         _exitArmCts = null;
@@ -309,6 +319,12 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
 
         Diagnostics.VoicePageRequested -= OnVoicePageRequested;
+        Diagnostics.RestartRequested -= OnRestartBoundSettingSaved;
+        if (Voice is not null)
+        {
+            Voice.RestartRequested -= OnRestartBoundSettingSaved;
+        }
+
         if (Data is not null)
         {
             Data.RestartRequested -= OnDataRestartRequested;
@@ -375,6 +391,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     });
 
     private void OnRestartRequested() => RestartRequested?.Invoke();
+
+    private void OnRestartBoundSettingSaved(object? sender, EventArgs e) => RunOnUiThread(OnRestartRequested);
 
     private void OnDataRestartRequested(object? sender, EventArgs e) => RunOnUiThread(() => RestartRequested?.Invoke());
 }

@@ -57,6 +57,9 @@ public sealed class UserPreferencesAdminTests
         await admin.SetMcpPortAsync(47900, CancellationToken.None);
         Assert.Equal(47900, admin.Current.McpPort);
 
+        await admin.SetVoiceEnabledAsync(true, CancellationToken.None);
+        Assert.True(admin.Current.VoiceEnabled);
+
         // A fresh admin reads the same choices back from preferences.json.
         var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
         Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
@@ -65,6 +68,7 @@ public sealed class UserPreferencesAdminTests
         Assert.False(reloaded.Current.WakeChimeEnabled);
         Assert.True(reloaded.Current.RecordCommandAudio);
         Assert.Equal(47900, reloaded.Current.McpPort);
+        Assert.True(reloaded.Current.VoiceEnabled);
     }
 
     [Fact]

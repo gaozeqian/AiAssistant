@@ -84,9 +84,11 @@ public sealed class RetrievalQualityTests
     }
 
     [Fact]
-    public void DefaultEmbeddingModel_IsEmbeddingGemma()
+    public void NoDefaultEmbeddingModel_IsBakedIntoTheGatewayOptions()
     {
-        Assert.Equal("embeddinggemma-2:740m", new ModelGatewayOptions().EmbeddingModel);
+        // A fresh installation has no model: naming one here pointed the app at a model nobody installed.
+        Assert.Equal(string.Empty, new ModelGatewayOptions().EmbeddingModel);
+        Assert.Equal(string.Empty, new ModelGatewayOptions().ChatModel);
     }
 
     [Theory]

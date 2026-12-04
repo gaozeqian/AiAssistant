@@ -129,7 +129,7 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public async Task Diagnostics_McpPinnedByEnvironment_DisablesSwitchAndNamesThePortSource()
+    public async Task Diagnostics_McpPinnedByDeployment_DisablesSwitchWithoutNamingEnvironmentVariables()
     {
         var useCase = new DiagnosticsUseCase(
             new FakeCapabilityProvider(),
@@ -141,13 +141,16 @@ public sealed partial class DesktopViewModelTests
         await viewModel.RefreshAsync();
 
         Assert.True(viewModel.McpLockedByEnvironment);
-        Assert.Contains(EnvironmentNames.McpEnabled, viewModel.McpStatusText, StringComparison.Ordinal);
+        Assert.Contains("已由部署配置固定", viewModel.McpStatusText, StringComparison.Ordinal);
         Assert.Contains("限流上限 120 次/分", viewModel.McpStatusText, StringComparison.Ordinal);
-        Assert.Contains($"已忽略环境变量 {EnvironmentNames.McpPort}", viewModel.McpPortSourceText, StringComparison.Ordinal);
+        Assert.Contains("界面保存值", viewModel.McpPortSourceText, StringComparison.Ordinal);
+        // The page must not leak the names of the variables that pin these values.
+        Assert.DoesNotContain(EnvironmentNames.McpEnabled, viewModel.McpStatusText, StringComparison.Ordinal);
+        Assert.DoesNotContain(EnvironmentNames.McpPort, viewModel.McpPortSourceText, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Diagnostics_EnvironmentOnlyModelConfiguration_SaysWhereTheValuesComeFrom()
+    public void Diagnostics_ModelConfiguration_DoesNotSayWhereTheValuesComeFrom()
     {
         var useCase = new DiagnosticsUseCase(
             new FakeCapabilityProvider(),
@@ -156,8 +159,9 @@ public sealed partial class DesktopViewModelTests
             new FakeReportJobQueue());
         using var viewModel = new DiagnosticsViewModel(useCase, modelConfiguration: new EnvironmentModelsAdmin());
 
-        Assert.Contains(EnvironmentNames.ModelBaseUrl, viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
-        Assert.Contains("保存后写入 models.json", viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
+        Assert.Equal("http://127.0.0.1:11434", viewModel.ModelConfig.ChatBaseUrl);
+        Assert.DoesNotContain("环境变量", viewModel.ModelConfig.ModelConfigStatus, StringComparison.Ordinal);
+        Assert.DoesNotContain("models.json", viewModel.ModelConfig.ModelConfigStatus, StringComparison.Ordinal);
     }
 
     private sealed class PinnedEnvironmentMcpControl : ILocalMcpControl
@@ -631,14 +635,25 @@ public sealed partial class DesktopViewModelTests
         public event EventHandler<VoiceInteraction>? Interaction;
         public event EventHandler<VoiceSessionFault>? Faulted;
 
+        /// <summary>Mirrors a session without the encrypted media store, which refuses the opt-in.</summary>
+        public bool RejectCommandAudio { get; set; }
+
+        public int StartCount { get; private set; }
+
         public Task SetCommandAudioRecordingAsync(bool enabled, CancellationToken ct)
         {
+            if (enabled && RejectCommandAudio)
+            {
+                throw new InvalidOperationException("Command audio storage is not available in this session.");
+            }
+
             RecordsCommandAudio = enabled;
             return Task.CompletedTask;
         }
 
         public Task StartAsync(CancellationToken ct)
         {
+            StartCount++;
             // Mirrors the real controller: enabling only arms wake-word detection and the session
             // stays Sleeping (no StateChanged) until the wake word is detected.
             IsActive = true;
@@ -899,6 +914,15 @@ public sealed partial class DesktopViewModelTests
                 WakeChimeEnabled = wakeChimeEnabled,
                 RecordCommandAudio = recordCommandAudio
             };
+            return Task.CompletedTask;
+        }
+
+        public int VoiceEnabledSaveCount { get; private set; }
+
+        public Task SetVoiceEnabledAsync(bool enabled, CancellationToken ct = default)
+        {
+            VoiceEnabledSaveCount++;
+            Current = Current with { VoiceEnabled = enabled };
             return Task.CompletedTask;
         }
 

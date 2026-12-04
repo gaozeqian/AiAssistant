@@ -55,6 +55,9 @@ public sealed partial class DesktopViewModelTests
             preferences: preferences);
         await viewModel.InitializeAsync();
 
+        var restartRequested = 0;
+        viewModel.RestartRequested += (_, _) => restartRequested++;
+
         using var whitelistDirectory = new TempArtifactDirectory("capture-whitelist");
         viewModel.CaptureDirectoriesText = whitelistDirectory.Path;
         viewModel.CaptureIdleSeconds = 120;
@@ -64,7 +67,14 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal(120, preferences.Current.CaptureIdleSeconds);
         Assert.Equal(240, preferences.Current.CaptureMaxFrameSeconds);
         Assert.Single(preferences.Current.CaptureDirectories);
-        Assert.Contains("重启", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("正在重启应用", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
+        Assert.Equal(1, restartRequested);
+
+        // A cadence-only save takes effect immediately and must not relaunch the app.
+        viewModel.CaptureIdleSeconds = 150;
+        await viewModel.SaveCaptureSettingsCommand.ExecuteAsync(null);
+        Assert.Equal(1, restartRequested);
+        Assert.DoesNotContain("重启", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
     });
 
 
@@ -109,6 +119,90 @@ public sealed partial class DesktopViewModelTests
         await viewModel.SaveVoiceEngineCommand.ExecuteAsync(null);
         Assert.Equal("whisper", preferences.Current.AsrEngine);
         Assert.Contains("重启", viewModel.VoiceSettingsStatusMessage, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task VoicePanel_PersistsTheVoiceSwitchAndRearmsOnTheNextLaunch() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        var session = new FakeVoiceSession();
+        using (var viewModel = new VoiceControlViewModel(session, preferences: preferences))
+        {
+            await viewModel.InitializeAsync();
+            Assert.False(viewModel.IsEnabled);
+            Assert.Equal(0, session.StartCount);
+
+            await viewModel.ToggleCommand.ExecuteAsync(null);
+            Assert.True(viewModel.IsEnabled);
+            Assert.True(preferences.Current.VoiceEnabled);
+        }
+
+        // Next launch: the saved choice arms the session without another click.
+        var nextSession = new FakeVoiceSession();
+        using var nextViewModel = new VoiceControlViewModel(nextSession, preferences: preferences);
+        await nextViewModel.InitializeAsync();
+
+        Assert.True(nextViewModel.IsEnabled);
+        Assert.Equal(1, nextSession.StartCount);
+
+        await nextViewModel.ToggleCommand.ExecuteAsync(null);
+        Assert.False(nextViewModel.IsEnabled);
+        Assert.False(preferences.Current.VoiceEnabled);
+    });
+
+    [Fact]
+    public Task VoicePanel_RejectedCommandAudioOptIn_SnapsTheCheckboxBack() => RunInHeadlessSession(async () =>
+    {
+        var session = new FakeVoiceSession { RejectCommandAudio = true };
+        using var viewModel = new VoiceControlViewModel(session);
+
+        await viewModel.ToggleCommandAudioCommand.ExecuteAsync(null);
+
+        // The checkbox is one-way bound and flips itself on click, so a rejected opt-in must be
+        // re-announced or the page claims recording is on while commands keep no audio.
+        Assert.False(viewModel.RecordsCommandAudio);
+        Assert.Contains("未接入加密媒体库", viewModel.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("不落盘", viewModel.CommandAudioStatus, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task VoicePanel_ExplainsCommandsThatProducedNoAudioAfterRecordingWasEnabled() => RunInHeadlessSession(async () =>
+    {
+        var log = new FakeVoiceCommandLog();
+        using var viewModel = new VoiceControlViewModel(new FakeVoiceSession(), log);
+
+        await viewModel.ToggleCommandAudioCommand.ExecuteAsync(null);
+        Assert.True(viewModel.RecordsCommandAudio);
+
+        log.Records.Add(new VoiceCommandLogRecord(
+            "cmd_no_audio",
+            DateTimeOffset.UtcNow.AddSeconds(1),
+            "你好时光",
+            "暂停采集",
+            "PauseCapture",
+            "{}",
+            ModelEndpointTier.LocalOffline,
+            null,
+            null));
+        await viewModel.RefreshHistoryCommand.ExecuteAsync(null);
+
+        Assert.False(viewModel.CommandHistory.Single().HasAudio);
+        Assert.Contains("未留存音频", viewModel.CommandHistoryStatus, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public Task VoicePanel_SavingTheEngineRequestsARestart() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        using var viewModel = new VoiceControlViewModel(new FakeVoiceSession(), preferences: preferences);
+        var restartRequested = false;
+        viewModel.RestartRequested += (_, _) => restartRequested = true;
+
+        viewModel.SelectedAsrEngine = viewModel.AsrEngineOptions.Single(option => option.Value == "whisper");
+        await viewModel.SaveVoiceEngineCommand.ExecuteAsync(null);
+
+        Assert.True(restartRequested);
+        Assert.Contains("正在重启应用", viewModel.VoiceSettingsStatusMessage, StringComparison.Ordinal);
     });
 
     [Fact]

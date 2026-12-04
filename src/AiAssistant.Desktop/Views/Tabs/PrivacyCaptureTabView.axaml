@@ -41,7 +41,7 @@
       <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
         <StackPanel DataContext="{Binding Channels}" x:DataType="vm:PrivacyChannelViewModel" Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="证据通道" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="会议转录默认关闭，浏览器标签页上报默认开启；选择会被保存，重启后保留。被环境变量固定时开关只读，并在此说明由哪个变量控制。"
+          <TextBlock Text="会议转录默认关闭，浏览器标签页上报默认开启；选择会被保存，重启后保留。由部署配置固定时开关只读。"
                      TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <StackPanel Spacing="{DynamicResource SpacingSm}">
             <ToggleSwitch IsChecked="{Binding MeetingTranscriptionEnabled, Mode=OneWay}"
@@ -82,7 +82,7 @@
               Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasCapturePreferences}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="文件采集与节奏（高级）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="只采集下列目录中的文本/代码文件；留空表示不采集文件活动。白名单在重启应用后生效，采集节奏保存后立即生效。"
+          <TextBlock Text="只采集下列目录中的文本/代码文件；留空表示不采集文件活动。采集节奏保存后立即生效；白名单有变化时保存后会自动重启应用使其生效。"
                      TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <TextBlock Text="文件采集白名单（每行一个目录）" Classes="muted" />
           <TextBox Text="{Binding CaptureDirectoriesText, Mode=TwoWay}" AcceptsReturn="True" MinHeight="80" TextWrapping="NoWrap"

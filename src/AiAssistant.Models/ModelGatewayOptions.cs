@@ -9,8 +9,15 @@ namespace AiAssistant.Models;
 /// </summary>
 public sealed class ModelGatewayOptions
 {
-    public Uri BaseAddress { get; init; } = new(ModelDefaults.LocalBaseUrl);
-    public string ChatModel { get; init; } = ModelDefaults.ChatModel;
+    /// <summary>
+    /// Placeholder address for the rare caller that builds options without an endpoint. The
+    /// composition root always sets the address explicitly, and the UI shows an empty field for an
+    /// unconfigured installation, so this is never presented as a suggested value.
+    /// </summary>
+    public Uri BaseAddress { get; init; } = new(ModelDefaults.UnconfiguredPlaceholderBaseUrl);
+
+    /// <summary>No built-in default: a model nobody chose must not be reported as configured.</summary>
+    public string ChatModel { get; init; } = string.Empty;
 
     /// <summary>
     /// Whether the chat model may reason before answering. Translated to the OpenAI-compatible
@@ -22,7 +29,8 @@ public sealed class ModelGatewayOptions
     /// <summary>Optional reasoning effort (<c>low</c>/<c>medium</c>/<c>high</c>); ignored when <see cref="Think"/> is false.</summary>
     public string? ThinkingLevel { get; init; }
 
-    public string EmbeddingModel { get; init; } = ModelDefaults.EmbeddingModel;
+    /// <summary>No built-in default, matching <see cref="ChatModel"/>.</summary>
+    public string EmbeddingModel { get; init; } = string.Empty;
     public string? ApiKey { get; init; }
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(120);
     public bool AllowRemoteEndpoint { get; init; }
@@ -33,14 +41,14 @@ public sealed class ModelGatewayOptions
     public static ModelGatewayOptions FromEnvironment()
     {
         var baseUrl = Environment.GetEnvironmentVariable(EnvironmentNames.ModelBaseUrl);
-        var chatModel = Environment.GetEnvironmentVariable(EnvironmentNames.ChatModel) ?? ModelDefaults.ChatModel;
-        var embeddingModel = Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingModel) ?? ModelDefaults.EmbeddingModel;
+        var chatModel = Environment.GetEnvironmentVariable(EnvironmentNames.ChatModel) ?? string.Empty;
+        var embeddingModel = Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingModel) ?? string.Empty;
 
         return new ModelGatewayOptions
         {
-            BaseAddress = Uri.TryCreate(string.IsNullOrWhiteSpace(baseUrl) ? ModelDefaults.LocalBaseUrl : baseUrl, UriKind.Absolute, out var uri)
+            BaseAddress = Uri.TryCreate(string.IsNullOrWhiteSpace(baseUrl) ? ModelDefaults.UnconfiguredPlaceholderBaseUrl : baseUrl, UriKind.Absolute, out var uri)
                 ? uri
-                : new Uri(ModelDefaults.LocalBaseUrl),
+                : new Uri(ModelDefaults.UnconfiguredPlaceholderBaseUrl),
             ChatModel = chatModel,
             EmbeddingModel = embeddingModel,
             Think = string.Equals(

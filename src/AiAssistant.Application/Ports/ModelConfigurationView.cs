@@ -13,4 +13,10 @@ public sealed record ModelConfigurationView(
 
     /// <summary>True when a <c>models.json</c> was loaded, i.e. the values are file-backed.</summary>
     public bool FromFile { get; init; }
+
+    /// <summary>
+    /// False for a fresh installation: no file and no model variables, so the endpoints shown are
+    /// empty placeholders and the page must ask the user to choose a runtime instead of pre-filling one.
+    /// </summary>
+    public bool IsConfigured { get; init; } = true;
 }

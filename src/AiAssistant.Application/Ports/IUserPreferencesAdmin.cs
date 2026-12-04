@@ -15,7 +15,8 @@ public sealed record UserPreferencesSnapshot(
     bool RecordCommandAudio,
     string AsrEngine,
     string? WhisperModelPath,
-    int McpPort);
+    int McpPort,
+    bool VoiceEnabled = false);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -31,7 +32,8 @@ public sealed record UserPreferencesData(
     IReadOnlyList<string>? CaptureDirectories = null,
     int? CaptureIdleSeconds = null,
     int? CaptureMaxFrameSeconds = null,
-    int? McpPort = null);
+    int? McpPort = null,
+    bool? VoiceEnabled = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -72,6 +74,13 @@ public interface IUserPreferencesAdmin
         bool wakeChimeEnabled,
         bool recordCommandAudio,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Stores whether voice commands should be armed at startup, so the user does not have to flip
+    /// the switch again after every restart. The next start applies it; the caller also arms the
+    /// current session immediately.
+    /// </summary>
+    Task SetVoiceEnabledAsync(bool enabled, CancellationToken ct = default);
 
     /// <summary>
     /// Saves the ASR engine and optional Whisper model path. The change needs an application restart

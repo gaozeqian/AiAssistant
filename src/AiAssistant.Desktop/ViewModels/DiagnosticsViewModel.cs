@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
-using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -240,12 +239,15 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _mcpPortStatusMessage, value);
     }
 
-    /// <summary>True when <c>AIASSISTANT_MCP_ENABLED</c> pins the switch for this process.</summary>
+    /// <summary>True when the deployment pins the switch for this process.</summary>
     public bool McpLockedByEnvironment
     {
         get => _mcpLockedByEnvironment;
         private set => SetProperty(ref _mcpLockedByEnvironment, value);
     }
+
+    /// <summary>Raised when a saved setting only takes effect in a new process.</summary>
+    public event EventHandler? RestartRequested;
 
     /// <summary>Explains which source the effective port came from, replacing the old (wrong) caption.</summary>
     public string McpPortSourceText
@@ -502,13 +504,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         {
             await _userPreferences.SetMcpPortAsync(McpPort, CancellationToken.None);
             McpPort = _userPreferences.Current.McpPort;
-            var environmentPortWasSet = _mcp?.GetSnapshot() is { PortFromEnvironment: true };
-            McpPortStatusMessage = environmentPortWasSet
-                ? $"端口已保存，重启应用后生效；环境变量 {EnvironmentNames.McpPort} 仅作首次启动初值，此后不再生效。"
-                : "端口已保存，重启应用后生效。";
+            McpPortStatusMessage = "端口已保存，正在重启应用…";
             // The live options still describe the startup resolution, so state the post-save truth
             // instead of re-deriving from a snapshot that has not been rebuilt yet.
-            McpPortSourceText = $"端口已保存为 {McpPort}；重启后以界面保存值为准。";
+            McpPortSourceText = $"端口已保存为 {McpPort}。";
+            RestartRequested?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
@@ -519,16 +519,14 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Names the winning source for the effective MCP port. The old caption claimed the environment
-    /// variable always won at startup, which is the opposite of what the host resolves.
+    /// Describes whether the effective MCP port came from the page or from the deployment defaults.
+    /// Environment variable names stay out of the UI: they are an operator detail, not a user choice.
     /// </summary>
     private static string FormatMcpPortSource(LocalMcpSnapshot snapshot) => snapshot switch
     {
-        { PortFromUi: true, PortFromEnvironment: true } =>
-            $"端口来自界面保存值；已忽略环境变量 {EnvironmentNames.McpPort}（该变量仅作首次启动初值）。",
+        { PortFromUi: true, PortFromEnvironment: true } => "端口来自界面保存值；部署初值仅在首次启动时使用。",
         { PortFromUi: true } => "端口来自界面保存值。",
-        { PortFromEnvironment: true } =>
-            $"端口来自环境变量 {EnvironmentNames.McpPort}（首次启动初值）；在此保存后以界面值为准。",
+        { PortFromEnvironment: true } => "端口来自部署初值；在此保存后以界面值为准。",
         _ => "端口使用默认值 47831。"
     };
 

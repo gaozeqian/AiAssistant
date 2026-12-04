@@ -595,7 +595,7 @@ public sealed class AppRuntime : IAsyncDisposable
         return new RuntimeDiagnosticsSummary(
             CaptureCadenceText: cadence.Enabled
                 ? "事件驱动（无障碍文本优先，键鼠空闲后抑制截屏）"
-                : $"每次心跳都截屏（{EnvironmentNames.CaptureAccessibilityFirst}=false）",
+                : "每次心跳都截屏（无障碍优先已关闭）",
             DisplayBackendText: DescribeDisplayBackend(),
             AsrTuningText: voice is null
                 ? "语音未接入"
@@ -603,7 +603,7 @@ public sealed class AppRuntime : IAsyncDisposable
             AsrModelSourceText: string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable(EnvironmentNames.SherpaModelDir))
                 ? "自动解析：数据目录优先，其次随包目录"
-                : $"环境变量 {EnvironmentNames.SherpaModelDir} 指定");
+                : "由部署配置指定");
     }
 
     private string? DescribeDisplayBackend()
@@ -624,7 +624,7 @@ public sealed class AppRuntime : IAsyncDisposable
         {
             null => "未接入",
             { EnablePipeWire: true } => "可用",
-            _ => $"已禁用（{EnvironmentNames.WaylandPipeWire}=false）"
+            _ => "已禁用"
         };
 
         return $"{name} · PipeWire {pipeWireText} · {backend.Decision.Summary}";
@@ -656,7 +656,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<IVoiceSession>(),
                 _services.GetRequiredService<IVoiceCommandLog>(),
                 _services.GetRequiredService<ICommandAudioPlayer>(),
-                _services.GetRequiredService<IUserPreferencesAdmin>()),
+                _services.GetRequiredService<IUserPreferencesAdmin>(),
+                Services.Clock),
             _services.GetRequiredService<VoiceNavigationHub>(),
             new SearchViewModel(
                 _services.GetRequiredService<EvidenceSearchUseCase>(),

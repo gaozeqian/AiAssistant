@@ -17,7 +17,7 @@
 - **浏览器**：可选扩展上报标签页标题与去参数 URL（无痕与黑名单拒绝），补足浏览器内证据。
 - **存储**：SQLite3MC 加密库、系统密钥库、媒体 AES-GCM、`sqlite-vec` 向量索引与降级兜底。
 - **汇总**：每天 00:30 或启动时检查前一天；有活动才生成，日报生成后又有新活动会自动追加版本；时间可在界面调整。
-- **模型**：本机 / 内网 / 公网三档策略，统一走 OpenAI 兼容协议（默认对接本机 Ollama）；默认对话 `gemma4:12b`、embedding `embeddinggemma-2:740m`。
+- **模型**：本机 / 内网 / 公网三档策略，统一走 OpenAI 兼容协议；安装后不带任何默认模型，在诊断页填写来源、接口地址与模型名（本机 Ollama、LM Studio、vLLM 或云端均可）。
 - **语音**：唤醒词「你好时光」→ Paraformer ASR → 指令执行；MeloTTS 播报。可选会议转录（`AIASSISTANT_MEETING_TRANSCRIPTION=true`）把语音片段脱敏后写入证据库。
 - **导出**：日报、周报/区间报告、问答、诊断与模型基准统一支持 Markdown / SVG / PNG / PDF / JSON；数据备份为独立 ZIP。
 - **本地 MCP**：默认关闭的只读 Loopback 端点，Bearer 令牌 + Origin/Host 白名单 + 限流；同一监听器另有一个默认关闭的浏览器标签写入路由。

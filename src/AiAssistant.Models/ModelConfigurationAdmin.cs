@@ -36,22 +36,26 @@ public sealed class ModelConfigurationAdmin(
         get
         {
             var fromFile = File.Exists(_modelsConfigPath);
+            // An unconfigured installation keeps a placeholder address internally; showing it would
+            // suggest the user had chosen a runtime (and that the app expects one there).
+            var configured = _current.IsConfigured;
             return new ModelConfigurationView(
                 new ModelEndpointView(
-                    _current.Chat.BaseAddress.ToString(),
+                    configured ? _current.Chat.BaseAddress.ToString() : string.Empty,
                     _current.Chat.ChatModel,
                     _current.Chat.Tier.ToString(),
                     _current.Chat.Think,
                     _current.Chat.ThinkingLevel,
                     _current.Chat.ApiKeySecret),
                 new ModelEndpointView(
-                    _current.Embedding.BaseAddress.ToString(),
+                    configured ? _current.Embedding.BaseAddress.ToString() : string.Empty,
                     _current.Embedding.EmbeddingModel,
                     _current.Embedding.Tier.ToString(),
                     ApiKeySecret: _current.Embedding.ApiKeySecret))
             {
                 FromFile = fromFile,
-                FromEnvironment = !fromFile && ModelsConfigurationLoader.HasExplicitEnvironmentConfiguration
+                FromEnvironment = !fromFile && ModelsConfigurationLoader.HasExplicitEnvironmentConfiguration,
+                IsConfigured = configured
             };
         }
     }
@@ -196,10 +200,16 @@ public sealed class ModelConfigurationAdmin(
             throw new ModelConfigurationException($"{(isEmbedding ? "Embedding" : "对话")}模型名不能为空。");
         }
 
+        var role = isEmbedding ? "向量" : "对话";
+        if (string.IsNullOrWhiteSpace(view.BaseUrl))
+        {
+            throw new ModelConfigurationException($"请填写{role}模型的接口地址，例如本机运行时 http://127.0.0.1:11434。");
+        }
+
         if (!Uri.TryCreate(view.BaseUrl, UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https"))
         {
-            throw new ModelConfigurationException($"{(isEmbedding ? "Embedding" : "对话")} Base URL 必须是 http/https 地址。");
+            throw new ModelConfigurationException($"{role}模型的接口地址必须是 http/https 地址。");
         }
 
         if (tier == ModelEndpointTier.LocalOffline && !baseUri.IsLoopback)

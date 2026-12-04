@@ -16,7 +16,7 @@
 
 ### 桌面偏好
 
-`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、语音引擎/提示音/命令音频、本地 MCP 端口。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
+`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口。语音命令开关为 `true` 时应用启动即进入待唤醒状态，不需要每次重启后手动开启。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
 
 ## 2. 加密与保留
 
@@ -80,14 +80,14 @@ Schema 3 只保存当前在用的两个模型，二者完全独立（可同档�
 
 ## 4. 首次启动与模型默认值
 
-安装后不预置任何模型配置：`models.json` 不存在时应用以「未配置模型」状态启动，诊断页提示在「模型配置」中选择来源并填写模型名，评测、问答与日报降级而不是伪造结果。只有保存过一次模型配置，`<数据目录>/models.json` 才会出现。
+安装后不预置任何模型配置：`models.json` 不存在时应用以「未配置模型」状态启动，诊断页提示在「模型配置」中选择来源、填写接口地址与模型名，评测、问答与日报降级而不是伪造结果。界面不预填地址或模型名，也没有内置的默认模型名；只有保存过一次模型配置，`<数据目录>/models.json` 才会出现。
 
-| 用途 | 参考模型名（仅在显式启用环境变量配置时作为兜底） |
+| 用途 | 参考模型名（仅供参考，不是默认值） |
 |---|---|
 | 对话 | `gemma4:12b` |
 | Embedding | `embeddinggemma-2:740m`（768 维） |
 
-不写 `models.json` 时，设置 `AIASSISTANT_MODEL_BASE_URL`、`AIASSISTANT_CHAT_MODEL`、`AIASSISTANT_EMBEDDING_MODEL` 中任意一个即视为显式选择环境变量配置，未设置的项取上表参考值；三者都不设置则不启用任何模型。参考值定义在 `AiAssistant.Core.Configuration.ModelDefaults`。
+不写 `models.json` 时，设置 `AIASSISTANT_MODEL_BASE_URL`、`AIASSISTANT_CHAT_MODEL`、`AIASSISTANT_EMBEDDING_MODEL` 中的任意一个即视为显式选择环境变量配置；未设置的项保持为空，不会被替换成参考值。三者都不设置则不启用任何模型。
 
 ## 5. 语音模型解析
 
@@ -97,7 +97,7 @@ Schema 3 只保存当前在用的两个模型，二者完全独立（可同档�
 
 默认关闭；启用后只监听 `127.0.0.1:47831`，Bearer 令牌，四个只读工具。端口、限流与开关见 [environment-variables.md](environment-variables.md)。
 
-界面开关写入 `<数据目录>/local-mcp.json`，端口写入 `preferences.json`。显式设置 `AIASSISTANT_MCP_ENABLED` 时该变量固定开关状态、诊断页开关只读并显示变量名；`AIASSISTANT_MCP_PORT` 只作首次启动初值，界面保存过端口后不再生效。
+界面开关写入 `<数据目录>/local-mcp.json`，端口写入 `preferences.json`。显式设置 `AIASSISTANT_MCP_ENABLED` 时该变量固定开关状态、诊断页开关只读（页面不显示变量名，只说明由部署配置固定）；`AIASSISTANT_MCP_PORT` 只作首次启动初值，界面保存过端口后不再生效。
 
 ## 7. 产物目录
 

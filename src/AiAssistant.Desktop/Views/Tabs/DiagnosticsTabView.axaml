@@ -76,7 +76,7 @@
               IsVisible="{Binding HasRuntimeStatus}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="运行环境（只读）" FontWeight="SemiBold" />
-          <TextBlock Text="以下状态由环境变量或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
+          <TextBlock Text="以下状态由部署配置或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto"
                 ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingXs}">
@@ -101,11 +101,8 @@
           <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding ModelConfig.HasModelConfiguration}">
             <StackPanel Spacing="{DynamicResource SpacingSm}">
               <TextBlock Text="模型配置" FontWeight="SemiBold" />
-              <TextBlock Text="对话与向量模型各自独立配置来源、地址、模型名与接口密钥，保存后重启应用生效。"
+              <TextBlock Text="对话与向量模型各自独立配置来源、地址、模型名与接口密钥。保存后应用会自动重启。"
                          FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding ModelConfig.ModelConfigSourceText}"
-                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap"
-                         automation:AutomationProperties.Name="模型配置来源" />
 
               <TextBlock Text="对话模型" FontWeight="SemiBold" />
               <!-- 标签列固定 96：之前用 *,* 时标签与输入之间空出 400px，扫读时对不上。 -->
@@ -121,10 +118,10 @@
                   </ComboBox.ItemTemplate>
                 </ComboBox>
                 <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.ChatModel}" PlaceholderText="例如 gemma4:12b"
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.ChatModel}" PlaceholderText="例如 gemma4:12b（本机）或 gpt-4o-mini（云端）"
                          automation:AutomationProperties.Name="对话模型名" />
                 <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.ChatBaseUrl}" PlaceholderText="http://127.0.0.1:11434"
+                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.ChatBaseUrl}" PlaceholderText="例如 http://127.0.0.1:11434 或 https://api.example.com"
                          automation:AutomationProperties.Name="对话模型接口地址" />
                 <TextBlock Grid.Row="3" Text="允许思考" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
                 <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding ModelConfig.ChatThink}" Content="启用推理（thinking）"
@@ -165,10 +162,10 @@
                   </ComboBox.ItemTemplate>
                 </ComboBox>
                 <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingModel}" PlaceholderText="例如 embeddinggemma-2:740m"
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingModel}" PlaceholderText="例如 embeddinggemma-2:740m 或 text-embedding-3-small"
                          automation:AutomationProperties.Name="向量模型名" />
                 <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingBaseUrl}" PlaceholderText="http://127.0.0.1:11434"
+                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingBaseUrl}" PlaceholderText="例如 http://127.0.0.1:11434 或 https://api.example.com"
                          automation:AutomationProperties.Name="向量模型接口地址" />
                 <TextBlock Grid.Row="3" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
                 <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingApiKey}" PasswordChar="●"
@@ -200,15 +197,16 @@
                         OnContent="已启用" OffContent="已关闭"
                         automation:AutomationProperties.Name="启用本地 MCP" />
           <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Text="未设置 AIASSISTANT_MCP_ENABLED 时，开关会保存并在重启后保留；该变量存在时开关只读，由变量决定开关状态。"
-                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="当前状态由部署配置固定，无法在此修改。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     IsVisible="{Binding McpLockedByEnvironment}" />
           <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
-            <TextBlock Text="端口（修改后重启应用生效）" Classes="muted" />
+            <TextBlock Text="端口" Classes="muted" />
             <Grid ColumnDefinitions="140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
               <NumericUpDown Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
                              automation:AutomationProperties.Name="本地 MCP 端口" />
-              <Button Grid.Column="1" Classes="secondary" Content="保存端口" Command="{Binding SaveMcpPortCommand}"
-                      automation:AutomationProperties.Name="保存本地 MCP 端口" />
+              <Button Grid.Column="1" Classes="secondary" Content="保存并重启" Command="{Binding SaveMcpPortCommand}"
+                      automation:AutomationProperties.Name="保存本地 MCP 端口并重启" />
             </Grid>
             <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />

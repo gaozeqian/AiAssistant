@@ -1,5 +1,4 @@
 using AiAssistant.Application.Ports;
-using AiAssistant.Core.Configuration;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -11,8 +10,10 @@ namespace AiAssistant.Desktop.ViewModels;
 /// </summary>
 public sealed class ModelConfigurationEditorViewModel : ObservableObject
 {
+    private const string UnconfiguredStatus = "尚未配置模型：选择来源，填写接口地址与模型名后保存。";
+
     private readonly IModelConfigurationAdmin? _modelConfiguration;
-    private string _chatBaseUrl = ModelDefaults.LocalBaseUrl;
+    private string _chatBaseUrl = string.Empty;
     private string _chatModel = string.Empty;
     private ModelTierOption _chatTier = new("LocalOffline", "本机");
     private bool _chatThink;
@@ -20,15 +21,13 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
     private string _chatApiKey = string.Empty;
     private bool _clearChatApiKey;
     private string? _chatApiKeySecret;
-    private string _embeddingBaseUrl = ModelDefaults.LocalBaseUrl;
+    private string _embeddingBaseUrl = string.Empty;
     private string _embeddingModel = string.Empty;
     private ModelTierOption _embeddingTier = new("LocalOffline", "本机");
     private string _embeddingApiKey = string.Empty;
     private bool _clearEmbeddingApiKey;
     private string? _embeddingApiKeySecret;
-    private string _modelConfigStatus = "保存后需重启应用生效。";
-    private bool _configFromEnvironment;
-    private bool _configFromFile;
+    private string _modelConfigStatus = UnconfiguredStatus;
 
     public ModelConfigurationEditorViewModel(IModelConfigurationAdmin? modelConfiguration)
     {
@@ -36,8 +35,6 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
         if (modelConfiguration is not null)
         {
             var view = modelConfiguration.Current;
-            _configFromEnvironment = view.FromEnvironment;
-            _configFromFile = view.FromFile;
             _chatBaseUrl = view.Chat.BaseUrl;
             _chatModel = view.Chat.Model;
             _chatTier = TierOptions.First(option => option.Value == view.Chat.Tier);
@@ -50,6 +47,9 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
             _embeddingModel = view.Embedding.Model;
             _embeddingTier = TierOptions.First(option => option.Value == view.Embedding.Tier);
             _embeddingApiKeySecret = view.Embedding.ApiKeySecret;
+            // The page only states what the user has to do; where the values came from (file or
+            // environment) is an implementation detail nobody configuring a model cares about.
+            _modelConfigStatus = view.IsConfigured ? "保存后应用会自动重启以生效。" : UnconfiguredStatus;
         }
 
         SaveModelConfigurationCommand = new AsyncRelayCommand(SaveAsync);
@@ -176,47 +176,24 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
         private set => SetProperty(ref _modelConfigStatus, value);
     }
 
-    /// <summary>
-    /// Names where the displayed endpoints came from. Without this the user cannot tell that an
-    /// environment-only configuration stops applying the moment they press 保存.
-    /// </summary>
-    public string ModelConfigSourceText
-    {
-        get
-        {
-            if (_modelConfiguration is null)
-            {
-                return string.Empty;
-            }
-
-            if (_configFromEnvironment)
-            {
-                return $"当前值来自环境变量 {EnvironmentNames.ModelBaseUrl} / {EnvironmentNames.ChatModel} / "
-                    + $"{EnvironmentNames.EmbeddingModel}；保存后写入 models.json，环境变量不再参与。";
-            }
-
-            return _configFromFile ? "当前值来自 models.json。" : "尚未配置模型：选择来源并填写模型名后保存。";
-        }
-    }
-
     public IAsyncRelayCommand SaveModelConfigurationCommand { get; }
 
     /// <summary>
-    /// Switching tiers should not leave a loopback address on a remote tier (or an https address on
-    /// the local tier); only the obvious placeholder cases are rewritten, a real user URL is kept.
+    /// Switching tiers must not leave an address that the chosen tier rejects (a loopback address on
+    /// a remote tier, or an https address on the local tier). The field is cleared to the placeholder
+    /// instead of being filled with a runtime the user may not have installed.
     /// </summary>
     private static string SuggestBaseUrl(string tier, string current)
     {
-        var isEmpty = string.IsNullOrWhiteSpace(current);
-        if (tier != "LocalOffline")
+        if (string.IsNullOrWhiteSpace(current))
         {
-            var isLoopback = Uri.TryCreate(current, UriKind.Absolute, out var uri) && uri.IsLoopback;
-            return isEmpty || isLoopback ? "https://" : current;
+            return current;
         }
 
-        var isHttps = Uri.TryCreate(current, UriKind.Absolute, out var httpsUri) &&
-                      httpsUri.Scheme == Uri.UriSchemeHttps;
-        return isEmpty || isHttps ? ModelDefaults.LocalBaseUrl : current;
+        var isLoopback = Uri.TryCreate(current, UriKind.Absolute, out var uri) && uri.IsLoopback;
+        return tier == "LocalOffline"
+            ? isLoopback ? current : string.Empty
+            : isLoopback ? string.Empty : current;
     }
 
     private async Task SaveAsync()
@@ -256,11 +233,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
             ClearEmbeddingApiKey = false;
             _chatApiKeySecret = _modelConfiguration.Current.Chat.ApiKeySecret;
             _embeddingApiKeySecret = _modelConfiguration.Current.Embedding.ApiKeySecret;
-            _configFromEnvironment = false;
-            _configFromFile = true;
             OnPropertyChanged(nameof(ChatApiKeyHint));
             OnPropertyChanged(nameof(EmbeddingApiKeyHint));
-            OnPropertyChanged(nameof(ModelConfigSourceText));
             ModelConfigStatus = "已保存模型配置，正在重启应用…";
             RestartRequested?.Invoke();
         }

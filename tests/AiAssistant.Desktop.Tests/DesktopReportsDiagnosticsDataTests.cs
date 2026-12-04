@@ -926,23 +926,36 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public void ModelConfigEditor_SwitchingTierReplacesLoopbackPlaceholder()
+    public void ModelConfigEditor_SwitchingTierClearsAnAddressTheTierRejects()
     {
         var editor = new ModelConfigurationEditorViewModel(new RecordingModelConfigurationAdmin());
         Assert.Equal("http://127.0.0.1:11434", editor.ChatBaseUrl);
 
-        // Local → public must not keep a loopback address on a remote tier.
+        // Local → public must not keep a loopback address on a remote tier; the field is cleared
+        // instead of being filled with a runtime the user may not have installed.
         editor.ChatTier = editor.TierOptions.First(option => option.Value == "PublicCloud");
-        Assert.Equal("https://", editor.ChatBaseUrl);
+        Assert.Equal(string.Empty, editor.ChatBaseUrl);
 
         // A real user URL survives tier switches.
         editor.ChatBaseUrl = "https://api.deepseek.com";
         editor.ChatTier = editor.TierOptions.First(option => option.Value == "CorporateIntranet");
         Assert.Equal("https://api.deepseek.com", editor.ChatBaseUrl);
 
-        // Remote → local restores the Ollama default instead of keeping an https address.
+        // Remote → local clears the https address rather than substituting a default.
         editor.ChatTier = editor.TierOptions.First(option => option.Value == "LocalOffline");
-        Assert.Equal("http://127.0.0.1:11434", editor.ChatBaseUrl);
+        Assert.Equal(string.Empty, editor.ChatBaseUrl);
+    }
+
+    [Fact]
+    public void ModelConfigEditor_FreshInstall_ShowsNoPrefilledAddress()
+    {
+        var editor = new ModelConfigurationEditorViewModel(new UnconfiguredModelConfigurationAdmin());
+
+        Assert.Equal(string.Empty, editor.ChatBaseUrl);
+        Assert.Equal(string.Empty, editor.EmbeddingBaseUrl);
+        Assert.Contains("尚未配置模型", editor.ModelConfigStatus, StringComparison.Ordinal);
+        // The source of the values is not user-facing information any more.
+        Assert.DoesNotContain("models.json", editor.ModelConfigStatus, StringComparison.Ordinal);
     }
 
     private sealed class RecordingModelConfigurationAdmin : IModelConfigurationAdmin
@@ -971,6 +984,19 @@ public sealed partial class DesktopViewModelTests
 
             return Task.CompletedTask;
         }
+    }
+
+    /// <summary>Mirrors a fresh installation: no models.json, no model variables, empty endpoints.</summary>
+    private sealed class UnconfiguredModelConfigurationAdmin : IModelConfigurationAdmin
+    {
+        public ModelConfigurationView Current => new(
+            new ModelEndpointView(string.Empty, string.Empty, "LocalOffline"),
+            new ModelEndpointView(string.Empty, string.Empty, "LocalOffline"))
+        {
+            IsConfigured = false
+        };
+
+        public Task SaveAsync(ModelConfigurationView update, CancellationToken ct) => Task.CompletedTask;
     }
 
     private sealed class RecordingScheduleSettingsStore(ReportScheduleSettings initial) : IReportScheduleSettingsStore

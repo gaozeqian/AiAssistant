@@ -21,7 +21,9 @@ internal sealed record ModelsFileDocument
 internal sealed record ModelEndpointDocument
 {
     public string Tier { get; init; } = "LocalOffline";
-    public string BaseUrl { get; init; } = ModelDefaults.LocalBaseUrl;
+
+    /// <summary>No baked-in address: a file that omits it fails instead of pointing at a runtime nobody chose.</summary>
+    public string BaseUrl { get; init; } = string.Empty;
 
     /// <summary>No baked-in default: a file that omits the model fails instead of naming a model nobody chose.</summary>
     public string Model { get; init; } = string.Empty;
@@ -53,8 +55,8 @@ internal sealed record ModelsFileDocumentV1
 internal sealed record EmbeddingEndpointDocumentV1
 {
     public string Tier { get; init; } = "LocalOffline";
-    public string BaseUrl { get; init; } = ModelDefaults.LocalBaseUrl;
-    public string Model { get; init; } = ModelDefaults.EmbeddingModel;
+    public string BaseUrl { get; init; } = string.Empty;
+    public string Model { get; init; } = string.Empty;
     public int TimeoutSeconds { get; init; } = 120;
     public string? ApiKeySecret { get; init; }
     public bool AllowRemoteEndpoint { get; init; }
@@ -72,9 +74,9 @@ internal sealed record ModelPolicyDocumentV1
 internal sealed record ModelEndpointDocumentV1
 {
     public string Tier { get; init; } = "LocalOffline";
-    public string BaseUrl { get; init; } = ModelDefaults.LocalBaseUrl;
-    public string ChatModel { get; init; } = ModelDefaults.ChatModel;
-    public string EmbeddingModel { get; init; } = ModelDefaults.EmbeddingModel;
+    public string BaseUrl { get; init; } = string.Empty;
+    public string ChatModel { get; init; } = string.Empty;
+    public string EmbeddingModel { get; init; } = string.Empty;
     public int TimeoutSeconds { get; init; } = 120;
     public string? ApiKeySecret { get; init; }
     public string? ClientCertificatePath { get; init; }
@@ -122,7 +124,15 @@ public sealed record ModelsConfiguration(
     int SchemaVersion,
     ModelPolicy Policy,
     ModelEndpointSettings Chat,
-    ModelEndpointSettings Embedding);
+    ModelEndpointSettings Embedding)
+{
+    /// <summary>
+    /// False when neither <c>models.json</c> nor the <c>AIASSISTANT_MODEL_*</c> variables configured a
+    /// model. The endpoints then carry placeholder values that the desktop must not present as a
+    /// suggested configuration.
+    /// </summary>
+    public bool IsConfigured { get; init; } = true;
+}
 
 public interface IModelSecretResolver
 {
@@ -249,12 +259,15 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         return new ModelsConfiguration(1, policy, chat, embedding);
     }
 
-    /// <summary>Schema 3 without an embedding document: same endpoint, default embedding model.</summary>
+    /// <summary>
+    /// Schema 3 without an embedding document: same endpoint, no model. Naming a default embedding
+    /// model here made the app point at a model the user had never installed.
+    /// </summary>
     private static ModelEndpointSettings DeriveEmbeddingFromChat(ModelEndpointSettings chat) =>
         chat with
         {
             ChatModel = string.Empty,
-            EmbeddingModel = ModelDefaults.EmbeddingModel,
+            EmbeddingModel = string.Empty,
             Think = false,
             ThinkingLevel = null
         };
@@ -508,12 +521,16 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.ChatModel)) ||
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingModel));
 
-    /// <summary>Nothing configured: the loopback endpoint stays as a placeholder, both models are empty.</summary>
+    /// <summary>
+    /// Nothing configured: both models are empty and the address is an internal placeholder that the
+    /// desktop renders as an empty field. <see cref="ModelsConfiguration.IsConfigured"/> is false so
+    /// callers can tell "not configured" apart from a real endpoint.
+    /// </summary>
     private static ModelsConfiguration CreateUnconfigured()
     {
         var endpoint = new ModelEndpointSettings(
             ModelEndpointTier.LocalOffline,
-            new Uri(ModelDefaults.LocalBaseUrl),
+            new Uri(ModelDefaults.UnconfiguredPlaceholderBaseUrl),
             string.Empty,
             string.Empty,
             TimeSpan.FromSeconds(120),
@@ -533,7 +550,10 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
                 AllowLocalFallback: false,
                 RequirePublicCloudConsent: true),
             endpoint,
-            endpoint);
+            endpoint)
+        {
+            IsConfigured = false
+        };
     }
 
     private static ModelsConfiguration CreateEnvironmentFallback()
