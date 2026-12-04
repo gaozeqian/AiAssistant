@@ -337,6 +337,81 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
+    public async Task CapabilityProber_FailedProbeStopsBeingCachedAfterTheShortRetryWindow()
+    {
+        var handler = new FailingCapabilityHandler();
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.LocalOffline,
+            new Uri("http://127.0.0.1:11434"),
+            "gemma4:12b",
+            string.Empty,
+            TimeSpan.FromSeconds(5),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false);
+        var clock = new FakeClock();
+        var cache = new ModelCapabilityCache(Path.Combine(_tempRoot, "retry-capabilities.json"));
+        using (cache)
+        using (var prober = new ModelCapabilityProber(
+                   [new ModelProbeTarget(ModelEndpointRole.Chat, endpoint)],
+                   cache,
+                   NullLogger<ModelCapabilityProber>.Instance,
+                   _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress },
+                   clock))
+        {
+            Assert.False(Assert.Single(await prober.ProbeAllAsync(forceRefresh: false, CancellationToken.None)).ChatAvailable);
+
+            // A failure the page just measured stays visible; it is not silently dropped.
+            Assert.False(Assert.Single(await prober.GetCachedAsync(CancellationToken.None)).ChatAvailable);
+
+            // A cold model that lost the loading race must not read as "不可用" for a whole day:
+            // once the short window passes the entry is stale again, so the next page refresh
+            // asks for a probe (this is the retry the UI relies on).
+            clock.Advance(TimeSpan.FromMinutes(5));
+            Assert.Empty(await prober.GetCachedAsync(CancellationToken.None));
+        }
+    }
+
+    [Fact]
+    public async Task CapabilityProber_MeasuresEveryCapabilityEvenWhenChatFails()
+    {
+        var handler = new FailingCapabilityHandler();
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.LocalOffline,
+            new Uri("http://127.0.0.1:11434"),
+            "gemma4:12b",
+            string.Empty,
+            TimeSpan.FromSeconds(5),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false);
+        var cache = new ModelCapabilityCache(Path.Combine(_tempRoot, "independent-capabilities.json"));
+        using (cache)
+        using (var prober = new ModelCapabilityProber(
+                   [new ModelProbeTarget(ModelEndpointRole.Chat, endpoint)],
+                   cache,
+                   NullLogger<ModelCapabilityProber>.Instance,
+                   _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress }))
+        {
+            var probe = Assert.Single(await prober.ProbeAllAsync(forceRefresh: false, CancellationToken.None));
+
+            Assert.False(probe.ChatAvailable);
+            Assert.False(probe.StreamingAvailable);
+            // A chat-only failure used to short-circuit the other three into false without asking:
+            // one request instead of four hid a tool-capable endpoint behind a broken chat probe.
+            Assert.Equal(4, handler.RequestCount);
+        }
+    }
+
+    [Fact]
     public async Task ModelsConfiguration_MissingFile_StartsWithoutAnyDefaultModel()
     {
         // A fresh installation ships no model: the built-in default must not be reported as configured.
@@ -745,6 +820,20 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
             Task.FromException<ModelEmbeddingResult>(new ModelGatewayException("endpoint offline"));
         public Task<ModelCapabilitySnapshot> ProbeAsync(CancellationToken ct) =>
             Task.FromResult(new ModelCapabilitySnapshot(false, false, null, "offline", ModelEndpointTier.LocalOffline, "offline"));
+    }
+
+    private sealed class FailingCapabilityHandler : HttpMessageHandler
+    {
+        private int _requestCount;
+        public int RequestCount => _requestCount;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requestCount);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        }
     }
 
     private sealed class CapabilityHandler : HttpMessageHandler

@@ -19,6 +19,8 @@ public interface IModelCapabilityProber
 
     /// <summary>
     /// Starts one background probe when the cache is missing or stale for any configured endpoint.
+    /// An unusable result counts as stale after a few minutes, so a probe that lost a cold model's
+    /// loading race retries on its own instead of reporting "不可用" until the cache expires.
     /// Returns immediately: a cold local model needs seconds per request.
     /// </summary>
     void RequestProbe();

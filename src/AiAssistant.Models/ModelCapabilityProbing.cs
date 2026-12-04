@@ -88,19 +88,34 @@ public sealed class ModelCapabilityCache(string filePath) : IDisposable
 
 /// <summary>
 /// Active capability probing for chat, streaming, embeddings, structured JSON and tool calling.
-/// Results are metadata-only and cached for 24 hours. One probe is a real generation, so a cold
-/// local model needs ~10s per request: callers read the cache and ask for a background sweep
+/// Results are metadata-only. A usable measurement is trusted for 24 hours; an unusable one only for
+/// a few minutes, because probing is a real generation and a cold local model needs longer than any
+/// single request budget to load its weights. Callers read the cache and ask for a background sweep
 /// instead of awaiting the network on the UI path.
 /// </summary>
 public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
 {
+    /// <summary>How long a set of measured capabilities is trusted.</summary>
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(24);
 
-    /// <summary>A single request ceiling: one hung endpoint must not consume the whole sweep.</summary>
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>
+    /// How long an unusable result is trusted. One cold-model timeout used to be cached for a full
+    /// day, so the diagnostics page kept reporting "不可用" while the model answered normally; the
+    /// short window lets the next page refresh retry instead of waiting for the cache to expire.
+    /// </summary>
+    private static readonly TimeSpan FailureCacheTtl = TimeSpan.FromMinutes(3);
 
-    /// <summary>Sweep ceiling: five chat probes plus embeddings, cold model included.</summary>
-    private static readonly TimeSpan BackgroundProbeTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// Per-request floor: a cold local model spends this much time loading weights before it answers,
+    /// so a smaller configured timeout must not turn every probe into a guaranteed failure.
+    /// </summary>
+    private static readonly TimeSpan MinimumRequestTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>Per-request ceiling: one pathological endpoint must not stall the whole sweep.</summary>
+    private static readonly TimeSpan MaximumRequestTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>Headroom on top of the summed request budgets so the last request can still finish.</summary>
+    private static readonly TimeSpan SweepSlack = TimeSpan.FromSeconds(30);
 
     private static readonly string[] EmbeddingProbeInput = ["capability probe"];
     private readonly ModelProbeTarget[] _targets;
@@ -111,6 +126,9 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
     // Cancelled on dispose so a running background sweep stops instead of hitting disposed clients.
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<ModelEndpointRole, HttpClient> _clients = [];
+    // Built from the requests the sweep will actually issue: a hard-coded ceiling either cut a cold
+    // model off mid-load or outlived a hung endpoint.
+    private readonly TimeSpan _sweepTimeout;
     private Task? _backgroundProbe;
     private bool _disposed;
 
@@ -132,6 +150,10 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
             // Keyed by role: chat and embedding may share a tier but never an HttpClient.
             _clients[target.Role] = (clientFactory ?? ModelHttpClientFactory.Create)(target.Endpoint);
         }
+
+        _sweepTimeout = TimeSpan.FromSeconds(
+            _targets.Sum(target => RequestBudget(target.Endpoint).TotalSeconds * RequestCount(target)) +
+            SweepSlack.TotalSeconds);
     }
 
     public int ConfiguredEndpointCount => _targets.Length;
@@ -220,7 +242,7 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
     private async Task ProbeInBackgroundAsync(CancellationToken lifetimeToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
-        cts.CancelAfter(BackgroundProbeTimeout);
+        cts.CancelAfter(_sweepTimeout);
         try
         {
             var results = await ProbeCoreAsync(forceRefresh: false, cts.Token);
@@ -230,7 +252,7 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         {
             _logger.LogInformation(
                 "Model capability probe stopped after {Timeout}; endpoints already probed stay cached.",
-                BackgroundProbeTimeout);
+                _sweepTimeout);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -273,7 +295,17 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         return results;
     }
 
-    private bool IsFresh(DetailedEndpointProbe probe) => _clock.UtcNow - probe.ProbedAtUtc < CacheTtl;
+    /// <summary>
+    /// A measured capability set is trusted for a day, a failed one only for minutes: an endpoint that
+    /// timed out while loading is very likely usable right after, and re-probing is the only way the
+    /// diagnostics page leaves the "不可用" state without the user clearing the cache.
+    /// </summary>
+    private bool IsFresh(DetailedEndpointProbe probe) =>
+        _clock.UtcNow - probe.ProbedAtUtc < (IsUsable(probe) ? CacheTtl : FailureCacheTtl);
+
+    /// <summary>The capability the endpoint exists for; that is the flag the retry window is about.</summary>
+    private static bool IsUsable(DetailedEndpointProbe probe) =>
+        probe.Role == ModelEndpointRole.Embedding ? probe.EmbeddingsAvailable : probe.ChatAvailable;
 
     private static bool IsSameEndpoint(DetailedEndpointProbe probe, ModelProbeTarget target) =>
         probe.Role == target.Role &&
@@ -302,21 +334,58 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         probe.ProbedAtUtc);
 
     /// <summary>
-    /// Runs one probe under its own deadline. The caller's token still wins, so a cancelled sweep
-    /// stops immediately, while a single slow or hung request only costs its own budget.
+    /// Result of one HTTP probe: the flag plus a short reason. The reason is logged, never returned
+    /// to callers, and never contains a response body, a prompt or a key.
     /// </summary>
-    private static async Task<bool> RunAsync(Func<CancellationToken, Task<bool>> probe, CancellationToken ct)
+    private readonly record struct ProbeAttempt(bool Available, string Reason)
     {
+        public static ProbeAttempt Success => new(true, string.Empty);
+
+        public static ProbeAttempt Failure(string reason) => new(false, reason);
+    }
+
+    /// <summary>
+    /// Runs one probe under the endpoint's own budget. The caller's token still wins, so a cancelled
+    /// sweep stops immediately, while a single slow or hung request only costs its own budget.
+    /// </summary>
+    private async Task<bool> RunAsync(
+        ModelProbeTarget target,
+        string capability,
+        Func<CancellationToken, Task<ProbeAttempt>> probe,
+        CancellationToken ct)
+    {
+        var budget = RequestBudget(target.Endpoint);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(RequestTimeout);
+        timeout.CancelAfter(budget);
+        ProbeAttempt attempt;
         try
         {
-            return await probe(timeout.Token);
+            attempt = await probe(timeout.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            // A cold local model can outlive even its configured timeout. Keep the reason: a bare
+            // false left "不可用" with nothing to tell a timeout apart from an auth failure.
+            _logger.LogWarning(
+                "Model capability probe {Capability} for {Role} {Tier} got no answer within {Budget}.",
+                capability,
+                target.Role,
+                target.Endpoint.Tier,
+                budget);
             return false;
         }
+
+        if (!attempt.Available)
+        {
+            _logger.LogInformation(
+                "Model capability probe {Capability} for {Role} {Tier} unavailable: {Reason}.",
+                capability,
+                target.Role,
+                target.Endpoint.Tier,
+                attempt.Reason);
+        }
+
+        return attempt.Available;
     }
 
     private async Task<DetailedEndpointProbe> ProbeEndpointAsync(ModelProbeTarget target, CancellationToken ct)
@@ -324,21 +393,36 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         var endpoint = target.Endpoint;
         var client = _clients[target.Role];
         var isEmbeddingEndpoint = target.Role == ModelEndpointRole.Embedding;
-        var chat = !isEmbeddingEndpoint && await RunAsync(token => TryChatAsync(client, endpoint, token), ct);
-        var streaming = chat && await RunAsync(token => TryStreamingAsync(client, endpoint, token), ct);
+        // Each capability is measured on its own: chaining them behind the chat flag reported
+        // streaming, structured output and tools as unavailable without ever asking the endpoint.
+        var chat = !isEmbeddingEndpoint &&
+                   await RunAsync(target, "chat", token => TryChatAsync(client, endpoint, token), ct);
+        var streaming = !isEmbeddingEndpoint &&
+                        await RunAsync(target, "streaming", token => TryStreamingAsync(client, endpoint, token), ct);
         // A chat endpoint only owns a vector model in legacy layouts; otherwise the embedding
         // endpoint reports it and probing it here would just cache a 400.
         var embeddings = !string.IsNullOrWhiteSpace(endpoint.EmbeddingModel) &&
-                         await RunAsync(token => TryEmbeddingsAsync(client, endpoint, token), ct);
-        var structured = chat && await RunAsync(token => TryStructuredAsync(client, endpoint, token), ct);
-        var tools = chat && await RunAsync(token => TryToolsAsync(client, endpoint, token), ct);
+                         await RunAsync(target, "embeddings", token => TryEmbeddingsAsync(client, endpoint, token), ct);
+        var structured = !isEmbeddingEndpoint &&
+                         await RunAsync(target, "structured output", token => TryStructuredAsync(client, endpoint, token), ct);
+        var tools = !isEmbeddingEndpoint &&
+                    await RunAsync(target, "tool calling", token => TryToolsAsync(client, endpoint, token), ct);
         // Diagnostic is a short human-readable note only; the capability flags are surfaced
         // separately by the caller, so no boolean dump is duplicated here.
         var diagnostic = isEmbeddingEndpoint
             ? (embeddings ? string.Empty : "端点或向量模型不可用")
             : (chat ? string.Empty : "端点或对话模型不可用");
 
-        _logger.LogInformation("Model capability probe {Role} {Tier}: {Diagnostic}", target.Role, endpoint.Tier, diagnostic);
+        _logger.LogInformation(
+            "Model capability probe {Role} {Tier}: chat={Chat} streaming={Streaming} embeddings={Embeddings} json={Structured} tools={Tools} {Diagnostic}",
+            target.Role,
+            endpoint.Tier,
+            chat,
+            streaming,
+            embeddings,
+            structured,
+            tools,
+            diagnostic);
         return new DetailedEndpointProbe(
             target.Role,
             endpoint.Tier,
@@ -354,7 +438,10 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
             _clock.UtcNow);
     }
 
-    private static async Task<bool> TryChatAsync(HttpClient client, ModelEndpointSettings endpoint, CancellationToken ct)
+    private static async Task<ProbeAttempt> TryChatAsync(
+        HttpClient client,
+        ModelEndpointSettings endpoint,
+        CancellationToken ct)
     {
         try
         {
@@ -362,15 +449,18 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
                 ChatPath,
                 BuildChatPayload(endpoint, "只回复 OK", stream: false, json: false, tools: false),
                 ct);
-            return response.IsSuccessStatusCode;
+            return Classify(response, "对话请求");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return ProbeAttempt.Failure(Describe(ex));
         }
     }
 
-    private static async Task<bool> TryStreamingAsync(HttpClient client, ModelEndpointSettings endpoint, CancellationToken ct)
+    private static async Task<ProbeAttempt> TryStreamingAsync(
+        HttpClient client,
+        ModelEndpointSettings endpoint,
+        CancellationToken ct)
     {
         try
         {
@@ -381,21 +471,26 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return ProbeAttempt.Failure($"流式请求返回 HTTP {(int)response.StatusCode}");
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var reader = new StreamReader(stream);
             var line = await reader.ReadLineAsync(ct);
-            return !string.IsNullOrWhiteSpace(line);
+            return string.IsNullOrWhiteSpace(line)
+                ? ProbeAttempt.Failure("流式响应首行为空")
+                : ProbeAttempt.Success;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return ProbeAttempt.Failure(Describe(ex));
         }
     }
 
-    private static async Task<bool> TryEmbeddingsAsync(HttpClient client, ModelEndpointSettings endpoint, CancellationToken ct)
+    private static async Task<ProbeAttempt> TryEmbeddingsAsync(
+        HttpClient client,
+        ModelEndpointSettings endpoint,
+        CancellationToken ct)
     {
         try
         {
@@ -405,20 +500,25 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
                 ct);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return ProbeAttempt.Failure($"向量请求返回 HTTP {(int)response.StatusCode}");
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-            return document.RootElement.TryGetProperty("data", out _);
+            return document.RootElement.TryGetProperty("data", out _)
+                ? ProbeAttempt.Success
+                : ProbeAttempt.Failure("向量响应缺少 data 字段");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return ProbeAttempt.Failure(Describe(ex));
         }
     }
 
-    private static async Task<bool> TryStructuredAsync(HttpClient client, ModelEndpointSettings endpoint, CancellationToken ct)
+    private static async Task<ProbeAttempt> TryStructuredAsync(
+        HttpClient client,
+        ModelEndpointSettings endpoint,
+        CancellationToken ct)
     {
         try
         {
@@ -428,20 +528,31 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
                 ct);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return ProbeAttempt.Failure($"结构化请求返回 HTTP {(int)response.StatusCode}");
             }
 
             var text = await ExtractContentAsync(response, ct);
-            using var _ = JsonDocument.Parse(text);
-            return true;
+            try
+            {
+                using var _ = JsonDocument.Parse(text);
+            }
+            catch (JsonException)
+            {
+                return ProbeAttempt.Failure("结构化输出不是合法 JSON");
+            }
+
+            return ProbeAttempt.Success;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return ProbeAttempt.Failure(Describe(ex));
         }
     }
 
-    private static async Task<bool> TryToolsAsync(HttpClient client, ModelEndpointSettings endpoint, CancellationToken ct)
+    private static async Task<ProbeAttempt> TryToolsAsync(
+        HttpClient client,
+        ModelEndpointSettings endpoint,
+        CancellationToken ct)
     {
         try
         {
@@ -451,18 +562,44 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
                 ct);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return ProbeAttempt.Failure($"工具请求返回 HTTP {(int)response.StatusCode}");
             }
 
             var body = await response.Content.ReadAsStringAsync(ct);
-            return body.Contains("\"tool_calls\"", StringComparison.Ordinal) ||
-                   body.Contains("\"tool_call\"", StringComparison.Ordinal);
+            var called = body.Contains("\"tool_calls\"", StringComparison.Ordinal) ||
+                         body.Contains("\"tool_call\"", StringComparison.Ordinal);
+            return called ? ProbeAttempt.Success : ProbeAttempt.Failure("响应未包含 tool_calls");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return ProbeAttempt.Failure(Describe(ex));
         }
     }
+
+    private static ProbeAttempt Classify(HttpResponseMessage response, string request) =>
+        response.IsSuccessStatusCode
+            ? ProbeAttempt.Success
+            : ProbeAttempt.Failure($"{request}返回 HTTP {(int)response.StatusCode}");
+
+    /// <summary>Type plus message only: probe logs never carry headers, bodies, prompts or keys.</summary>
+    private static string Describe(Exception exception) =>
+        $"{exception.GetType().Name}: {exception.Message}";
+
+    /// <summary>How many requests one target issues; the sweep deadline is built from this.</summary>
+    private static int RequestCount(ModelProbeTarget target) =>
+        target.Role == ModelEndpointRole.Embedding
+            ? 1
+            : string.IsNullOrWhiteSpace(target.Endpoint.EmbeddingModel) ? 4 : 5;
+
+    /// <summary>
+    /// Per-request budget: the endpoint's configured timeout, so a cold local model gets the time the
+    /// user actually granted it, bounded below by <see cref="MinimumRequestTimeout"/> (a tiny timeout
+    /// must not make every probe a guaranteed failure) and above by <see cref="MaximumRequestTimeout"/>.
+    /// </summary>
+    private static TimeSpan RequestBudget(ModelEndpointSettings endpoint) =>
+        endpoint.Timeout < MinimumRequestTimeout
+            ? MinimumRequestTimeout
+            : endpoint.Timeout > MaximumRequestTimeout ? MaximumRequestTimeout : endpoint.Timeout;
 
     private static JsonObject BuildChatPayload(
         ModelEndpointSettings endpoint,

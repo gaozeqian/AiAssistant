@@ -4,6 +4,12 @@ namespace AiAssistant.Host.Commands;
 
 internal sealed class DoctorCommand : ICliCommand
 {
+    /// <summary>
+    /// Each probe is a real generation and a cold local model may spend a minute loading weights before
+    /// it answers, so the doctor budget covers a whole sweep instead of only the cache read.
+    /// </summary>
+    private static readonly TimeSpan ProbeBudget = TimeSpan.FromMinutes(3);
+
     public bool RequiresDatabaseInitialization => false;
 
     public bool Matches(string[] args) => CliSupport.HasOption(args, "--doctor");
@@ -20,9 +26,7 @@ internal sealed class DoctorCommand : ICliCommand
         try
         {
             using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // Each probe request is a real generation; a cold local model needs seconds, so the
-            // doctor budget has to cover a full sweep instead of only the cache read.
-            probeCts.CancelAfter(TimeSpan.FromSeconds(60));
+            probeCts.CancelAfter(ProbeBudget);
             var capabilities = await runtime.Services.ModelCapabilityProber.ProbeAllAsync(
                 forceRefresh: false,
                 probeCts.Token);
@@ -41,7 +45,7 @@ internal sealed class DoctorCommand : ICliCommand
         }
         catch (OperationCanceledException)
         {
-            Console.WriteLine("models: probe timed out after 60s");
+            Console.WriteLine($"models: probe timed out after {ProbeBudget.TotalMinutes:0}m");
         }
 
         if (runtime.Services.MacHelperSupervisor is { } macHelper)

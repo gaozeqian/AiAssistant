@@ -252,10 +252,12 @@ internal static class DomainRegistrations
             probeTargets.Add(new ModelProbeTarget(ModelEndpointRole.Embedding, configuration.Embedding));
         }
 
-        services.AddSingleton<IModelCapabilityProber>(new ModelCapabilityProber(
+        // A real logger, not NullLogger: a capability probe that fails is metadata the diagnostics page
+        // renders from the recent log list, and a silent probe left "不可用" without any reason.
+        services.AddSingleton<IModelCapabilityProber>(provider => new ModelCapabilityProber(
             probeTargets,
             capabilityCache,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ModelCapabilityProber>.Instance,
+            provider.GetRequiredService<ILogger<ModelCapabilityProber>>(),
             clock: clock));
 
         services.AddSingleton<IReportRepository, SqliteReportRepository>();
