@@ -1,6 +1,6 @@
+using AiAssistant.Desktop.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Input;
-using AiAssistant.Desktop.ViewModels;
 
 namespace AiAssistant.Desktop.Views.Tabs;
 
