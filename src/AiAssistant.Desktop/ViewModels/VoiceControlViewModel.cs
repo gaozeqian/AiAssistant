@@ -10,8 +10,11 @@ namespace AiAssistant.Desktop.ViewModels;
 
 public sealed class VoiceControlViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
-    /// <summary>The page is a review surface, not a log browser; keep the list short and scannable.</summary>
-    public const int CommandHistoryLimit = 20;
+    /// <summary>
+    /// The page is a review surface, not a log browser: only the latest few commands are shown, and
+    /// the whole page scrolls instead of a scrollbar inside the card.
+    /// </summary>
+    public const int CommandHistoryLimit = 5;
 
     private readonly IVoiceSession _session;
     private readonly IVoiceCommandLog? _commandLog;

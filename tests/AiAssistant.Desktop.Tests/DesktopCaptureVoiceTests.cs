@@ -422,7 +422,7 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task FullWindow_VoiceCommandHistoryScrollsInsideItsCard() => RunInHeadlessSession(async () =>
+    public Task FullWindow_VoiceCommandHistoryShowsLatestFiveAndPageScrolls() => RunInHeadlessSession(async () =>
     {
         var log = new FakeVoiceCommandLog();
         for (var i = 0; i < 30; i++)
@@ -450,19 +450,17 @@ public sealed partial class DesktopViewModelTests
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<VoiceTabView>().Any());
         var tab = window.GetVisualDescendants().OfType<VoiceTabView>().Single();
-        // The page itself must not scroll any more; only the history card does.
-        Assert.IsType<Grid>(tab.Content);
+
+        // 记录卡片不再自带滚动条：整页只有一个滚动入口。
+        var pageScroller = Assert.IsType<ScrollViewer>(tab.Content);
+        Assert.Equal(ScrollBarVisibility.Auto, pageScroller.VerticalScrollBarVisibility);
 
         var list = window.GetVisualDescendants().OfType<ItemsControl>()
             .Single(control => ReferenceEquals(control.ItemsSource, voice.CommandHistory));
-        var scroller = list.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault();
-        Assert.NotNull(scroller);
-        Assert.Equal(ScrollBarVisibility.Auto, scroller!.VerticalScrollBarVisibility);
-
-        tab.UpdateLayout();
-        Assert.True(
-            scroller.Extent.Height > scroller.Viewport.Height,
-            $"expected the card to scroll, extent={scroller.Extent.Height} viewport={scroller.Viewport.Height}");
+        // 只展示最近 5 条，卡片高度随内容，不再需要内部滚动。
+        Assert.Equal(5, VoiceControlViewModel.CommandHistoryLimit);
+        Assert.Equal(5, voice.CommandHistory.Count);
+        Assert.Same(pageScroller, list.GetVisualAncestors().OfType<ScrollViewer>().Single());
 
         var clearedState = window.GetVisualDescendants().OfType<TextBlock>()
             .First(block => block.Text == "已清理");

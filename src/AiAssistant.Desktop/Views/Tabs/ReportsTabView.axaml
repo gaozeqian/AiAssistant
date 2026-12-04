@@ -211,11 +211,8 @@
               <TextBlock Text="{Binding StandupText}" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
-          <!--
-            阅读区限宽：1709px 下 Markdown 会铺满整屏，长行无法扫读。用 ReadingMaxWidth 令牌（920）
-            在宽窗口居中限宽，窄窗口自动回落到可用宽度。MarkdownScrollViewer 自己滚，外面不再套一层。
-          -->
-          <Grid Grid.Row="1" MaxWidth="{DynamicResource ReadingMaxWidth}">
+          <!-- 正文铺满阅读区：不再限宽，窗口拉宽时 Markdown 跟着变宽。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
+          <Grid Grid.Row="1">
             <!-- 切换版本时不沿用上一次的滚动位置。 -->
             <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有可显示的日报正文。先在左侧选择日期并生成。"
@@ -243,7 +240,7 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Grid Grid.Row="1" Margin="0,12,0,0" MaxWidth="{DynamicResource ReadingMaxWidth}">
+          <Grid Grid.Row="1" Margin="0,12,0,0">
             <md:MarkdownScrollViewer Markdown="{Binding WeeklyMarkdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有周报。先在左侧选择日期并点击「生成」。"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"

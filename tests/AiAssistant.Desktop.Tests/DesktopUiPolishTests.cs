@@ -435,6 +435,54 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task DiagnosticsLogs_HeaderAndRowsShareColumnOffsets() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var diagnostics = new DiagnosticsViewModel(new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            logReader: new FakeDiagnosticLogReader(
+                new DiagnosticLogEntry(DateTimeOffset.UtcNow, "Information", "App", "Short category."),
+                new DiagnosticLogEntry(DateTimeOffset.UtcNow.AddSeconds(-1), "Warning", "CapturePipelineLong", "Longer category."))));
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            diagnostics,
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("diagnostics-log-columns")));
+
+        await diagnostics.RefreshCommand.ExecuteAsync(null);
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        await WaitUntilAsync(() => TextBlockWithText(window, "消息") is not null);
+        window.UpdateLayout();
+
+        var list = window.GetVisualDescendants().OfType<ItemsControl>()
+            .Single(control => ReferenceEquals(control.ItemsSource, diagnostics.RecentLogs));
+        var row = list.GetVisualDescendants().OfType<Grid>().First();
+
+        // 表头与数据行此前各自用 Auto 列，粗类别一出现右侧三列就全部错位。
+        string[] headers = ["时间", "级别", "类别", "消息"];
+        for (var column = 0; column < headers.Length; column++)
+        {
+            var header = TextBlockWithText(window, headers[column]);
+            var cell = Assert.IsType<TextBlock>(row.Children[column]);
+            var headerLeft = header!.TranslatePoint(new Point(0, 0), window);
+            var cellLeft = cell.TranslatePoint(new Point(0, 0), window);
+            Assert.NotNull(headerLeft);
+            Assert.NotNull(cellLeft);
+            Assert.InRange(Math.Abs(headerLeft!.Value.X - cellLeft!.Value.X), 0, 0.5);
+        }
+
+        window.Close();
+    });
+
+    [Fact]
     public void Shell_FirstRunExplainsTrayAndDismissPersists()
     {
         var clock = new SystemClock();
@@ -671,7 +719,7 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public Task Reports_MarkdownBodyIsCappedToReadingWidth() => RunInHeadlessSession(async () =>
+    public Task Reports_MarkdownBodyFillsReadingArea() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
         var window = new MainWindow { DataContext = shell, Width = 1600, Height = 900 };
@@ -681,12 +729,10 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().Any());
 
         var body = window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().First();
-        // 1700px 窗口下正文曾经铺满整屏；ReadingMaxWidth（920）此前只注册未使用。
-        Assert.InRange(body.Bounds.Width, 1, ShellTheme_ReadingMaxWidth + 1);
+        // 正文自适应铺满阅读区：不再停在旧的 920px 限宽上。
+        Assert.True(body.Bounds.Width > 920, $"expected the body to fill the pane, width={body.Bounds.Width}");
         window.Close();
     });
-
-    private const double ShellTheme_ReadingMaxWidth = 920;
 
     [Fact]
     public async Task Shell_ProgrammaticNavigationSkipsUnsavedGuard()

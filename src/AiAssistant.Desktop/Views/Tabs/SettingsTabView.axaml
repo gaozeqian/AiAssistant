@@ -121,17 +121,18 @@
                      FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                      IsVisible="{Binding McpLockedByEnvironment}" />
           <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
-            <TextBlock Text="端口" Classes="muted" />
-            <Grid ColumnDefinitions="140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
-              <NumericUpDown Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+            <!-- 标签、输入框、按钮同一行：三段此前分行摆，端口一栏被拉成三行高。 -->
+            <Grid ColumnDefinitions="Auto,140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+              <TextBlock Text="端口" Classes="muted" VerticalAlignment="Center" />
+              <NumericUpDown Grid.Column="1" Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                             VerticalAlignment="Center"
                              automation:AutomationProperties.Name="本地 MCP 端口" />
-              <Button Grid.Column="1" Classes="secondary" Content="保存并重启" Command="{Binding SaveMcpPortCommand}"
+              <Button Grid.Column="2" Classes="secondary" Content="保存并重启" Command="{Binding SaveMcpPortCommand}"
+                      VerticalAlignment="Center"
                       automation:AutomationProperties.Name="保存本地 MCP 端口并重启" />
             </Grid>
             <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
-            <TextBlock Text="{Binding McpPortSourceText}"
-                       FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           </StackPanel>
           <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report 四个只读工具；无写工具，强制 loopback 与本地令牌。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />

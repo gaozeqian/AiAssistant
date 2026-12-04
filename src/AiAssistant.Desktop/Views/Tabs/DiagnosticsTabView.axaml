@@ -176,10 +176,20 @@
         </StackPanel>
       </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
-        <StackPanel Spacing="{DynamicResource SpacingMd}">
+        <!--
+          表头与数据行各自是一张 Grid，Auto 列按各自内容算宽度，两边的列起点对不上。
+          SharedSizeGroup 让同一作用域内同名列取最大值：表头与每一行都落在同一列宽上，
+          同时保留 Auto 的自然宽度（固定 120px 在 200% 文字下会把 12-04 18:39:09 截掉一半）。
+        -->
+        <StackPanel Spacing="{DynamicResource SpacingMd}" Grid.IsSharedSizeScope="True">
           <TextBlock Text="最近脱敏结构化日志" FontWeight="SemiBold" />
-          <!-- 时间/类别按自然宽度：固定 120px 在 200% 文字下会把 12-04 18:39:09 截掉一半。 -->
-          <Grid ColumnDefinitions="Auto,90,Auto,*" ColumnSpacing="{DynamicResource SpacingSm}">
+          <Grid ColumnSpacing="{DynamicResource SpacingSm}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" SharedSizeGroup="LogTime" />
+              <ColumnDefinition Width="90" SharedSizeGroup="LogLevel" />
+              <ColumnDefinition Width="Auto" SharedSizeGroup="LogCategory" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
             <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
                        automation:AutomationProperties.IsColumnHeader="True" />
             <TextBlock Grid.Column="1" Text="级别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
@@ -192,7 +202,13 @@
           <ItemsControl ItemsSource="{Binding RecentLogs}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DiagnosticLogItem">
-                <Grid ColumnDefinitions="Auto,90,Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,4">
+                <Grid ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,4">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="LogTime" />
+                    <ColumnDefinition Width="90" SharedSizeGroup="LogLevel" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="LogCategory" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
                   <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
                   <TextBlock Grid.Column="1" Text="{Binding LevelText}" Classes="logLevel"
                              Classes.verbose="{Binding IsVerboseLevel}"

@@ -51,9 +51,6 @@ public static class DesignTokens
         public const double Lg = 14;
     }
 
-    /// <summary>Maximum width of long-form reading panes (event detail, report body).</summary>
-    public const double ReadingMaxWidth = 920;
-
     /// <summary>
     /// Body font stack. Inter covers Latin only, so without an explicit CJK family every Chinese
     /// glyph falls back per character: mixed baselines, mixed weight, and macOS/Linux picking a
@@ -112,7 +109,6 @@ public static class DesignTokens
         resources["RadiusMd"] = new CornerRadius(Radius.Md);
         resources["RadiusLg"] = new CornerRadius(Radius.Lg);
 
-        resources["ReadingMaxWidth"] = ReadingMaxWidth;
         resources["FontFamilyBody"] = new FontFamily(FontStack);
 
         resources["DurationFast"] = TimeSpan.FromMilliseconds(reducedMotion ? 0 : Motion.FastMs);
