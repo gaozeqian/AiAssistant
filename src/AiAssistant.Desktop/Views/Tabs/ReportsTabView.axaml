@@ -5,7 +5,7 @@
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Tabs.ReportsTabView"
              x:DataType="vm:ShellViewModel">
-  <Grid DataContext="{Binding Reports}" x:DataType="vm:ReportsViewModel"
+  <Grid x:Name="LayoutGrid" DataContext="{Binding Reports}" x:DataType="vm:ReportsViewModel"
         ColumnDefinitions="360,*" Margin="0,12,0,0">
     <Border Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
             Padding="{DynamicResource SpaceLg}" Margin="0,0,12,0">
@@ -31,22 +31,28 @@
         </StackPanel>
 
         <!-- 2. 四种操作两边完全一致。 -->
-        <Grid Grid.Row="2" ColumnDefinitions="*,*,*,*" ColumnSpacing="6" Margin="0,12,0,0">
+        <!--
+          生成是唯一高频操作，独占一行；其余三个低频操作收进「更多」。
+          此前四个按钮在 316px 内怎么排都会挤压，150% 文字下「强制重生成」仍会被截断。
+        -->
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,12,0,0">
           <Button Classes="primary reportAction" Content="生成" Command="{Binding ActiveGenerateCommand}"
                   IsEnabled="{Binding !IsBusy}" HorizontalAlignment="Stretch"
                   automation:AutomationProperties.Name="生成报告" />
-          <Button Grid.Column="1" Classes="secondary reportAction" Content="强制重生成"
-                  Command="{Binding ActiveRegenerateCommand}" IsEnabled="{Binding !IsBusy}"
-                  HorizontalAlignment="Stretch"
-                  automation:AutomationProperties.Name="强制重新生成报告" />
-          <Button Grid.Column="2" Classes="secondary reportAction" Content="刷新"
-                  Command="{Binding ActiveRefreshCommand}" IsEnabled="{Binding !IsBusy}"
-                  HorizontalAlignment="Stretch"
-                  automation:AutomationProperties.Name="刷新报告版本" />
-          <Button Grid.Column="3" Classes="secondary reportAction" Content="导出"
-                  Command="{Binding ActiveExportCommand}" IsEnabled="{Binding CanExport}"
-                  HorizontalAlignment="Stretch"
-                  automation:AutomationProperties.Name="导出报告" />
+          <Button Grid.Column="1" Classes="secondary reportAction" Content="更多"
+                  HorizontalAlignment="Stretch" Padding="{DynamicResource ButtonPaddingSecondary}"
+                  automation:AutomationProperties.Name="更多报告操作">
+            <Button.Flyout>
+              <MenuFlyout>
+                <MenuItem Header="强制重生成" Command="{Binding ActiveRegenerateCommand}"
+                          IsEnabled="{Binding !IsBusy}" />
+                <MenuItem Header="刷新版本" Command="{Binding ActiveRefreshCommand}"
+                          IsEnabled="{Binding !IsBusy}" />
+                <MenuItem Header="导出…" Command="{Binding ActiveExportCommand}"
+                          IsEnabled="{Binding CanExport}" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
         </Grid>
 
         <!-- 3. 自动生成：日报按天、周报按周，共用同一个设置文件。 -->
@@ -176,11 +182,11 @@
         <StackPanel Grid.Row="5" Spacing="{DynamicResource SpacingXs}" Margin="0,12,0,0">
           <!-- 空列表时不再重复"还没有日报/周报"：列表空态已经说过一次。 -->
           <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding ShowDailyStatus}" />
+                     Classes="liveStatus" IsVisible="{Binding ShowDailyStatus}" />
           <TextBlock Text="{Binding WeeklyStatus}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding ShowWeeklyStatus}" />
+                     Classes="liveStatus" IsVisible="{Binding ShowWeeklyStatus}" />
           <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding HasError}" />
+                     Classes="liveError" IsVisible="{Binding HasError}" />
         </StackPanel>
       </Grid>
     </Border>
@@ -188,7 +194,7 @@
     <Border Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
             Padding="{DynamicResource SpaceXl}">
       <Grid RowDefinitions="Auto,*">
-        <StackPanel Spacing="4">
+        <StackPanel Spacing="{DynamicResource SpacingXs}">
           <TextBlock Text="{Binding ContentTitle}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
           <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource MutedBrush}"
                      IsVisible="{Binding ShowDailyView}" />
@@ -205,9 +211,12 @@
               <TextBlock Text="{Binding StandupText}" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
-          <Grid Grid.Row="1">
-            <!-- 阅读区限宽：1709px 下 Markdown 会铺满整屏。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
-            <!-- 切换版本时不沿用上一次的滚动位置；正文铺满可用宽度。 -->
+          <!--
+            阅读区限宽：1709px 下 Markdown 会铺满整屏，长行无法扫读。用 ReadingMaxWidth 令牌（920）
+            在宽窗口居中限宽，窄窗口自动回落到可用宽度。MarkdownScrollViewer 自己滚，外面不再套一层。
+          -->
+          <Grid Grid.Row="1" MaxWidth="{DynamicResource ReadingMaxWidth}">
+            <!-- 切换版本时不沿用上一次的滚动位置。 -->
             <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有可显示的日报正文。先在左侧选择日期并生成。"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
@@ -224,16 +233,17 @@
               <DataTemplate x:DataType="vm:DailyBarItem">
                 <Grid ColumnDefinitions="56,*,90" Margin="0,2">
                   <TextBlock Text="{Binding DateText}" FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
-                  <Border Grid.Column="1" Height="14" Background="{DynamicResource AccentBrush}"
-                          CornerRadius="{DynamicResource RadiusXs}" HorizontalAlignment="Left"
-                          VerticalAlignment="Center" Width="{Binding BarWidthPixels}" />
+                  <!-- 比例条：填满可用宽度，窗口多宽都不会缩成固定 240px。 -->
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
+                               Height="10" VerticalAlignment="Center" Margin="0,0,8,0"
+                               automation:AutomationProperties.Name="当日活动量" />
                   <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource FontSizeBody}"
                              Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Grid Grid.Row="1" Margin="0,12,0,0">
+          <Grid Grid.Row="1" Margin="0,12,0,0" MaxWidth="{DynamicResource ReadingMaxWidth}">
             <md:MarkdownScrollViewer Markdown="{Binding WeeklyMarkdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有周报。先在左侧选择日期并点击「生成」。"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"

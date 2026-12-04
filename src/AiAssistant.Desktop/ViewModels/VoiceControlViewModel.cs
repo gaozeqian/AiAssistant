@@ -8,7 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace AiAssistant.Desktop.ViewModels;
 
-public sealed class VoiceControlViewModel : ObservableObject, IDisposable
+public sealed class VoiceControlViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
     /// <summary>The page is a review surface, not a log browser; keep the list short and scannable.</summary>
     public const int CommandHistoryLimit = 20;
@@ -33,6 +33,10 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     private string _errorMessage = string.Empty;
     private bool _recordsCommandAudio;
     private string _commandAudioStatus = "命令音频仅驻留内存，不落盘。";
+
+    // 已保存的识别引擎设置：用于提示"有未保存的修改"，避免切页时静默丢弃。
+    private string _savedAsrEngineValue = "sherpa";
+    private string _savedWhisperModelPath = string.Empty;
     private string _commandHistoryStatus = "尚无命令记录。启用语音后说「你好时光」开始。";
     private bool _refreshingHistory;
     private bool _historyRefreshPending;
@@ -63,6 +67,9 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
                                  ?? AsrEngineOptions[0];
             _whisperModelPath = current.WhisperModelPath ?? string.Empty;
         }
+
+        _savedAsrEngineValue = _selectedAsrEngine.Value;
+        _savedWhisperModelPath = _whisperModelPath;
 
         ToggleCommand = new AsyncRelayCommand(ToggleAsync);
         ToggleCommandAudioCommand = new AsyncRelayCommand(ToggleCommandAudioAsync);
@@ -126,9 +133,15 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _selectedAsrEngine, value))
             {
                 OnPropertyChanged(nameof(IsWhisperSelected));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
+
+    /// <summary>True when the ASR engine or Whisper path differs from what is persisted.</summary>
+    public bool HasUnsavedChanges =>
+        !string.Equals(SelectedAsrEngine.Value, _savedAsrEngineValue, StringComparison.OrdinalIgnoreCase) ||
+        !string.Equals(WhisperModelPath, _savedWhisperModelPath, StringComparison.Ordinal);
 
     public bool IsWhisperSelected =>
         string.Equals(SelectedAsrEngine.Value, "whisper", StringComparison.OrdinalIgnoreCase);
@@ -136,7 +149,13 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
     public string WhisperModelPath
     {
         get => _whisperModelPath;
-        set => SetProperty(ref _whisperModelPath, value);
+        set
+        {
+            if (SetProperty(ref _whisperModelPath, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string VoiceSettingsStatusMessage
@@ -470,6 +489,9 @@ public sealed class VoiceControlViewModel : ObservableObject, IDisposable
                 SelectedAsrEngine.Value,
                 modelPath,
                 CancellationToken.None);
+            _savedAsrEngineValue = SelectedAsrEngine.Value;
+            _savedWhisperModelPath = WhisperModelPath;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             VoiceSettingsStatusMessage = "已保存识别引擎，正在重启应用…";
             // The engine is registered at startup, so saving alone would leave the page claiming a
             // change that is not in effect. Every restart-bound setting uses the same flow.

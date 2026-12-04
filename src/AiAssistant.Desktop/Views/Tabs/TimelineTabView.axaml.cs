@@ -35,6 +35,10 @@ public sealed partial class TimelineTabView : TabViewBase
         PreviewZoomLayer.PropertyChanged += OnPreviewZoomLayerPropertyChanged;
     }
 
+    /// <summary>Compact 时列表列收窄，把宽度让给右侧事件详情（长标题需要更多排版宽度）。</summary>
+    protected override void OnCompactChanged(bool compact) =>
+        LayoutGrid.ColumnDefinitions[0].Width = SidebarWidth(compact);
+
     /// <summary>
     /// 每次打开都回到 100%（上一张图的缩放/平移不能带到下一张上），并把键盘焦点移进遮罩：
     /// 点缩略图打开时焦点可能还停在窗口上，只有在遮罩内部，Esc 才能冒泡到本控件的 KeyBinding。

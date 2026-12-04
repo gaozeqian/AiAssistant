@@ -5,8 +5,8 @@
              x:Class="AiAssistant.Desktop.Views.Tabs.PrivacyCaptureTabView"
              x:DataType="vm:ShellViewModel">
   <ScrollViewer DataContext="{Binding Capture}" x:DataType="vm:CaptureControlViewModel" Margin="0,12,0,0">
-    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto">
-      <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
+    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto">
+      <Border x:Name="CardCapture" Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="采集状态" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="{Binding CaptureStateText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentTextBrush}" />
@@ -19,11 +19,12 @@
                     automation:AutomationProperties.Name="立即快照" />
           </WrapPanel>
           <TextBlock Text="{Binding MetricsText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Text="{Binding CaptureStatusMessage}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource AccentBrush}" />
+          <TextBlock Text="{Binding CaptureStatusMessage}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource AccentTextBrush}" Classes="liveStatus" />
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
+      <Border x:Name="CardPrivacy" Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="开机与隐私" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <ToggleSwitch IsChecked="{Binding AutoStartEnabled, Mode=OneWay}"
@@ -38,7 +39,7 @@
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
+      <Border x:Name="CardChannels" Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
         <StackPanel DataContext="{Binding Channels}" x:DataType="vm:PrivacyChannelViewModel" Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="证据通道" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="会议转录默认关闭，浏览器标签页上报默认开启；选择会被保存，重启后保留。由部署配置固定时开关只读。"
@@ -64,7 +65,7 @@
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+      <Border x:Name="CardBlacklist" Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
               Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="应用与窗口黑名单" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -74,11 +75,12 @@
                    automation:AutomationProperties.Name="应用与窗口黑名单关键字" />
           <Button Classes="primary" Content="保存并立即生效" Command="{Binding SaveBlacklistCommand}" HorizontalAlignment="Left"
                   automation:AutomationProperties.Name="保存黑名单并立即生效" />
-          <TextBlock Text="{Binding BlacklistStatusMessage}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding BlacklistStatusMessage}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="3" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+      <Border x:Name="CardAdvanced" Grid.Row="3" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
               Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasCapturePreferences}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="文件采集与节奏（高级）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -113,7 +115,7 @@
                     automation:AutomationProperties.Name="保存采集设置" />
           </WrapPanel>
           <TextBlock Text="{Binding CaptureSettingsStatusMessage}" FontSize="{DynamicResource FontSizeBody}"
-                     Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
+                     Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Classes="liveStatus" />
         </StackPanel>
       </Border>
     </Grid>

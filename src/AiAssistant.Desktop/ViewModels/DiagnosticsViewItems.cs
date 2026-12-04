@@ -75,6 +75,9 @@ public sealed class ReportJobItem(ReportJob job)
         _ => "未知"
     };
 
+    /// <summary>Drives the shell's failure badge; a skipped or completed job is not a failure.</summary>
+    public bool IsFailed => job.Status == ReportJobStatus.Failed;
+
     public string AttemptText => $"第 {job.Attempts} 次";
 
     public string CreatedText => job.CreatedAtUtc.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.CurrentCulture);

@@ -594,6 +594,7 @@ public sealed partial class DesktopViewModelTests
             typeof(Views.Tabs.PrivacyCaptureTabView),
             typeof(Views.Tabs.VoiceTabView),
             typeof(Views.Tabs.DataExportTabView),
+            typeof(Views.Tabs.SettingsTabView),
             typeof(Views.Tabs.DiagnosticsTabView)
         ];
 

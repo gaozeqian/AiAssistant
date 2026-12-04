@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
@@ -12,7 +13,7 @@ namespace AiAssistant.Desktop.ViewModels;
 /// Local diagnostics surface. Model configuration and secret administration live in their own
 /// view models; this type owns snapshot formatting, MCP status and sanitized export.
 /// </summary>
-public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
+public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
     /// <summary>Diagnostics is an overview, not a job history browser; keep the list scannable.</summary>
     public const int RecentJobDisplayLimit = 5;
@@ -50,6 +51,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private bool _mcpEnabled;
     private bool _mcpLockedByEnvironment;
     private int _mcpPort = 47831;
+    private int _savedMcpPort = 47831;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
     private bool _isLoading;
@@ -82,6 +84,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         {
             McpPort = _userPreferences.Current.McpPort;
         }
+
+        _savedMcpPort = McpPort;
+        ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
         if (_mcp?.GetSnapshot() is { } mcpSnapshot)
         {
@@ -90,6 +95,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             _mcpPortSourceText = FormatMcpPortSource(mcpSnapshot);
         }
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
+        RecentJobs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasFailedJobs));
     }
 
     /// <summary>Read-only startup facts; null when the host did not wire them (headless tests).</summary>
@@ -103,6 +109,12 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     public bool HasCapabilities => Capabilities.Count > 0;
 
     public ObservableCollection<ReportJobItem> RecentJobs { get; } = [];
+
+    /// <summary>
+    /// True when the most recent job list contains a failure. The shell shows a header badge so a
+    /// failed scheduled report is visible without opening the diagnostics page.
+    /// </summary>
+    public bool HasFailedJobs => RecentJobs.Any(job => job.IsFailed);
 
     public string RecentJobsSummary
     {
@@ -230,7 +242,24 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     public int McpPort
     {
         get => _mcpPort;
-        set => SetProperty(ref _mcpPort, value);
+        set
+        {
+            if (SetProperty(ref _mcpPort, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
+    }
+
+    /// <summary>Model form or MCP port edited but not saved.</summary>
+    public bool HasUnsavedChanges => McpPort != _savedMcpPort || ModelConfig.HasUnsavedChanges;
+
+    private void OnModelConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ModelConfigurationEditorViewModel.HasUnsavedChanges))
+        {
+            OnPropertyChanged(nameof(HasUnsavedChanges));
+        }
     }
 
     public string McpPortStatusMessage
@@ -504,6 +533,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         {
             await _userPreferences.SetMcpPortAsync(McpPort, CancellationToken.None);
             McpPort = _userPreferences.Current.McpPort;
+            _savedMcpPort = McpPort;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             McpPortStatusMessage = "端口已保存，正在重启应用…";
             // The live options still describe the startup resolution, so state the post-save truth
             // instead of re-deriving from a snapshot that has not been rebuilt yet.
@@ -685,6 +716,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
         _modelProbePollCts?.Cancel();
         _modelProbePollCts?.Dispose();
         _modelProbePollCts = null;

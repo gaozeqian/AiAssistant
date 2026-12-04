@@ -13,5 +13,12 @@ public static class ShellSection
     public const int Capture = 3;
     public const int Voice = 4;
     public const int Data = 5;
-    public const int Diagnostics = 6;
+
+    /// <summary>
+    /// Model endpoints and the local MCP listener live here, not on the diagnostics page: they are
+    /// first-run setup, while 诊断 answers "is something broken right now".
+    /// </summary>
+    public const int Settings = 6;
+
+    public const int Diagnostics = 7;
 }

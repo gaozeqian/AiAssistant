@@ -16,7 +16,8 @@ public sealed record UserPreferencesSnapshot(
     string AsrEngine,
     string? WhisperModelPath,
     int McpPort,
-    bool VoiceEnabled = false);
+    bool VoiceEnabled = false,
+    bool TrayNoticeSeen = false);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -33,7 +34,8 @@ public sealed record UserPreferencesData(
     int? CaptureIdleSeconds = null,
     int? CaptureMaxFrameSeconds = null,
     int? McpPort = null,
-    bool? VoiceEnabled = null);
+    bool? VoiceEnabled = null,
+    bool? TrayNoticeSeen = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -93,4 +95,11 @@ public interface IUserPreferencesAdmin
 
     /// <summary>Persists the local MCP port; the listener reads it at startup.</summary>
     Task SetMcpPortAsync(int port, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that the user has been told closing the window only hides it to the tray. A fresh
+    /// install has no preferences file, so this also tells the shell whether to show the window on
+    /// startup instead of starting tray-only.
+    /// </summary>
+    Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default);
 }

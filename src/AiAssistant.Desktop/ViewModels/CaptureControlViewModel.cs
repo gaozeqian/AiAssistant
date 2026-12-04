@@ -7,7 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace AiAssistant.Desktop.ViewModels;
 
-public sealed class CaptureControlViewModel : ObservableObject, IDisposable
+public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
     private readonly CaptureControlUseCase _capture;
     private readonly IUserPreferencesAdmin? _preferences;
@@ -27,6 +27,12 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     private string _autoStartText = "尚未启用开机自启";
     private bool _disposed;
 
+    // 上次载入/保存时的值：用于判断"有未保存的修改"，避免切页时静默丢弃编辑内容。
+    private string _savedBlacklistText = string.Empty;
+    private string _savedCaptureDirectoriesText = string.Empty;
+    private int _savedCaptureIdleSeconds = 90;
+    private int _savedCaptureMaxFrameSeconds = 90;
+
     public CaptureControlViewModel(
         CaptureControlUseCase capture,
         IPrivacyChannelControl? privacyChannels = null,
@@ -42,6 +48,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
         Channels = new PrivacyChannelViewModel(privacyChannels);
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
         ApplyCapturePreferences();
+        CaptureSavedBaseline();
         _capture.MetricsUpdated += OnMetricsUpdated;
         ApplyMetrics(_capture.GetMetrics());
     }
@@ -103,8 +110,24 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     public string BlacklistText
     {
         get => _blacklistText;
-        set => SetProperty(ref _blacklistText, value);
+        set
+        {
+            if (SetProperty(ref _blacklistText, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
+
+    /// <summary>
+    /// True when the blacklist or the file-capture settings differ from what is persisted. The shell
+    /// uses it to warn before a tab switch would drop the edits.
+    /// </summary>
+    public bool HasUnsavedChanges =>
+        !string.Equals(BlacklistText, _savedBlacklistText, StringComparison.Ordinal) ||
+        !string.Equals(CaptureDirectoriesText, _savedCaptureDirectoriesText, StringComparison.Ordinal) ||
+        CaptureIdleSeconds != _savedCaptureIdleSeconds ||
+        CaptureMaxFrameSeconds != _savedCaptureMaxFrameSeconds;
 
     /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
     public bool HasCapturePreferences => _preferences is not null;
@@ -128,6 +151,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(BroadCaptureScopeWarning));
             OnPropertyChanged(nameof(HasBroadCaptureScope));
             OnPropertyChanged(nameof(CanSaveCaptureSettings));
+            OnPropertyChanged(nameof(HasUnsavedChanges));
         }
     }
 
@@ -172,13 +196,25 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
     public int CaptureIdleSeconds
     {
         get => _captureIdleSeconds;
-        set => SetProperty(ref _captureIdleSeconds, value);
+        set
+        {
+            if (SetProperty(ref _captureIdleSeconds, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public int CaptureMaxFrameSeconds
     {
         get => _captureMaxFrameSeconds;
-        set => SetProperty(ref _captureMaxFrameSeconds, value);
+        set
+        {
+            if (SetProperty(ref _captureMaxFrameSeconds, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string CaptureSettingsStatusMessage
@@ -253,6 +289,8 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
             var patterns = BlacklistText.Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             await _capture.UpdateBlacklistAsync(patterns);
             BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
+            _savedBlacklistText = BlacklistText;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             BlacklistStatusMessage = "黑名单已生效；匹配的应用或窗口不会写入事件";
         }, message => BlacklistStatusMessage = message);
     }
@@ -361,6 +399,17 @@ public sealed class CaptureControlViewModel : ObservableObject, IDisposable
         CaptureDirectoriesText = string.Join(Environment.NewLine, current.CaptureDirectories);
         CaptureIdleSeconds = current.CaptureIdleSeconds;
         CaptureMaxFrameSeconds = current.CaptureMaxFrameSeconds;
+        CaptureSavedBaseline();
+    }
+
+    /// <summary>Marks the current field values as persisted, clearing <see cref="HasUnsavedChanges"/>.</summary>
+    private void CaptureSavedBaseline()
+    {
+        _savedBlacklistText = BlacklistText;
+        _savedCaptureDirectoriesText = CaptureDirectoriesText;
+        _savedCaptureIdleSeconds = CaptureIdleSeconds;
+        _savedCaptureMaxFrameSeconds = CaptureMaxFrameSeconds;
+        OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 
     private async Task CaptureSnapshotAsync()

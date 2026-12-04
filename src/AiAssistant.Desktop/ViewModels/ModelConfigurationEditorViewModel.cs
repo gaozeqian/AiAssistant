@@ -8,7 +8,7 @@ namespace AiAssistant.Desktop.ViewModels;
 /// Edits the local chat/embedding endpoint configuration. Extracted from DiagnosticsViewModel so
 /// model configuration state and persistence have a single owner.
 /// </summary>
-public sealed class ModelConfigurationEditorViewModel : ObservableObject
+public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsavedChangesSource
 {
     private const string UnconfiguredStatus = "尚未配置模型：选择来源，填写接口地址与模型名后保存。";
 
@@ -28,6 +28,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
     private bool _clearEmbeddingApiKey;
     private string? _embeddingApiKeySecret;
     private string _modelConfigStatus = UnconfiguredStatus;
+    private bool _isModelConfigured;
+    private string _savedSnapshot = string.Empty;
 
     public ModelConfigurationEditorViewModel(IModelConfigurationAdmin? modelConfiguration)
     {
@@ -50,15 +52,59 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
             // The page only states what the user has to do; where the values came from (file or
             // environment) is an implementation detail nobody configuring a model cares about.
             _modelConfigStatus = view.IsConfigured ? "保存后应用会自动重启以生效。" : UnconfiguredStatus;
+            _isModelConfigured = view.IsConfigured;
         }
 
         SaveModelConfigurationCommand = new AsyncRelayCommand(SaveAsync);
+        _savedSnapshot = Snapshot();
     }
+
+    /// <summary>
+    /// True when any editable field differs from the last loaded/saved values. The model form is the
+    /// most expensive thing to retype on this page, so the shell asks before a tab switch drops it.
+    /// </summary>
+    public bool HasUnsavedChanges => !string.Equals(Snapshot(), _savedSnapshot, StringComparison.Ordinal);
+
+    /// <summary>Any property change can affect the form, so the dirty flag is re-evaluated centrally.</summary>
+    protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (!string.Equals(e.PropertyName, nameof(HasUnsavedChanges), StringComparison.Ordinal))
+        {
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(HasUnsavedChanges)));
+        }
+    }
+
+    /// <summary>Ordered field dump; only equality matters, not the format.</summary>
+    private string Snapshot() => string.Join(
+        '\u001f',
+        ChatBaseUrl,
+        ChatModel,
+        ChatTier.Value,
+        ChatThink,
+        ChatThinkingLevel.Value,
+        ChatApiKey,
+        ClearChatApiKey,
+        EmbeddingBaseUrl,
+        EmbeddingModel,
+        EmbeddingTier.Value,
+        EmbeddingApiKey,
+        ClearEmbeddingApiKey);
 
     /// <summary>Raised after a successful save, so the shell can relaunch to apply the change.</summary>
     public event Action? RestartRequested;
 
     public bool HasModelConfiguration => _modelConfiguration is not null;
+
+    /// <summary>
+    /// Whether an endpoint and model name are already stored. A fresh install ships no model, so the
+    /// shell uses this to explain the very first failed summary instead of showing a bare error.
+    /// </summary>
+    public bool IsModelConfigured
+    {
+        get => _isModelConfigured;
+        private set => SetProperty(ref _isModelConfigured, value);
+    }
 
     public string ChatBaseUrl
     {
@@ -235,6 +281,9 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject
             _embeddingApiKeySecret = _modelConfiguration.Current.Embedding.ApiKeySecret;
             OnPropertyChanged(nameof(ChatApiKeyHint));
             OnPropertyChanged(nameof(EmbeddingApiKeyHint));
+            IsModelConfigured = _modelConfiguration.Current.IsConfigured;
+            _savedSnapshot = Snapshot();
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             ModelConfigStatus = "已保存模型配置，正在重启应用…";
             RestartRequested?.Invoke();
         }

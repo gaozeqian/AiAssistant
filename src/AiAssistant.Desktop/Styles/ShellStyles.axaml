@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:sys="using:System">
+        xmlns:sys="using:System"
+        xmlns:automation="using:Avalonia.Automation">
   <Styles.Resources>
     <StreamGeometry x:Key="CompactSpinnerIncreaseIcon">M0,9 L10,0 20,9 19,10 10,2 1,10 z</StreamGeometry>
     <StreamGeometry x:Key="CompactSpinnerDecreaseIcon">M0,1 L10,10 20,1 19,0 10,8 1,0 z</StreamGeometry>
@@ -13,8 +14,9 @@
     <ControlTheme x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
-      <Setter Property="Padding" Value="16,9" />
-      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="{DynamicResource ButtonPadding}" />
+      <!-- 与次按钮同一套圆角：此前写死 7，和 RadiusSm(6) 差 1px，同一行按钮看起来错位。 -->
+      <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
       <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
@@ -105,7 +107,7 @@
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="{DynamicResource DangerForegroundBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
-      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="Padding" Value="{DynamicResource ButtonPaddingSecondary}" />
       <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
       <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource DangerBackgroundBrush}" />
@@ -127,7 +129,7 @@
       <Setter Property="Background" Value="#26FFFFFF" />
       <Setter Property="Foreground" Value="#FFFFFF" />
       <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="12,6" />
+      <Setter Property="Padding" Value="{DynamicResource ButtonPaddingOverlay}" />
       <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
       <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="#3DFFFFFF" />
@@ -148,7 +150,7 @@
     <Setter Property="Theme" Value="{StaticResource PrimaryButton}" />
   </Style>
   <Style Selector="Button.secondary">
-    <Setter Property="Padding" Value="14,8" />
+    <Setter Property="Padding" Value="{DynamicResource ButtonPaddingSecondary}" />
     <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
   </Style>
   <!--
@@ -165,14 +167,14 @@
   <!-- 报告操作行：4 个按钮在 316px 内等宽排布，14px 放不下「强制重生成」，用 12px + 紧凑内距。 -->
   <Style Selector="Button.reportAction">
     <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
-    <Setter Property="Padding" Value="6,6" />
+    <Setter Property="Padding" Value="{DynamicResource ButtonPaddingCompact}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
   </Style>
   <!-- 分段开关（日报/周报）：未选中弱化，选中用列表选中底色。 -->
   <Style Selector="Button.segment">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="Padding" Value="{DynamicResource ButtonPaddingSegment}" />
     <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
     <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
@@ -193,11 +195,16 @@
     <Setter Property="Background" Value="{DynamicResource HeaderBadgeBackgroundBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource HeaderBadgeForegroundBrush}" />
     <Setter Property="CornerRadius" Value="{DynamicResource RadiusLg}" />
-    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="Padding" Value="{DynamicResource ButtonPaddingChip}" />
     <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
   </Style>
   <Style Selector="Button.headerChip.headerDanger">
     <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
+  </Style>
+  <!-- 需要用户处理（未配置模型）时用警示色，和"状态不可点"的徽标区分开。 -->
+  <Style Selector="Button.headerChip.headerWarning">
+    <Setter Property="Foreground" Value="{DynamicResource WarningForegroundBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="Button.headerChip.armed">
     <Setter Property="Background" Value="{DynamicResource DangerBackgroundBrush}" />
@@ -252,6 +259,16 @@
       </Animation>
     </Style.Animations>
   </Style>
+  <!--
+    动态状态行：屏幕阅读器只有在 LiveRegion 里才会播报文本变化。运营状态用 Polite（不打断当前朗读），
+    错误用 Assertive（立即播报）。此前这些行只有文本变化，Narrator/VoiceOver 全程静默。
+  -->
+  <Style Selector="TextBlock.liveStatus">
+    <Setter Property="automation:AutomationProperties.LiveSetting" Value="Polite" />
+  </Style>
+  <Style Selector="TextBlock.liveError">
+    <Setter Property="automation:AutomationProperties.LiveSetting" Value="Assertive" />
+  </Style>
   <!-- 弱化说明文字：颜色 + 换行，不强制字号（正文/说明各自用 FontSize 令牌）。 -->
   <Style Selector="TextBlock.muted">
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
@@ -266,13 +283,15 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TabControl TabItem">
-    <Setter Property="FontSize" Value="13" />
+    <!-- 走令牌：硬编码 13px 时导航不随系统"文本大小"缩放，200% 下会明显小于其他文字。 -->
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeLabel}" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
     <Setter Property="Padding" Value="12,7" />
   </Style>
   <Style Selector="TabControl TabItem:selected">
-    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+    <!-- 文字用 AccentTextBrush（#005A9E，AA 达标）；AccentBrush 只做填充，直接当文字色在浅/深主题下都低于 4.5:1。 -->
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="ListBoxItem:selected /template/ ContentPresenter">

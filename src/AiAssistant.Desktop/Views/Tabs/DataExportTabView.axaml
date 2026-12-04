@@ -5,8 +5,8 @@
              x:Class="AiAssistant.Desktop.Views.Tabs.DataExportTabView"
              x:DataType="vm:ShellViewModel">
   <ScrollViewer DataContext="{Binding Data}" x:DataType="vm:DataManagementViewModel" Margin="0,12,0,0">
-    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" Margin="{DynamicResource ScrollGutterMargin}">
-      <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
+    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border x:Name="CardDelete" Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="删除本地数据" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="{Binding RetentionNotice}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
@@ -27,13 +27,14 @@
           </Border>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsDeleting}"
                        automation:AutomationProperties.Name="删除进度" />
-          <TextBlock Text="{Binding DeleteStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DeleteStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
           <TextBlock Text="{Binding DeleteErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding HasDeleteError}" />
+                     Classes="liveError" IsVisible="{Binding HasDeleteError}" />
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
+      <Border x:Name="CardExport" Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
           <TextBlock Text="导出与保留" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="{Binding ExportNotice}" TextWrapping="Wrap" />
@@ -44,7 +45,7 @@
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+      <Border x:Name="CardBackup" Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
               Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12" IsVisible="{Binding HasBackupSupport}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="数据备份与恢复" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -116,13 +117,14 @@
           </Border>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsBackingUp}"
                        automation:AutomationProperties.Name="备份恢复进度" />
-          <TextBlock Text="{Binding BackupStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding BackupStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
           <TextBlock Text="{Binding BackupErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding HasBackupError}" />
+                     Classes="liveError" IsVisible="{Binding HasBackupError}" />
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+      <Border x:Name="CardRetention" Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
               Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasRetentionSettings}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="保留与清理" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
@@ -165,9 +167,10 @@
           </WrapPanel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsRetentionBusy}"
                        automation:AutomationProperties.Name="保留清理进度" />
-          <TextBlock Text="{Binding RetentionStatusMessage}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding RetentionStatusMessage}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
           <TextBlock Text="{Binding RetentionErrorMessage}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource DangerForegroundBrush}"
-                     TextWrapping="Wrap" IsVisible="{Binding HasRetentionError}" />
+                     TextWrapping="Wrap" Classes="liveError" IsVisible="{Binding HasRetentionError}" />
         </StackPanel>
       </Border>
     </Grid>

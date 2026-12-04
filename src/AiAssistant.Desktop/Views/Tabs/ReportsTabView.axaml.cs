@@ -20,6 +20,10 @@ public sealed partial class ReportsTabView : TabViewBase
         ObserveExpansion(WeeklyScheduleExpander);
     }
 
+    /// <summary>Compact 时把设置列收窄，给报告正文留出阅读宽度。</summary>
+    protected override void OnCompactChanged(bool compact) =>
+        LayoutGrid.ColumnDefinitions[0].Width = SidebarWidth(compact);
+
     /// <summary>
     /// 焦点离开设置块就收起，避免 660 高下长期占住版本列表的空间。
     /// 150ms 延迟用于跳过"点击 A → 焦点瞬时为空 → 落到 B"的中间态。

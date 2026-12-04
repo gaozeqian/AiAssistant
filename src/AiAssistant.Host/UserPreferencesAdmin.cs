@@ -133,6 +133,9 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         await UpdateAsync(_data with { McpPort = port }, ct);
     }
 
+    public Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default) =>
+        UpdateAsync(_data with { TrayNoticeSeen = seen }, ct);
+
     private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
     {
         await _store.SaveAsync(next, ct);
@@ -151,7 +154,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             AsrEngine: _data.AsrEngine ?? _defaults.AsrEngine,
             WhisperModelPath: _data.WhisperModelPath ?? _defaults.WhisperModelPath,
             McpPort: _data.McpPort ?? _defaults.McpPort,
-            VoiceEnabled: _data.VoiceEnabled ?? false);
+            VoiceEnabled: _data.VoiceEnabled ?? false,
+            TrayNoticeSeen: _data.TrayNoticeSeen ?? false);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {

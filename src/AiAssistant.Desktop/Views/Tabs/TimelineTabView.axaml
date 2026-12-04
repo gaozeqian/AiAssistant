@@ -10,13 +10,14 @@
   </UserControl.KeyBindings>
 
   <Panel>
-    <Grid DataContext="{Binding Timeline}" x:DataType="vm:TimelineViewModel"
+    <Grid x:Name="LayoutGrid" DataContext="{Binding Timeline}" x:DataType="vm:TimelineViewModel"
           ColumnDefinitions="360,*" Margin="0,12,0,0">
       <Border Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" Margin="0,0,12,0">
         <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
           <TextBlock Grid.Row="0" Text="活动记录" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <ComboBox Grid.Row="1" ItemsSource="{Binding ActiveDates}" SelectedItem="{Binding SelectedDate}"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,14,0,10">
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,14,0,10"
+                    automation:AutomationProperties.Name="活动日期">
             <ComboBox.ItemTemplate>
               <DataTemplate x:DataType="vm:TimelineDateItem">
                 <TextBlock Text="{Binding DisplayName}" />
@@ -35,7 +36,7 @@
             <Border DockPanel.Dock="Top" Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
                     Padding="10,8" Margin="0,0,0,8" IsVisible="{Binding HasError}"
                     Classes.appear="{Binding HasError}">
-              <TextBlock Text="{Binding ErrorMessage}" FontSize="{DynamicResource FontSizeBody}"
+              <TextBlock Text="{Binding ErrorMessage}" FontSize="{DynamicResource FontSizeBody}" Classes="liveError"
                          Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap" />
             </Border>
             <Button DockPanel.Dock="Bottom" Classes="secondary" Command="{Binding LoadMoreCommand}"
@@ -49,12 +50,15 @@
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:TimelineEventItem">
                     <Border Padding="10,8" CornerRadius="{DynamicResource RadiusSm}" Margin="0,2">
-                      <Grid ColumnDefinitions="76,*" RowDefinitions="Auto,Auto,Auto">
+                      <!-- 时间列按自然宽度（Auto）：固定 76px 在 150%+ 文字缩放下会把 18:41:09 截成 18:4。 -->
+                      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto">
                         <TextBlock Grid.RowSpan="3" Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}"
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,10,0" />
                         <TextBlock Grid.Column="1" Text="{Binding AppName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <!-- 两行上限 + 省略号：固定 MaxHeight 会把长标题从中间硬切且不留提示。 -->
                         <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Title}" TextWrapping="Wrap"
-                                   MaxHeight="40" FontSize="{DynamicResource FontSizeBody}" Margin="0,3,0,0" />
+                                   MaxLines="2" TextTrimming="CharacterEllipsis"
+                                   FontSize="{DynamicResource FontSizeBody}" Margin="0,3,0,0" />
                         <TextBlock Grid.Column="1" Grid.Row="2" Text="{Binding SourceText}" FontSize="{DynamicResource FontSizeBody}"
                                    Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
                       </Grid>
@@ -62,10 +66,13 @@
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="{DynamicResource SpacingXs}"
+              <!--
+                右侧详情区已经给出完整空态与「配置模型」入口；列表里只留一行提示，
+                同一个"这一天还没有活动"此前会在一屏出现两次。
+              -->
+              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                           IsVisible="{Binding !HasEvents}">
-                <TextBlock Text="这一天还没有活动" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="确认「正在本机采集」已开启，或换一个日期" FontSize="{DynamicResource FontSizeCaption}"
+                <TextBlock Text="暂无记录" FontSize="{DynamicResource FontSizeCaption}"
                            Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" />
               </StackPanel>
               <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" VerticalAlignment="Top" IsVisible="{Binding IsLoading}" />
@@ -74,7 +81,7 @@
           </DockPanel>
 
           <TextBlock Grid.Row="4" Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeBody}" Margin="0,12,0,0"
-                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                     Classes="liveStatus" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
         </Grid>
       </Border>
 
@@ -138,7 +145,17 @@
 
               <StackPanel IsVisible="{Binding !HasEvents}" HorizontalAlignment="Center" Margin="0,100,0,0" Spacing="{DynamicResource SpacingSm}">
                 <TextBlock Text="这一天还没有活动" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                <TextBlock Text="换个日期，或在「隐私与控制」确认采集已开启" Foreground="{DynamicResource MutedBrush}" />
+                <!-- 未配置模型时，空态不能只让人"换个日期"：真正缺失的是模型端点。 -->
+                <TextBlock Text="先在本页「本地诊断 → 模型配置」选择一个模型端点"
+                           Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap" HorizontalAlignment="Center"
+                           IsVisible="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).NeedsModelSetup}" />
+                <TextBlock Text="换个日期，或在「隐私与控制」确认采集已开启" Foreground="{DynamicResource MutedBrush}"
+                           IsVisible="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).IsModelConfigured}" />
+                <Button Classes="primary" Content="配置模型" HorizontalAlignment="Center" Margin="0,8,0,0"
+                        IsVisible="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).NeedsModelSetup}"
+                        Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
+                        CommandParameter="6"
+                        automation:AutomationProperties.Name="配置模型端点" />
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

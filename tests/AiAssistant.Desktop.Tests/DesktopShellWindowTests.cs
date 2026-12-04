@@ -53,12 +53,12 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabItem>().Count() == 7);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabItem>().Count() == 8);
 
         var tabs = window.GetVisualDescendants().OfType<TabItem>().ToArray();
-        Assert.Equal(7, tabs.Length);
+        Assert.Equal(8, tabs.Length);
         Assert.Equal(
-            new[] { "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "本地诊断" },
+            new[] { "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断" },
             tabs.Select(tab => AutomationProperties.GetName(tab)).ToArray());
         Assert.All(tabs, tab =>
         {
@@ -159,8 +159,12 @@ public sealed partial class DesktopViewModelTests
         shell.SelectSectionCommand.Execute("4");
         Assert.Equal(4, shell.SelectedSectionIndex);
 
+        // 设置页新增后，最后一个合法位置是「本地诊断」= 7。
+        shell.SelectSectionCommand.Execute("7");
+        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
+
         shell.SelectSectionCommand.Execute("9");
-        Assert.Equal(4, shell.SelectedSectionIndex);
+        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
 
         await shell.RefreshCurrentCommand.ExecuteAsync(null);
     });

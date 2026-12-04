@@ -16,12 +16,13 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid DataContext="{Binding Voice}" x:DataType="vm:VoiceControlViewModel" Margin="0,12,0,0"
+  <Grid x:Name="RootGrid" DataContext="{Binding Voice}" x:DataType="vm:VoiceControlViewModel" Margin="0,12,0,0"
         ColumnDefinitions="*,*" RowDefinitions="Auto,*">
-    <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
+    <Border x:Name="CardCommand" Grid.Row="0" Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
       <StackPanel Spacing="{DynamicResource SpacingLg}">
         <TextBlock Text="本地语音命令" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-        <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentBrush}" />
+        <!-- AccentTextBrush（#005A9E）而非 AccentBrush：后者在暗色卡片上只有 3.6:1。 -->
+        <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentTextBrush}" />
         <TextBlock Text="唤醒词：你好时光。唤醒后 8 秒内说出固定命令，命令音频默认仅驻留内存。"
                    TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
         <ToggleSwitch IsChecked="{Binding IsEnabled, Mode=OneWay}"
@@ -38,12 +39,13 @@
                   Command="{Binding ToggleCommandAudioCommand}"
                   automation:AutomationProperties.Name="记录命令音频" />
         <TextBlock Text="{Binding CommandAudioStatus}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
-                   Foreground="{DynamicResource MutedBrush}" />
+                   Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" />
         <TextBlock Text="{Binding CapabilityText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-        <TextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" Foreground="{DynamicResource DangerForegroundBrush}" IsVisible="{Binding HasError}" />
+        <TextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" Foreground="{DynamicResource DangerForegroundBrush}" IsVisible="{Binding HasError}"
+                   Classes="liveError" />
       </StackPanel>
     </Border>
-    <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
+    <Border x:Name="CardInteraction" Grid.Row="0" Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
       <StackPanel Spacing="{DynamicResource SpacingLg}">
         <TextBlock Text="最近一次交互" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
         <TextBlock Text="识别文本" FontWeight="SemiBold" />
@@ -74,13 +76,13 @@
                       automation:AutomationProperties.Name="保存识别引擎设置并重启" />
             </WrapPanel>
             <TextBlock Text="{Binding VoiceSettingsStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
-                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
           </StackPanel>
         </Border>
       </StackPanel>
     </Border>
 
-    <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}">
+    <Border x:Name="CardHistory" Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}">
       <!-- 卡片自身占满剩余高度：记录再多也只滚动列表，不再把整页顶下去。 -->
       <Grid RowDefinitions="Auto,Auto,*,Auto">
         <Grid ColumnDefinitions="*,Auto">
@@ -93,11 +95,16 @@
                   automation:AutomationProperties.Name="刷新命令记录" />
         </Grid>
         <Grid Grid.Row="1" ColumnDefinitions="130,*,120,80,90" Margin="0,14,0,8">
-          <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Grid.Column="1" Text="识别文本" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0" />
-          <TextBlock Grid.Column="2" Text="意图" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Grid.Column="3" Text="音频" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Grid.Column="4" Text="操作" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0" />
+          <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                     automation:AutomationProperties.IsColumnHeader="True" />
+          <TextBlock Grid.Column="1" Text="识别文本" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0"
+                     automation:AutomationProperties.IsColumnHeader="True" />
+          <TextBlock Grid.Column="2" Text="意图" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                     automation:AutomationProperties.IsColumnHeader="True" />
+          <TextBlock Grid.Column="3" Text="音频" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                     automation:AutomationProperties.IsColumnHeader="True" />
+          <TextBlock Grid.Column="4" Text="操作" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"
+                     automation:AutomationProperties.IsColumnHeader="True" />
         </Grid>
         <Grid Grid.Row="2">
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

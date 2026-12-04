@@ -882,6 +882,15 @@ public sealed partial class DesktopViewModelTests
 
         public int VoiceSaveCount { get; private set; }
 
+        public bool TrayNoticeSeen { get; private set; }
+
+        public Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default)
+        {
+            TrayNoticeSeen = seen;
+            Current = Current with { TrayNoticeSeen = seen };
+            return Task.CompletedTask;
+        }
+
         public Task SetThemeAsync(string? theme, CancellationToken ct = default)
         {
             Current = Current with { Theme = theme };

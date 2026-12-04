@@ -19,7 +19,7 @@ internal enum PendingAction
 /// and the retention policy that decides when media is erased. Export entry points for reports,
 /// search and diagnostics live in their own panels.
 /// </summary>
-public sealed class DataManagementViewModel : ObservableObject, IDisposable
+public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
     private readonly IDataDeletionService _deletion;
     private readonly IClock _clock;
@@ -349,20 +349,47 @@ public sealed class DataManagementViewModel : ObservableObject, IDisposable
     public int MediaRetentionDays
     {
         get => _mediaRetentionDays;
-        set => SetProperty(ref _mediaRetentionDays, value);
+        set
+        {
+            if (SetProperty(ref _mediaRetentionDays, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public int CommandAudioRetentionDays
     {
         get => _commandAudioRetentionDays;
-        set => SetProperty(ref _commandAudioRetentionDays, value);
+        set
+        {
+            if (SetProperty(ref _commandAudioRetentionDays, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public int MaxStorageGigabytes
     {
         get => _maxStorageGigabytes;
-        set => SetProperty(ref _maxStorageGigabytes, value);
+        set
+        {
+            if (SetProperty(ref _maxStorageGigabytes, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
+
+    /// <summary>
+    /// True when the retention inputs differ from the policy currently in force. The applied policy
+    /// is the baseline, so an abandoned edit is visible instead of silently reverted on reload.
+    /// </summary>
+    public bool HasUnsavedChanges =>
+        MediaRetentionDays != _effectiveRetention.MediaRetentionDays ||
+        CommandAudioRetentionDays != _effectiveRetention.CommandAudioRetentionDays ||
+        MaxStorageGigabytes != _effectiveRetention.MaxStorageGigabytes;
 
     public string RetentionStatusMessage
     {

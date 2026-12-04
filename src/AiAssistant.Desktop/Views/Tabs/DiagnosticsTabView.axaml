@@ -48,7 +48,8 @@
       <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsLoading}" />
       <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
               IsVisible="{Binding HasError}" Classes.appear="{Binding HasError}">
-        <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
+                   Classes="liveError" />
       </Border>
       <Grid ColumnDefinitions="*,*,*">
         <Border Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" Margin="0,0,6,0">
@@ -93,148 +94,35 @@
           </Grid>
         </StackPanel>
       </Border>
+      <!-- 模型只在这里显示健康状态；配置入口已移到「设置」页（首次运行的必做步骤不该埋在排障页）。 -->
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="本机模型网关" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="本机模型网关" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="secondary" Content="去设置"
+                    Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
+                    CommandParameter="6"
+                    automation:AutomationProperties.Name="前往设置配置模型" />
+          </Grid>
           <TextBlock Text="{Binding ModelText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <TextBlock Text="{Binding ModelEndpointsText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding ModelConfig.HasModelConfiguration}">
-            <StackPanel Spacing="{DynamicResource SpacingSm}">
-              <TextBlock Text="模型配置" FontWeight="SemiBold" />
-              <TextBlock Text="对话与向量模型各自独立配置来源、地址、模型名与接口密钥。保存后应用会自动重启。"
-                         FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-
-              <TextBlock Text="对话模型" FontWeight="SemiBold" />
-              <!-- 标签列固定 96：之前用 *,* 时标签与输入之间空出 400px，扫读时对不上。 -->
-              <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
-                    ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingSm}">
-                <TextBlock Text="模型来源" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.TierOptions}" SelectedItem="{Binding ModelConfig.ChatTier}"
-                          HorizontalAlignment="Stretch" automation:AutomationProperties.Name="对话模型来源">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                      <TextBlock Text="{Binding Label}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.ChatModel}" PlaceholderText="例如 gemma4:12b（本机）或 gpt-4o-mini（云端）"
-                         automation:AutomationProperties.Name="对话模型名" />
-                <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.ChatBaseUrl}" PlaceholderText="例如 http://127.0.0.1:11434 或 https://api.example.com"
-                         automation:AutomationProperties.Name="对话模型接口地址" />
-                <TextBlock Grid.Row="3" Text="允许思考" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding ModelConfig.ChatThink}" Content="启用推理（thinking）"
-                          automation:AutomationProperties.Name="允许思考" />
-                <TextBlock Grid.Row="4" Text="思考强度" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding ModelConfig.ThinkingLevelOptions}"
-                          SelectedItem="{Binding ModelConfig.ChatThinkingLevel}" IsEnabled="{Binding ModelConfig.ChatThink}"
-                          HorizontalAlignment="Stretch"
-                          automation:AutomationProperties.Name="思考强度">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                      <TextBlock Text="{Binding Label}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <TextBlock Grid.Row="5" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="5" Grid.Column="1" Text="{Binding ModelConfig.ChatApiKey}" PasswordChar="●"
-                         PlaceholderText="留空表示不修改"
-                         automation:AutomationProperties.Name="对话模型接口密钥" />
-                <StackPanel Grid.Row="6" Grid.Column="1" Spacing="2">
-                  <TextBlock Text="{Binding ModelConfig.ChatApiKeyHint}" FontSize="{DynamicResource FontSizeCaption}"
-                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-                  <CheckBox Content="清除已保存密钥" IsChecked="{Binding ModelConfig.ClearChatApiKey}"
-                            automation:AutomationProperties.Name="清除对话模型密钥" />
-                </StackPanel>
-              </Grid>
-
-              <TextBlock Text="向量模型（Embedding）" FontWeight="SemiBold" />
-              <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
-                    ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingSm}">
-                <TextBlock Text="模型来源" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.TierOptions}" SelectedItem="{Binding ModelConfig.EmbeddingTier}"
-                          HorizontalAlignment="Stretch" automation:AutomationProperties.Name="向量模型来源">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                      <TextBlock Text="{Binding Label}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingModel}" PlaceholderText="例如 embeddinggemma-2:740m 或 text-embedding-3-small"
-                         automation:AutomationProperties.Name="向量模型名" />
-                <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingBaseUrl}" PlaceholderText="例如 http://127.0.0.1:11434 或 https://api.example.com"
-                         automation:AutomationProperties.Name="向量模型接口地址" />
-                <TextBlock Grid.Row="3" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingApiKey}" PasswordChar="●"
-                         PlaceholderText="留空表示不修改"
-                         automation:AutomationProperties.Name="向量模型接口密钥" />
-                <StackPanel Grid.Row="4" Grid.Column="1" Spacing="2">
-                  <TextBlock Text="{Binding ModelConfig.EmbeddingApiKeyHint}" FontSize="{DynamicResource FontSizeCaption}"
-                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-                  <CheckBox Content="清除已保存密钥" IsChecked="{Binding ModelConfig.ClearEmbeddingApiKey}"
-                            automation:AutomationProperties.Name="清除向量模型密钥" />
-                </StackPanel>
-              </Grid>
-
-              <WrapPanel>
-                <Button Classes="primary" Content="保存并重启" Command="{Binding ModelConfig.SaveModelConfigurationCommand}"
-                        automation:AutomationProperties.Name="保存模型配置并重启" />
-              </WrapPanel>
-              <TextBlock Text="{Binding ModelConfig.ModelConfigStatus}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-            </StackPanel>
-          </Border>
-        </StackPanel>
-      </Border>
-      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" IsVisible="{Binding HasMcpControl}">
-        <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="只读本地 MCP" FontWeight="SemiBold" />
-          <ToggleSwitch IsChecked="{Binding McpEnabled, Mode=OneWay}"
-                        Command="{Binding ToggleMcpEnabledCommand}"
-                        IsEnabled="{Binding !McpLockedByEnvironment}"
-                        OnContent="已启用" OffContent="已关闭"
-                        automation:AutomationProperties.Name="启用本地 MCP" />
-          <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Text="当前状态由部署配置固定，无法在此修改。"
-                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                     IsVisible="{Binding McpLockedByEnvironment}" />
-          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
-            <TextBlock Text="端口" Classes="muted" />
-            <Grid ColumnDefinitions="140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
-              <NumericUpDown Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
-                             automation:AutomationProperties.Name="本地 MCP 端口" />
-              <Button Grid.Column="1" Classes="secondary" Content="保存并重启" Command="{Binding SaveMcpPortCommand}"
-                      automation:AutomationProperties.Name="保存本地 MCP 端口并重启" />
-            </Grid>
-            <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
-                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding McpPortSourceText}"
-                       FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-          </StackPanel>
-          <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report 四个只读工具；无写工具，强制 loopback 与本地令牌。"
-                     TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBox Text="{Binding McpTokenText}" IsReadOnly="True" FontFamily="Cascadia Mono,Consolas,monospace"
-                   FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
-                   automation:AutomationProperties.Name="本地 MCP 访问令牌" />
-          <WrapPanel>
-            <Button Classes="secondary" Content="显示令牌" Command="{Binding RevealMcpTokenCommand}" Margin="0,0,8,8"
-                    automation:AutomationProperties.Name="显示 MCP 令牌" />
-            <Button Classes="secondary" Content="轮换令牌" Command="{Binding RotateMcpTokenCommand}" Margin="0,0,8,8"
-                    automation:AutomationProperties.Name="轮换 MCP 令牌" />
-          </WrapPanel>
         </StackPanel>
       </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="平台能力" FontWeight="SemiBold" />
+          <!-- 表头标为列头（IsColumnHeader）：伪表格没有 Grid 语义，屏幕阅读器至少能报出"列"。 -->
           <Grid ColumnDefinitions="130,85,*,260,120">
-            <TextBlock Text="能力" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="2" Text="说明" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0" />
-            <TextBlock Grid.Column="3" Text="处理建议" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="4" Text="操作" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0" />
+            <TextBlock Text="能力" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="说明" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="处理建议" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="4" Text="操作" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"
+                       automation:AutomationProperties.IsColumnHeader="True" />
           </Grid>
           <ItemsControl ItemsSource="{Binding Capabilities}">
             <ItemsControl.ItemTemplate>
@@ -264,10 +152,14 @@
           <TextBlock Text="最近后台任务" FontWeight="SemiBold" />
           <TextBlock Text="{Binding RecentJobsSummary}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <Grid ColumnDefinitions="168,120,100,*">
-            <TextBlock Text="报告日期" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="2" Text="尝试" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="3" Text="创建时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Text="报告日期" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="尝试" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="创建时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
           </Grid>
           <ItemsControl ItemsSource="{Binding RecentJobs}">
             <ItemsControl.ItemTemplate>
@@ -286,16 +178,21 @@
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
           <TextBlock Text="最近脱敏结构化日志" FontWeight="SemiBold" />
-          <Grid ColumnDefinitions="120,90,240,*">
-            <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="1" Text="级别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="2" Text="类别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Column="3" Text="消息" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <!-- 时间/类别按自然宽度：固定 120px 在 200% 文字下会把 12-04 18:39:09 截掉一半。 -->
+          <Grid ColumnDefinitions="Auto,90,Auto,*" ColumnSpacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="级别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="类别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="消息" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
           </Grid>
           <ItemsControl ItemsSource="{Binding RecentLogs}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DiagnosticLogItem">
-                <Grid ColumnDefinitions="120,90,240,*" Margin="0,4">
+                <Grid ColumnDefinitions="Auto,90,Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,4">
                   <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
                   <TextBlock Grid.Column="1" Text="{Binding LevelText}" Classes="logLevel"
                              Classes.verbose="{Binding IsVerboseLevel}"

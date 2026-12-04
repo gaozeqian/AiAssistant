@@ -8,10 +8,11 @@
         Title="时光 · AI 个人活动追踪助手"
         Width="1240"
         Height="800"
-        MinWidth="980"
+        MinWidth="860"
         MinHeight="660"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource PageBackgroundBrush}">
+        Background="{DynamicResource PageBackgroundBrush}"
+        FontFamily="{DynamicResource FontFamilyBody}">
   <Window.Styles>
     <StyleInclude Source="avares://AiAssistant.Desktop/Styles/ShellStyles.axaml" />
   </Window.Styles>
@@ -28,8 +29,12 @@
     <KeyBinding Gesture="Ctrl+D5" Command="{Binding SelectSectionCommand}" CommandParameter="4" />
     <KeyBinding Gesture="Ctrl+D6" Command="{Binding SelectSectionCommand}" CommandParameter="5" />
     <KeyBinding Gesture="Ctrl+D7" Command="{Binding SelectSectionCommand}" CommandParameter="6" />
+    <KeyBinding Gesture="Ctrl+D8" Command="{Binding SelectSectionCommand}" CommandParameter="7" />
     <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F5" Command="{Binding RefreshCurrentCommand}" />
+    <KeyBinding Gesture="F1" Command="{Binding ToggleShortcutHelpCommand}" />
+    <!-- Esc 只在帮助层打开时有效；其余时候命令是空操作，不会抢时间线预览的 Esc。 -->
+    <KeyBinding Gesture="Escape" Command="{Binding CloseShortcutHelpCommand}" />
   </Window.KeyBindings>
 
   <Grid RowDefinitions="Auto,*">
@@ -37,7 +42,8 @@
             BorderThickness="0,0,0,1" Padding="24,14">
       <Grid ColumnDefinitions="Auto,*,Auto">
         <Border Width="38" Height="38" CornerRadius="{DynamicResource RadiusMd}" Background="{DynamicResource AccentBrush}" VerticalAlignment="Center">
-          <TextBlock Text="时" Foreground="White" FontSize="{DynamicResource FontSizeBrand}" FontWeight="SemiBold"
+          <!-- 用 OnAccentBrush 而不是写死 White：高对比度下强调色变成白色，白字会消失。 -->
+          <TextBlock Text="时" Foreground="{DynamicResource OnAccentBrush}" FontSize="{DynamicResource FontSizeBrand}" FontWeight="SemiBold"
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
         <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
@@ -52,8 +58,20 @@
           </StackPanel>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Center">
+          <!-- 后台任务失败时不等到用户打开诊断页：顶栏直接给入口。 -->
+          <Button Classes="headerChip headerDanger" Content="有任务失败"
+                  Command="{Binding SelectSectionCommand}" CommandParameter="7"
+                  IsVisible="{Binding HasFailedJobs}"
+                  automation:AutomationProperties.Name="有后台任务失败，前往本地诊断" />
+          <!-- 全新安装没有默认模型：先给出唯一入口，避免第一次汇总失败看起来像程序坏了。 -->
+          <Button Classes="headerChip headerWarning" Content="未配置模型"
+                  Command="{Binding SelectSectionCommand}" CommandParameter="6"
+                  IsVisible="{Binding NeedsModelSetup}"
+                  automation:AutomationProperties.Name="未配置模型，前往本地诊断配置" />
+          <!-- 高对比度下明暗由系统决定，应用内切换无效，直接隐藏避免误导。 -->
           <Button Content="{Binding ThemeToggleText}" Command="{Binding ToggleThemeCommand}"
                   Classes="headerChip"
+                  IsVisible="{Binding !IsHighContrastActive}"
                   automation:AutomationProperties.Name="切换深色/浅色" />
           <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
             <TextBlock Text="{Binding CaptureStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}" />
@@ -69,30 +87,122 @@
       </Grid>
     </Border>
 
-    <TabControl Grid.Row="1" Margin="20" SelectedIndex="{Binding SelectedSectionIndex}" Background="Transparent"
-                automation:AutomationProperties.Name="主导航">
-      <!-- 按使用频率排序：日常（时间线/检索/日报）→ 设置（采集/语音/数据）→ 一次性（诊断）。 -->
-      <TabItem Header="时间线" automation:AutomationProperties.Name="时间线" automation:AutomationProperties.AcceleratorKey="Ctrl+1">
-        <tabs:TimelineTabView />
-      </TabItem>
-      <TabItem Header="检索与问答" automation:AutomationProperties.Name="检索与问答" automation:AutomationProperties.AcceleratorKey="Ctrl+2">
-        <tabs:SearchTabView />
-      </TabItem>
-      <TabItem Header="日报/周报" automation:AutomationProperties.Name="日报/周报" automation:AutomationProperties.AcceleratorKey="Ctrl+3">
-        <tabs:ReportsTabView />
-      </TabItem>
-      <TabItem Header="隐私与控制" automation:AutomationProperties.Name="隐私与控制" automation:AutomationProperties.AcceleratorKey="Ctrl+4">
-        <tabs:PrivacyCaptureTabView />
-      </TabItem>
-      <TabItem Header="语音" automation:AutomationProperties.Name="语音" automation:AutomationProperties.AcceleratorKey="Ctrl+5">
-        <tabs:VoiceTabView />
-      </TabItem>
-      <TabItem Header="数据与导出" automation:AutomationProperties.Name="数据与导出" automation:AutomationProperties.AcceleratorKey="Ctrl+6">
-        <tabs:DataExportTabView />
-      </TabItem>
-      <TabItem Header="本地诊断" automation:AutomationProperties.Name="本地诊断" automation:AutomationProperties.AcceleratorKey="Ctrl+7">
-        <tabs:DiagnosticsTabView />
-      </TabItem>
-    </TabControl>
+    <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="20">
+      <!--
+        首次运行说明：关闭窗口只是隐藏到托盘，采集仍在运行。全新安装会显示主窗口（不是托盘常驻），
+        这条提示只在用户确认前出现一次，确认后写入 preferences.json 不再打扰。
+      -->
+      <StackPanel Grid.Row="0">
+        <Border IsVisible="{Binding IsTrayNoticeVisible}"
+                Background="{DynamicResource SubtleCardBrush}"
+                BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1"
+                CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+                Margin="0,0,0,12" Classes.appear="{Binding IsTrayNoticeVisible}"
+                automation:AutomationProperties.Name="托盘行为说明">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="muted" VerticalAlignment="Center"
+                       Text="关闭窗口只会隐藏到托盘，采集继续在本机运行；要完全退出请点右上角「退出」。" />
+            <Button Grid.Column="1" Classes="secondary" Content="知道了" Margin="12,0,0,0"
+                    Command="{Binding DismissTrayNoticeCommand}"
+                    automation:AutomationProperties.Name="知道了，关闭托盘说明" />
+          </Grid>
+        </Border>
+
+        <!-- 切页拦截：有未保存修改时先提示，再切一次才放弃（与「退出」按钮同一语义）。 -->
+        <Border IsVisible="{Binding IsSectionSwitchWarningVisible}"
+                Background="{DynamicResource WarningBackgroundBrush}"
+                CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+                Margin="0,0,0,12" Classes.appear="{Binding IsSectionSwitchWarningVisible}"
+                automation:AutomationProperties.Name="未保存修改提示">
+          <TextBlock Text="{Binding SectionSwitchWarning}" TextWrapping="Wrap" Classes="liveError"
+                     Foreground="{DynamicResource WarningForegroundBrush}" />
+        </Border>
+      </StackPanel>
+
+      <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedSectionIndex}" Background="Transparent"
+                  automation:AutomationProperties.Name="主导航">
+        <!--
+          按使用频率排序：日常（时间线/检索/日报）→ 页面内设置（采集/语音/数据）
+          → 全局设置（模型/MCP）→ 一次性排障（诊断）。
+        -->
+        <TabItem Header="时间线" automation:AutomationProperties.Name="时间线" automation:AutomationProperties.AcceleratorKey="Ctrl+1">
+          <tabs:TimelineTabView />
+        </TabItem>
+        <TabItem Header="检索与问答" automation:AutomationProperties.Name="检索与问答" automation:AutomationProperties.AcceleratorKey="Ctrl+2">
+          <tabs:SearchTabView />
+        </TabItem>
+        <TabItem Header="日报/周报" automation:AutomationProperties.Name="日报/周报" automation:AutomationProperties.AcceleratorKey="Ctrl+3">
+          <tabs:ReportsTabView />
+        </TabItem>
+        <TabItem Header="隐私与控制" automation:AutomationProperties.Name="隐私与控制" automation:AutomationProperties.AcceleratorKey="Ctrl+4">
+          <tabs:PrivacyCaptureTabView />
+        </TabItem>
+        <TabItem Header="语音" automation:AutomationProperties.Name="语音" automation:AutomationProperties.AcceleratorKey="Ctrl+5">
+          <tabs:VoiceTabView />
+        </TabItem>
+        <TabItem Header="数据与导出" automation:AutomationProperties.Name="数据与导出" automation:AutomationProperties.AcceleratorKey="Ctrl+6">
+          <tabs:DataExportTabView />
+        </TabItem>
+        <TabItem Header="设置" automation:AutomationProperties.Name="设置" automation:AutomationProperties.AcceleratorKey="Ctrl+7">
+          <tabs:SettingsTabView />
+        </TabItem>
+        <TabItem Header="本地诊断" automation:AutomationProperties.Name="本地诊断" automation:AutomationProperties.AcceleratorKey="Ctrl+8">
+          <tabs:DiagnosticsTabView />
+        </TabItem>
+      </TabControl>
+    </Grid>
+
+    <!--
+      快捷键帮助（F1）。盖住整个窗口而不是只盖内容区：否则顶栏仍可点击，视觉上像是"没有模态"。
+      关闭方式：F1、Esc、右上角按钮。
+    -->
+    <Border Grid.RowSpan="2" IsVisible="{Binding IsShortcutHelpVisible}"
+            Background="{DynamicResource PreviewOverlayBrush}" Padding="{DynamicResource SpaceXl}"
+            automation:AutomationProperties.Name="键盘快捷键帮助">
+      <Border Background="{DynamicResource CardBackgroundBrush}"
+              BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1"
+              CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceXl}"
+              MaxWidth="620" MaxHeight="620" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <ScrollViewer>
+          <StackPanel Spacing="{DynamicResource SpacingMd}">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="键盘快捷键" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
+              <Button Grid.Column="1" Classes="secondary" Content="关闭"
+                      Command="{Binding CloseShortcutHelpCommand}"
+                      automation:AutomationProperties.Name="关闭快捷键帮助" />
+            </Grid>
+
+            <Grid ColumnDefinitions="120,*"
+                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                  RowSpacing="{DynamicResource SpacingSm}" ColumnSpacing="{DynamicResource SpacingMd}">
+              <TextBlock Text="Ctrl+1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Column="1" Text="时间线" />
+              <TextBlock Grid.Row="1" Text="Ctrl+2" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="检索与问答" />
+              <TextBlock Grid.Row="2" Text="Ctrl+3" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="日报 / 周报" />
+              <TextBlock Grid.Row="3" Text="Ctrl+4" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="3" Grid.Column="1" Text="隐私与控制" />
+              <TextBlock Grid.Row="4" Text="Ctrl+5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="4" Grid.Column="1" Text="语音" />
+              <TextBlock Grid.Row="5" Text="Ctrl+6" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="5" Grid.Column="1" Text="数据与导出" />
+              <TextBlock Grid.Row="6" Text="Ctrl+7" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="6" Grid.Column="1" Text="设置" />
+              <TextBlock Grid.Row="7" Text="Ctrl+8" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="7" Grid.Column="1" Text="本地诊断" />
+              <TextBlock Grid.Row="8" Text="Ctrl+F" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="8" Grid.Column="1" Text="跳到检索并聚焦输入框" />
+              <TextBlock Grid.Row="9" Text="F5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="9" Grid.Column="1" Text="刷新当前页" />
+              <TextBlock Grid.Row="10" Text="F1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="10" Grid.Column="1" Text="显示 / 关闭本帮助" />
+              <TextBlock Grid.Row="11" Text="Esc" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="11" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Border>
   </Grid>
 </Window>

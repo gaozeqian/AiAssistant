@@ -6,8 +6,10 @@ using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using AiAssistant.Testing.Common;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Avalonia.Input;
 using Avalonia.Headless;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -62,9 +64,9 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        // 左侧列表与右侧详情各有一份同名空态，取列表里那一份（祖辈是 DockPanel）。
+        // 右侧详情保留完整空态，左侧列表只留一行「暂无记录」，两者不再重复同一句文案。
         var emptyText = window.GetVisualDescendants().OfType<TextBlock>()
-            .First(block => block.Text == "这一天还没有活动"
+            .First(block => block.Text == "暂无记录"
                 && block.GetVisualAncestors().OfType<DockPanel>().Any());
         var emptyPanel = emptyText.GetVisualAncestors().OfType<StackPanel>().First();
         Assert.True(emptyPanel.IsVisible);
@@ -171,6 +173,10 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal(20d, Avalonia.Application.Current.Resources["FontSizePage"]);
         Assert.Equal(new Thickness(24), Avalonia.Application.Current.Resources["SpaceXl"]);
         Assert.Equal(new CornerRadius(10), Avalonia.Application.Current.Resources["RadiusMd"]);
+        // 按钮内边距此前是五组魔法值，现在全部走令牌。
+        Assert.Equal(new Thickness(16, 9), Avalonia.Application.Current.Resources["ButtonPadding"]);
+        Assert.Equal(new Thickness(14, 8), Avalonia.Application.Current.Resources["ButtonPaddingSecondary"]);
+        Assert.Equal(new Thickness(6, 6), Avalonia.Application.Current.Resources["ButtonPaddingCompact"]);
         Assert.IsType<TimeSpan>(Avalonia.Application.Current.Resources["DurationBase"]);
         return Task.CompletedTask;
     });
@@ -427,6 +433,321 @@ public sealed partial class DesktopViewModelTests
 
         window.Close();
     });
+
+    [Fact]
+    public void Shell_FirstRunExplainsTrayAndDismissPersists()
+    {
+        var clock = new SystemClock();
+        var preferences = new FakeUserPreferencesAdmin();
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            new DiagnosticsViewModel(new DiagnosticsUseCase(
+                new FakeCapabilityProvider(), new FakeMaintenanceService(),
+                new FakeCaptureCoordinator(), new FakeReportJobQueue())),
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("tray-notice")),
+            preferences: preferences);
+
+        // 全新安装：显示窗口并说明"关闭＝隐藏到托盘"，且不因缺少模型编辑器而误报"未配置模型"。
+        Assert.True(shell.IsFirstRun);
+        Assert.True(shell.IsTrayNoticeVisible);
+        Assert.False(shell.NeedsModelSetup);
+
+        shell.DismissTrayNoticeCommand.Execute(null);
+
+        Assert.False(shell.IsTrayNoticeVisible);
+        Assert.True(preferences.TrayNoticeSeen);
+        // 确认过一次后，下次启动不再弹说明，也不再强制显示窗口。
+        Assert.False(shell.IsFirstRun);
+    }
+
+    [Fact]
+    public Task Shell_StatusLineIsALiveRegion() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+
+        // 状态行只在 LiveRegion 里才会被 Narrator/VoiceOver 播报；此前全程静默。
+        var status = window.GetVisualDescendants().OfType<TextBlock>()
+            .First(block => block.Classes.Contains("liveStatus"));
+        Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(status));
+
+        window.Close();
+        await Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Timeline_SidebarShrinksInCompactWidth() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Timeline;
+        await WaitUntilAsync(() => LayoutGrid(window) is not null);
+
+        var grid = LayoutGrid(window)!;
+        Assert.Equal(360, grid.ColumnDefinitions[0].Width.Value, 1);
+
+        window.Width = 900;
+        await WaitUntilAsync(() => Math.Abs(grid.ColumnDefinitions[0].Width.Value - 300) < 1);
+        Assert.Equal(300, grid.ColumnDefinitions[0].Width.Value, 1);
+
+        window.Width = 1240;
+        await WaitUntilAsync(() => Math.Abs(grid.ColumnDefinitions[0].Width.Value - 360) < 1);
+        window.Close();
+    });
+
+    [Fact]
+    public Task Privacy_StacksCardColumnsInCompactWidth() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Capture;
+        await WaitUntilAsync(() => Named<Border>(window, "CardPrivacy") is not null);
+
+        var capture = Named<Border>(window, "CardCapture")!;
+        var privacy = Named<Border>(window, "CardPrivacy")!;
+        Assert.Equal(0, Grid.GetRow(privacy));
+        Assert.Equal(1, Grid.GetColumn(privacy));
+
+        window.Width = 900;
+        await WaitUntilAsync(() => Grid.GetRow(privacy) == 1);
+
+        // 窄屏：两张卡改为纵向堆叠，占满整行。
+        Assert.Equal(0, Grid.GetRow(capture));
+        Assert.Equal(1, Grid.GetRow(privacy));
+        Assert.Equal(0, Grid.GetColumn(privacy));
+        Assert.Equal(1, Grid.GetColumnSpan(privacy));
+
+        window.Width = 1240;
+        await WaitUntilAsync(() => Grid.GetRow(privacy) == 0);
+        Assert.Equal(1, Grid.GetColumn(privacy));
+        window.Close();
+    });
+
+    [Fact]
+    public async Task Shell_WarnsBeforeDroppingUnsavedEditsOnTabSwitch()
+    {
+        using var shell = CreateShell();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Capture;
+        Assert.False(shell.Capture.HasUnsavedChanges);
+
+        shell.Capture.BlacklistText = "私人银行网银";
+        Assert.True(shell.Capture.HasUnsavedChanges);
+
+        // 第一次切换被拦下：页面不动，给出提示。
+        shell.SelectedSectionIndex = ShellSection.Timeline;
+        Assert.Equal(ShellSection.Capture, shell.SelectedSectionIndex);
+        Assert.True(shell.IsSectionSwitchWarningVisible);
+        Assert.Contains("未保存", shell.SectionSwitchWarning, StringComparison.Ordinal);
+
+        // 同一个目标再切一次才真正放弃修改。
+        shell.SelectedSectionIndex = ShellSection.Timeline;
+        Assert.Equal(ShellSection.Timeline, shell.SelectedSectionIndex);
+        Assert.False(shell.IsSectionSwitchWarningVisible);
+    }
+
+    [Fact]
+    public void Retention_DirtyFlagTracksEditsAgainstAppliedPolicy()
+    {
+        var data = new DataManagementViewModel(new FakeDataDeletionService());
+        Assert.False(data.HasUnsavedChanges);
+
+        data.MediaRetentionDays += 1;
+        Assert.True(data.HasUnsavedChanges);
+
+        data.MediaRetentionDays -= 1;
+        Assert.False(data.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public void HighContrastPalette_CoversEverySemanticKey()
+    {
+        foreach (var isDark in new[] { false, true })
+        {
+            var normal = ShellTheme.BuildThemeDictionary(isDark);
+            var highContrast = ShellTheme.BuildHighContrastDictionary(isDark);
+
+            // 少一个键，DynamicResource 在 HC 下就会解析失败并回落到框架默认色。
+            var missing = normal.Keys.Except(highContrast.Keys).Select(key => key.ToString()).ToArray();
+            Assert.Empty(missing);
+        }
+    }
+
+    [Fact]
+    public void HighContrastPalette_KeepsTextAtTripleA()
+    {
+        foreach (var isDark in new[] { false, true })
+        {
+            var palette = ShellTheme.BuildHighContrastDictionary(isDark);
+            Color ColorOf(string key) =>
+                Assert.IsAssignableFrom<ISolidColorBrush>(palette[key]).Color;
+
+            Assert.True(Contrast(ColorOf("TextPrimaryBrush"), ColorOf("CardBackgroundBrush")) >= 7);
+            Assert.True(Contrast(ColorOf("MutedBrush"), ColorOf("CardBackgroundBrush")) >= 7);
+            Assert.True(Contrast(ColorOf("HeaderTextSecondaryBrush"), ColorOf("HeaderBackgroundBrush")) >= 7);
+            // 主按钮是反色填充：底 = 前景色，字 = 背景色。
+            Assert.True(Contrast(ColorOf("OnAccentBrush"), ColorOf("AccentBrush")) >= 7);
+        }
+    }
+
+    [Fact]
+    public Task HighContrastPalette_AppliesToBothVariantsWithSeparateDictionaries() => RunInHeadlessSession(() =>
+    {
+        var app = Avalonia.Application.Current!;
+        try
+        {
+            // 同一个 ResourceDictionary 实例挂到 Light/Dark 两个键下会抛 "already has a parent"；
+            // 这个问题只在真实平台开高对比度时才会暴露，headless 默认走非 HC 分支。
+            ShellTheme.ApplyPalette(app, highContrast: true);
+
+            Assert.True(app.TryFindResource("CardBackgroundBrush", ThemeVariant.Light, out var light));
+            Assert.True(app.TryFindResource("CardBackgroundBrush", ThemeVariant.Dark, out var dark));
+            Assert.NotSame(light, dark);
+            Assert.Equal(
+                Assert.IsAssignableFrom<ISolidColorBrush>(light).Color,
+                Assert.IsAssignableFrom<ISolidColorBrush>(dark).Color);
+        }
+        finally
+        {
+            ShellTheme.ApplyPalette(app, highContrast: false);
+        }
+
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void HighContrastDetection_IsFalseWithoutPlatformSettings() =>
+        Assert.False(ShellTheme.IsHighContrast(null));
+
+    [Fact]
+    public Task Window_F1OpensShortcutHelpAndEscapeClosesIt() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        window.Activate();
+
+        window.KeyPress(Key.F1, RawInputModifiers.None, PhysicalKey.F1, "F1");
+        await WaitUntilAsync(() => shell.IsShortcutHelpVisible);
+        Assert.True(shell.IsShortcutHelpVisible);
+
+        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, "Escape");
+        await WaitUntilAsync(() => !shell.IsShortcutHelpVisible);
+        Assert.False(shell.IsShortcutHelpVisible);
+        window.Close();
+    });
+
+    [Fact]
+    public async Task Shell_ShowsFailureBadgeWhenBackgroundJobFails()
+    {
+        using var shell = CreateShell();
+        Assert.False(shell.HasFailedJobs);
+
+        shell.Diagnostics.RecentJobs.Add(new ReportJobItem(new ReportJob(
+            "job-failed",
+            new DateOnly(2026, 12, 1),
+            ReportTriggerSource.ScheduledDaily,
+            false,
+            DateTimeOffset.UtcNow,
+            ReportJobStatus.Failed)));
+
+        // 顶栏徽标绑定的是 Shell 的属性，通知必须从 Diagnostics 冒泡上来。
+        Assert.True(shell.Diagnostics.HasFailedJobs);
+        Assert.True(shell.HasFailedJobs);
+
+        shell.Diagnostics.RecentJobs.Clear();
+        Assert.False(shell.HasFailedJobs);
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public Task Reports_MarkdownBodyIsCappedToReadingWidth() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell, Width = 1600, Height = 900 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Reports;
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().Any());
+
+        var body = window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().First();
+        // 1700px 窗口下正文曾经铺满整屏；ReadingMaxWidth（920）此前只注册未使用。
+        Assert.InRange(body.Bounds.Width, 1, ShellTheme_ReadingMaxWidth + 1);
+        window.Close();
+    });
+
+    private const double ShellTheme_ReadingMaxWidth = 920;
+
+    [Fact]
+    public async Task Shell_ProgrammaticNavigationSkipsUnsavedGuard()
+    {
+        using var shell = CreateShell();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Capture;
+        shell.Capture.BlacklistText += Environment.NewLine + "测试关键字";
+        Assert.True(shell.Capture.HasUnsavedChanges);
+
+        // 语音命令 / 深链走 ShowReports：意图已经明确，不能被守卫拦成"说了没反应"。
+        shell.ShowReports();
+
+        Assert.Equal(ShellSection.Reports, shell.SelectedSectionIndex);
+        Assert.False(shell.IsSectionSwitchWarningVisible);
+    }
+
+    [Fact]
+    public Task Reports_MoreMenuItemsCarryCommands() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedSectionIndex = ShellSection.Reports;
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
+            .Any(button => AutomationProperties.GetName(button) == "更多报告操作"));
+
+        var more = window.GetVisualDescendants().OfType<Button>()
+            .First(button => AutomationProperties.GetName(button) == "更多报告操作");
+        var flyout = Assert.IsType<MenuFlyout>(more.Flyout);
+        flyout.ShowAt(more);
+
+        // 菜单在独立的弹出树里，DataContext 必须从宿主继承下来，否则三项点了都没反应。
+        await WaitUntilAsync(() => flyout.Items.OfType<MenuItem>().All(item => item.Command is not null));
+
+        var items = flyout.Items.OfType<MenuItem>().ToArray();
+        Assert.Equal(3, items.Length);
+        Assert.All(items, item => Assert.NotNull(item.Command));
+        flyout.Hide();
+        window.Close();
+    });
+
+    [Fact]
+    public async Task Shell_ShowSearchRaisesFocusRequest()
+    {
+        using var shell = CreateShell();
+        var raised = 0;
+        shell.SearchFocusRequested += (_, _) => raised++;
+
+        shell.ShowSearchCommand.Execute(null);
+
+        Assert.Equal(1, raised);
+        await Task.CompletedTask;
+    }
+
+    private static T? Named<T>(Window window, string name) where T : Control =>
+        window.GetVisualDescendants().OfType<T>().FirstOrDefault(control => control.Name == name);
+
+    private static Grid? LayoutGrid(Window window) =>
+        window.GetVisualDescendants().OfType<Grid>().FirstOrDefault(grid => grid.Name == "LayoutGrid");
 
     private static TextBlock? TextBlockWithText(Window window, string text) =>
         window.GetVisualDescendants().OfType<TextBlock>()

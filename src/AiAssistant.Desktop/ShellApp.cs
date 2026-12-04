@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using CommunityToolkit.Mvvm.Input;
 
@@ -93,8 +94,16 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 "dark" => ThemeVariant.Dark,
                 _ => ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Dark : ThemeVariant.Light
             };
-            RequestedThemeVariant = shell.ThemeVariant;
-            shell.ThemeVariantChanged += variant => RequestedThemeVariant = variant;
+            RequestedThemeVariant = EffectiveThemeVariant(shell);
+            shell.ThemeVariantChanged += _ => RequestedThemeVariant = EffectiveThemeVariant(shell);
+
+            // 高对比度下主题变体必须跟系统方向走，否则 Fluent 控件按应用偏好取明暗色：
+            // 用户把应用切到浅色时，浅色主题的深色文字会落在黑色 HC 画布上，几乎不可读。
+            if (PlatformSettings is { } platformSettings)
+            {
+                platformSettings.ColorValuesChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(
+                    () => RequestedThemeVariant = EffectiveThemeVariant(shell));
+            }
 
             // UI E2E hook: the app normally starts as a tray-only agent; this shows the window
             // immediately so an external driver (or the in-app runner below) can exercise the real window.
@@ -113,8 +122,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             var runUiE2E = false;
 #endif
             // Tray-only on desktops that actually have a tray; without one the window must be
-            // visible, otherwise the app would start with no reachable UI at all.
-            if (showWindow || runUiE2E || !_context.TrayAvailable)
+            // visible, otherwise the app would start with no reachable UI at all. A fresh install
+            // always shows the window: starting tray-only made the first launch look like nothing
+            // happened, and the user has not been told yet that closing keeps capture running.
+            if (showWindow || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
             {
                 window.Show();
             }
@@ -159,6 +170,23 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             Trace.TraceError("UI E2E runner failed ({0}).", ex.GetType().Name);
             desktop.Shutdown(2);
         }
+    }
+
+    /// <summary>
+    /// The variant actually rendered: the user's choice normally, the system high contrast direction
+    /// while high contrast is on. Fluent's own control colours follow this value, our palette follows
+    /// the contrast preference, so both have to move together.
+    /// </summary>
+    private ThemeVariant EffectiveThemeVariant(ShellViewModel shell)
+    {
+        if (!ShellTheme.IsHighContrast(PlatformSettings))
+        {
+            return shell.ThemeVariant;
+        }
+
+        return PlatformSettings!.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark
+            ? ThemeVariant.Dark
+            : ThemeVariant.Light;
     }
 
     /// <summary>Relaunches the process and shuts the current instance down so model config can apply.</summary>

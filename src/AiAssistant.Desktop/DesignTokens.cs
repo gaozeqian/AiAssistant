@@ -54,6 +54,13 @@ public static class DesignTokens
     /// <summary>Maximum width of long-form reading panes (event detail, report body).</summary>
     public const double ReadingMaxWidth = 920;
 
+    /// <summary>
+    /// Body font stack. Inter covers Latin only, so without an explicit CJK family every Chinese
+    /// glyph falls back per character: mixed baselines, mixed weight, and macOS/Linux picking a
+    /// different face than Windows. Listing the CJK families first makes the fallback deterministic.
+    /// </summary>
+    public const string FontStack = "Inter, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC, Segoe UI, sans-serif";
+
     /// <summary>Motion durations; zeroed when the OS asks for reduced motion.</summary>
     public static class Motion
     {
@@ -91,12 +98,22 @@ public static class DesignTokens
         resources["SpaceXl"] = new Thickness(Space.Xl);
         resources["ScrollGutterMargin"] = new Thickness(0, 0, Space.ScrollGutter, 0);
 
+        // 按钮内边距按用途命名：主按钮、次按钮、密集表格行内的压缩按钮、顶栏胶囊、深色遮罩上的胶囊。
+        // 此前是 16,9 / 14,8 / 6,6 / 10,4 / 12,6 五组魔法值散在样式表和视图里。
+        resources["ButtonPadding"] = new Thickness(16, 9);
+        resources["ButtonPaddingSecondary"] = new Thickness(14, 8);
+        resources["ButtonPaddingCompact"] = new Thickness(6, 6);
+        resources["ButtonPaddingChip"] = new Thickness(10, 4);
+        resources["ButtonPaddingSegment"] = new Thickness(12, 6);
+        resources["ButtonPaddingOverlay"] = new Thickness(12, 6);
+
         resources["RadiusXs"] = new CornerRadius(Radius.Xs);
         resources["RadiusSm"] = new CornerRadius(Radius.Sm);
         resources["RadiusMd"] = new CornerRadius(Radius.Md);
         resources["RadiusLg"] = new CornerRadius(Radius.Lg);
 
         resources["ReadingMaxWidth"] = ReadingMaxWidth;
+        resources["FontFamilyBody"] = new FontFamily(FontStack);
 
         resources["DurationFast"] = TimeSpan.FromMilliseconds(reducedMotion ? 0 : Motion.FastMs);
         resources["DurationBase"] = TimeSpan.FromMilliseconds(reducedMotion ? 0 : Motion.BaseMs);
