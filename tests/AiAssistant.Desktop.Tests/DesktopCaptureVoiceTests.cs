@@ -7,6 +7,7 @@ using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using AiAssistant.Desktop.Views.Tabs;
+using AiAssistant.Testing.Common;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -54,7 +55,8 @@ public sealed partial class DesktopViewModelTests
             preferences: preferences);
         await viewModel.InitializeAsync();
 
-        viewModel.CaptureDirectoriesText = Path.GetTempPath();
+        using var whitelistDirectory = new TempArtifactDirectory("capture-whitelist");
+        viewModel.CaptureDirectoriesText = whitelistDirectory.Path;
         viewModel.CaptureIdleSeconds = 120;
         viewModel.CaptureMaxFrameSeconds = 240;
         await viewModel.SaveCaptureSettingsCommand.ExecuteAsync(null);

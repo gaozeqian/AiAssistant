@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
@@ -140,9 +141,9 @@ public sealed partial class DesktopViewModelTests
         await viewModel.RefreshAsync();
 
         Assert.True(viewModel.McpLockedByEnvironment);
-        Assert.Contains("AIASSISTANT_MCP_ENABLED", viewModel.McpStatusText, StringComparison.Ordinal);
+        Assert.Contains(EnvironmentNames.McpEnabled, viewModel.McpStatusText, StringComparison.Ordinal);
         Assert.Contains("限流上限 120 次/分", viewModel.McpStatusText, StringComparison.Ordinal);
-        Assert.Contains("已忽略环境变量 AIASSISTANT_MCP_PORT", viewModel.McpPortSourceText, StringComparison.Ordinal);
+        Assert.Contains($"已忽略环境变量 {EnvironmentNames.McpPort}", viewModel.McpPortSourceText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -155,7 +156,7 @@ public sealed partial class DesktopViewModelTests
             new FakeReportJobQueue());
         using var viewModel = new DiagnosticsViewModel(useCase, modelConfiguration: new EnvironmentModelsAdmin());
 
-        Assert.Contains("AIASSISTANT_MODEL_BASE_URL", viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
+        Assert.Contains(EnvironmentNames.ModelBaseUrl, viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
         Assert.Contains("保存后写入 models.json", viewModel.ModelConfig.ModelConfigSourceText, StringComparison.Ordinal);
     }
 

@@ -1,5 +1,6 @@
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using Avalonia.Automation;
@@ -53,7 +54,7 @@ public sealed partial class DesktopViewModelTests
 
         Assert.False(viewModel.Channels.CanToggleMeetingTranscription);
         Assert.Contains(
-            "AIASSISTANT_MEETING_TRANSCRIPTION",
+            EnvironmentNames.MeetingTranscription,
             viewModel.Channels.MeetingTranscriptionDetail,
             StringComparison.Ordinal);
         Assert.True(viewModel.Channels.CanToggleBrowserTabIngest);
