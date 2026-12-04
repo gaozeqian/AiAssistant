@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.10)"
+        description: "Release version (e.g. 0.1.11)"
         required: true
-        default: "0.1.10"
+        default: "0.1.11"
       dev_self_signed:
         description: "Explicitly build a DEVELOPER self-signed release (imports local trust roots)"
         type: boolean
