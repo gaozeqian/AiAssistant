@@ -36,7 +36,7 @@ note() { printf 'NOTE  %s\n' "$*"; }
 echo "== R1 根目录白名单 =="
 
 ALLOWED="AiAssistant.sln CHANGELOG.md CLAUDE.md CONTRIBUTING.md Directory.Build.props Directory.Build.targets Directory.Packages.props EULA.md LICENSE README.md SECURITY.md THIRD-PARTY-NOTICES.md artifacts build docs global.json native nuget.config samples src tests tools dotnet.config"
-ALLOWED_HIDDEN=".config .editorconfig .gitattributes .github .gitignore .workbuddy .workbuddy-ai"
+ALLOWED_HIDDEN=".claude .config .editorconfig .gitattributes .github .gitignore .workbuddy .workbuddy-ai"
 
 for entry in * .[!.]*; do
   [[ -e "$entry" ]] || continue
