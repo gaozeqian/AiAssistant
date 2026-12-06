@@ -9,6 +9,7 @@
 | 文档 | 说明 | 状态 |
 |---|---|---|
 | [../README.md](../README.md) | 仓库入口：定位、能力与 5 分钟上手 | living |
+| [../CLAUDE.md](../CLAUDE.md) | Claude Code 仓库操作指引：常用命令、架构大图与硬性约定 | living |
 | [development/setup-and-build.md](development/setup-and-build.md) | 三平台环境搭建、构建、运行与调试 | living |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 参与开发：分支、提交、自检与评审 | living |
 
