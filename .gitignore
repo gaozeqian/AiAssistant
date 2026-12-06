@@ -42,6 +42,8 @@
 !/.vscode/tasks.json
 !/.vscode/launch.json
 !/.vscode/extensions.json
+# Claude Code：项目级 .claude/settings.json 入库，个人覆盖配置不入库。
+/.claude/settings.local.json
 *.user
 *.suo
 *.userosscache
