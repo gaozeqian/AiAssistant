@@ -1,6 +1,6 @@
 # 架构总览
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
+> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
 
 本文件合并原 `design.md` 与 `implementation.md`，是架构层唯一事实源；具体决策依据见 [ADR 索引](../adr/README.md)。
 
@@ -38,7 +38,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | `AiAssistant.Application` | 用例与端口；只依赖 Core |
 | `AiAssistant.Capture` | 有界采集调度、背压、去重、暂停语义 |
 | `AiAssistant.Processing` | 预处理流水线、OCR、ASR、脱敏、说话人分离 |
-| `AiAssistant.Storage` | SQLite3MC、迁移、媒体 AES-GCM、向量索引、保留与日志 |
+| `AiAssistant.Storage` | SQLite3MC、迁移、媒体 AES-GCM、FTS5/vec0 检索索引、保留与日志 |
 | `AiAssistant.Models` | M.E.AI 网关、三档策略、密钥库、能力探测 |
 | `AiAssistant.Summarization` | 活动分段、检索、证据问答、日报生成 |
 | `AiAssistant.Scheduler` | 持久任务队列、补偿与单消费者 Worker |

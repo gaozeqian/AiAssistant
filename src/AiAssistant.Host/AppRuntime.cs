@@ -195,6 +195,7 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<StorageOptions>(),
             provider.GetRequiredService<ILogger<MediaRetentionService>>()));
         services.AddSingleton<IEventRepository>(eventRepository);
+        services.AddSingleton<IEmbeddingBacklog>(eventRepository);
         services.AddSingleton<IDataDeletionService>(provider => new DataDeletionService(
             connectionFactory,
             provider.GetRequiredService<IEventRepository>()));
@@ -566,6 +567,11 @@ public sealed class AppRuntime : IAsyncDisposable
         _services.GetService<IModelCapabilityProber>()?.RequestProbe();
 
         await _services.GetRequiredService<ReportJobWorker>().StartAsync(ct);
+        if (_services.GetService<EventIndexWorker>() is { } indexWorker)
+        {
+            await indexWorker.StartAsync(ct);
+        }
+
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
         await _services.GetRequiredService<ICaptureCoordinator>().StartAsync(ct);
         await _services.GetRequiredService<MeetingTranscriptionService>().StartAsync(ct);

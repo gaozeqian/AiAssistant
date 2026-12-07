@@ -1,0 +1,254 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
+using AiAssistant.Core.ValueObjects;
+using AiAssistant.Storage;
+using AiAssistant.Storage.KeyStores;
+using AiAssistant.Storage.Media;
+using AiAssistant.Storage.Sqlite;
+using AiAssistant.Storage.Vectors;
+using AiAssistant.Testing.Common;
+using Microsoft.Data.Sqlite;
+
+namespace AiAssistant.Storage.Tests;
+
+[Trait("Category", "Unit")]
+public sealed class N3SearchIndexTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public N3SearchIndexTests()
+    {
+        _tempRoot = TempArtifactDirectory.CreatePath("n3-search");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+            {
+                Directory.Delete(_tempRoot, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore transient OS cleanup locks in temp dir.
+        }
+    }
+
+    [Fact]
+    public async Task Fts5_FindsThreeCharacterChineseSubstring_AndFallsBackForTwoCharacterQuery()
+    {
+        var fixture = await CreateFixtureAsync("fts");
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_fts_long", "2026-12-07", "Rider", "项目管理 数据库 索引", "项目管理系统设计"),
+            Event("evt_fts_short", "2026-12-07", "Chrome", "项目 周会", null)
+        ], CancellationToken.None);
+
+        var longResults = await QueryAsync(fixture.Repository, "项目管理");
+        Assert.Contains(longResults, item => item.Id == "evt_fts_long");
+        Assert.DoesNotContain(longResults, item => item.Id == "evt_fts_short");
+
+        await using (var connection = await fixture.Factory.OpenConnectionAsync(CancellationToken.None))
+        await using (var ftsCommand = connection.CreateCommand())
+        {
+            ftsCommand.CommandText = "SELECT count(*) FROM event_fts WHERE event_fts MATCH '\"项目管理\"';";
+            var ftsHits = Convert.ToInt64(
+                await ftsCommand.ExecuteScalarAsync(CancellationToken.None),
+                CultureInfo.InvariantCulture);
+            Assert.True(ftsHits > 0, "FTS5 trigram index should contain the Chinese phrase.");
+        }
+
+        var shortResults = await QueryAsync(fixture.Repository, "项目");
+        Assert.Contains(shortResults, item => item.Id == "evt_fts_long");
+        Assert.Contains(shortResults, item => item.Id == "evt_fts_short");
+    }
+
+    [Fact]
+    public async Task VectorSearch_FiltersByLocalDateAndAppInsideIndex()
+    {
+        var fixture = await CreateFixtureAsync("vector-filter");
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_old", "2026-12-01", "Rider", "old", null),
+            Event("evt_new", "2026-12-07", "Chrome", "new", null)
+        ], CancellationToken.None);
+
+        if (!fixture.Factory.IsNativeSqliteVecLoaded)
+        {
+            Assert.Skip("sqlite-vec native binary is not available on this platform.");
+        }
+
+        using var vectors = new HybridSqliteVectorIndex(fixture.Factory);
+        var model = new VectorModelDescriptor("n3-test", "1.0", 4);
+        await vectors.UpsertAsync("evt_old", new float[] { 1.0f, 0.0f, 0.0f, 0.0f }, model, CancellationToken.None);
+        await vectors.UpsertAsync("evt_new", new float[] { 0.9f, 0.1f, 0.0f, 0.0f }, model, CancellationToken.None);
+        Assert.Equal(2, await CountAsync(fixture.Factory, "vec_events"));
+
+        var all = await vectors.SearchAsync(
+            new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
+            topK: 2,
+            CancellationToken.None);
+        Assert.Equal(["evt_old", "evt_new"], all.Select(hit => hit.EventId));
+
+        var onlyNew = await vectors.SearchAsync(
+            new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
+            topK: 2,
+            new VectorSearchFilter(new DateOnly(2026, 12, 7), new DateOnly(2026, 12, 7)),
+            CancellationToken.None);
+        Assert.Single(onlyNew);
+        Assert.Equal("evt_new", onlyNew[0].EventId);
+
+        var onlyRider = await vectors.SearchAsync(
+            new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
+            topK: 2,
+            new VectorSearchFilter(AppNames: new HashSet<string>(StringComparer.Ordinal) { "Rider" }),
+            CancellationToken.None);
+        Assert.Single(onlyRider);
+        Assert.Equal("evt_old", onlyRider[0].EventId);
+    }
+
+    [Fact]
+    public async Task DataDeletion_RemovesDerivedVecRows_ForDateAndAll()
+    {
+        var fixture = await CreateFixtureAsync("delete");
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_old", "2026-12-01", "Rider", "old", null),
+            Event("evt_new", "2026-12-07", "Chrome", "new", null)
+        ], CancellationToken.None);
+
+        using (var vectors = new HybridSqliteVectorIndex(fixture.Factory))
+        {
+            var model = new VectorModelDescriptor("n3-test", "1.0", 4);
+            await vectors.UpsertAsync("evt_old", new float[] { 1.0f, 0.0f, 0.0f, 0.0f }, model, CancellationToken.None);
+            await vectors.UpsertAsync("evt_new", new float[] { 0.9f, 0.1f, 0.0f, 0.0f }, model, CancellationToken.None);
+        }
+
+        if (!fixture.Factory.IsNativeSqliteVecLoaded)
+        {
+            Assert.Skip("sqlite-vec native binary is not available on this platform.");
+        }
+
+        var deletion = new DataDeletionService(fixture.Factory, fixture.Repository);
+        await deletion.PurgeDateAsync(new DateOnly(2026, 12, 1), CancellationToken.None);
+        Assert.Equal(1, await CountAsync(fixture.Factory, "vec_events"));
+        Assert.Equal(1, await CountAsync(fixture.Factory, "event_vectors"));
+
+        await deletion.PurgeAllAsync(CancellationToken.None);
+        Assert.Equal(0, await CountAsync(fixture.Factory, "vec_events"));
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors"));
+    }
+
+    [Fact]
+    public async Task UnindexedBacklog_ReturnsNewestFirst_AndSkipsIndexedEvents()
+    {
+        var fixture = await CreateFixtureAsync("backlog");
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_old", "2026-12-01", "Rider", "old", null),
+            Event("evt_mid", "2026-12-05", "Rider", "mid", null),
+            Event("evt_new", "2026-12-07", "Chrome", "new", null)
+        ], CancellationToken.None);
+
+        using var vectors = new HybridSqliteVectorIndex(fixture.Factory);
+        var backlog = (IEmbeddingBacklog)fixture.Repository;
+        var ids = await ReadBacklogIdsAsync(backlog, 10);
+        Assert.Equal(["evt_new", "evt_mid", "evt_old"], ids);
+
+        await vectors.UpsertAsync(
+            "evt_new",
+            new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
+            new VectorModelDescriptor("n3-test", "1.0", 4),
+            CancellationToken.None);
+
+        ids = await ReadBacklogIdsAsync(backlog, 10);
+        Assert.Equal(["evt_mid", "evt_old"], ids);
+    }
+
+    [Fact]
+    public async Task Migration_AdvancesSchemaToFullTextAndVectorMetadataVersion()
+    {
+        var fixture = await CreateFixtureAsync("schema");
+        var health = await fixture.Maintenance.CheckHealthAsync(CancellationToken.None);
+        Assert.Equal(6, health.SchemaVersion.Number);
+
+        await using var connection = await fixture.Factory.OpenConnectionAsync(CancellationToken.None);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'event_fts';";
+        Assert.Equal(1L, Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture));
+    }
+
+    private async Task<Fixture> CreateFixtureAsync(string folder)
+    {
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, folder) };
+        var keyStore = new StaticKeyStore(RandomNumberGenerator.GetBytes(32));
+        var factory = new EncryptedSqliteConnectionFactory(options, keyStore);
+        var maintenance = new SqliteDatabaseMaintenanceService(factory);
+        await maintenance.InitializeAsync(CancellationToken.None);
+        var media = new AesGcmMediaStore(factory, keyStore);
+        var repository = new SqliteEventRepository(factory, media);
+        return new Fixture(factory, maintenance, repository);
+    }
+
+    private static ActivityEvent Event(
+        string id,
+        string localDate,
+        string app,
+        string text,
+        string? title)
+    {
+        var date = DateOnly.ParseExact(localDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var timestamp = OccurredTimestamp.FromInstant(
+            new DateTimeOffset(date.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero),
+            TimeZoneInfo.Utc);
+        return new ActivityEvent(
+            id,
+            timestamp,
+            SourceKind.WindowActivity,
+            app,
+            title ?? text,
+            extractedText: text);
+    }
+
+    private static async Task<List<string>> ReadBacklogIdsAsync(IEmbeddingBacklog backlog, int limit)
+    {
+        var ids = new List<string>();
+        await foreach (var item in backlog.QueryUnindexedAsync(limit, CancellationToken.None))
+        {
+            ids.Add(item.Id);
+        }
+
+        return ids;
+    }
+
+    private static async Task<List<ActivityEvent>> QueryAsync(IEventRepository repository, string keyword)
+    {
+        var results = new List<ActivityEvent>();
+        await foreach (var item in repository.QueryAsync(
+                           new EventQuery(SearchKeyword: keyword, Limit: 10),
+                           CancellationToken.None))
+        {
+            results.Add(item);
+        }
+
+        return results;
+    }
+
+    private static async Task<long> CountAsync(EncryptedSqliteConnectionFactory factory, string table)
+    {
+        await using var connection = await factory.OpenConnectionAsync(CancellationToken.None);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT count(*) FROM {table};";
+        return Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture);
+    }
+
+    private sealed record Fixture(
+        EncryptedSqliteConnectionFactory Factory,
+        SqliteDatabaseMaintenanceService Maintenance,
+        SqliteEventRepository Repository);
+}

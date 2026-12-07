@@ -81,6 +81,51 @@ public sealed class EmbeddingAndBenchmarkTests
         Assert.Contains("结构化 JSON", report.ToMarkdown(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task EmbeddingIndexer_LoadsAllPagesBeyondSinglePageLimit()
+    {
+        var events = Enumerable.Range(0, 1001)
+            .Select(index => Event($"e{index:D4}", "Rider", $"Title {index}"))
+            .ToArray();
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex();
+        var indexer = new EventEmbeddingIndexer(new FakeEventRepository(events), vectors, model);
+
+        var indexed = await indexer.IndexDateAsync(new DateOnly(2026, 11, 20), CancellationToken.None);
+
+        Assert.Equal(1001, indexed);
+        Assert.Equal(1001, vectors.Upserts.Count);
+    }
+
+    [Fact]
+    public async Task EventIndexWorker_IndexesBacklog_WhenModelOperational()
+    {
+        var item = Event("e1", "Rider", "Main.cs");
+        var events = new FakeEventRepository([item]);
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex();
+        var indexer = new EventEmbeddingIndexer(events, vectors, model);
+        var options = new EventIndexOptions
+        {
+            BatchSize = 10,
+            IdleDelay = TimeSpan.FromMilliseconds(10),
+            BusyDelay = TimeSpan.FromMilliseconds(10),
+            ErrorDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var worker = new EventIndexWorker(
+            new FakeBacklog([item]),
+            indexer,
+            model,
+            options,
+            NullLogger<EventIndexWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+        await vectors.Upserted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+    }
+
     private static ActivityEvent Event(string id, string app, string title) =>
         new(
             id,
@@ -99,7 +144,27 @@ public sealed class EmbeddingAndBenchmarkTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             await Task.Yield();
-            foreach (var item in events)
+            var filtered = events.AsEnumerable();
+            if (query.LocalDate.HasValue)
+            {
+                filtered = filtered.Where(item => item.Timestamp.LocalDate == query.LocalDate.Value);
+            }
+
+            if (query.Before is { } cursor)
+            {
+                filtered = filtered.Where(item =>
+                    item.Timestamp.OccurredAtUtc < cursor.OccurredAtUtc ||
+                    (item.Timestamp.OccurredAtUtc == cursor.OccurredAtUtc &&
+                     string.CompareOrdinal(item.Id, cursor.EventId) < 0));
+            }
+
+            filtered = query.Descending
+                ? filtered.OrderByDescending(item => item.Timestamp.OccurredAtUtc)
+                    .ThenByDescending(item => item.Id, StringComparer.Ordinal)
+                : filtered.OrderBy(item => item.Timestamp.OccurredAtUtc)
+                    .ThenBy(item => item.Id, StringComparer.Ordinal);
+
+            foreach (var item in filtered.Take(Math.Clamp(query.Limit, 1, 10_000)))
             {
                 yield return item;
             }
@@ -111,6 +176,20 @@ public sealed class EmbeddingAndBenchmarkTests
             Task.FromResult<IReadOnlyList<DateOnly>>(events.Select(item => item.Timestamp.LocalDate).Distinct().ToArray());
         public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) => Task.FromResult(false);
         public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct) => Task.FromResult(0);
+    }
+
+    private sealed class FakeBacklog(IReadOnlyList<ActivityEvent> events) : IEmbeddingBacklog
+    {
+        public async IAsyncEnumerable<ActivityEvent> QueryUnindexedAsync(
+            int limit,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            foreach (var item in events.Take(limit))
+            {
+                yield return item;
+            }
+        }
     }
 
     private sealed class FakeEmbeddingModel : IModelGateway
@@ -140,6 +219,7 @@ public sealed class EmbeddingAndBenchmarkTests
     private sealed class FakeVectorIndex : IVectorIndex
     {
         public List<(string EventId, VectorModelDescriptor Model)> Upserts { get; } = [];
+        public TaskCompletionSource<bool> Upserted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public VectorModelDescriptor? RebuiltModel { get; private set; }
         public int RebuiltCount { get; private set; }
 
@@ -149,6 +229,7 @@ public sealed class EmbeddingAndBenchmarkTests
         public Task UpsertAsync(string eventId, ReadOnlyMemory<float> embedding, VectorModelDescriptor model, CancellationToken ct)
         {
             Upserts.Add((eventId, model));
+            Upserted.TrySetResult(true);
             return Task.CompletedTask;
         }
 

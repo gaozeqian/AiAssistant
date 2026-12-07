@@ -1,6 +1,6 @@
 # 路线图与当前状态
 
-> **状态**：living ｜ **最后更新**：2026-12-04 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：阶段完成、优先级调整或发布计划变化时
+> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：阶段完成、优先级调整或发布计划变化时
 
 本文件合并原 `status/status.md`、`status/backlog.md` 与 `release/known-limitations.md`。
 
@@ -57,6 +57,7 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 - [ ] 浏览器扩展适配 Firefox MV3 命名空间，并把端口从扩展设置改为自动发现。
 - [ ] macOS / Linux 的原生键鼠空闲探针（CGEventSource / XScreenSaver），替代当前的“内容稳定度”近似。
 - [x] Windows 用 UI Automation 替代 `EnumChildWindows` 读取浏览器与 Electron 应用文本：Chromium/Electron（`Chrome_WidgetWin_*`）、Firefox、WinUI 框架窗口直接走 UIA，并按需发送 MSAA 根请求激活 Chromium 的渲染器无障碍；其余窗口保留 Win32 快路径，读不到再降级 UIA，最后才是 OCR。
+- [x] 检索索引：FTS5 `trigram` 全文索引 + `vec0` cosine KNN + `local_date/app_name` 元数据过滤；删除清理与 `event_vectors` 惰性回填；检索失败回退加密表 SIMD。详见 [ADR-0004](../adr/0004-sqlite-vec-isolation-and-fallback.md)。
 - [ ] 可选 Whisper/说话人分离资产的按需打包矩阵。
 - [ ] MCP 工具级审计与更细粒度限流（保持只读与默认关闭）。
 - [x] 跨设备加密备份/迁移：每个备份独立生成 256 位密钥（Crockford Base32），AES-256-GCM 分块加密数据库、媒体与主密钥；恢复时重新绑定目标机器的系统密钥库。备份密钥轮换仍待补充。
