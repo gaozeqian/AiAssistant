@@ -142,6 +142,39 @@ internal static class SchemaMigrator
             """
             ALTER TABLE report_jobs ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
             """)
+        ,
+        new(
+            new SchemaVersion(6, "S11_EventFullTextIndex"),
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5(
+                app_name,
+                window_title,
+                extracted_text,
+                summary,
+                content='events',
+                content_rowid='rowid',
+                tokenize='trigram'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS event_fts_ai AFTER INSERT ON events BEGIN
+                INSERT INTO event_fts(rowid, app_name, window_title, extracted_text, summary)
+                VALUES (new.rowid, new.app_name, new.window_title, new.extracted_text, new.summary);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS event_fts_ad AFTER DELETE ON events BEGIN
+                INSERT INTO event_fts(event_fts, rowid, app_name, window_title, extracted_text, summary)
+                VALUES ('delete', old.rowid, old.app_name, old.window_title, old.extracted_text, old.summary);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS event_fts_au AFTER UPDATE ON events BEGIN
+                INSERT INTO event_fts(event_fts, rowid, app_name, window_title, extracted_text, summary)
+                VALUES ('delete', old.rowid, old.app_name, old.window_title, old.extracted_text, old.summary);
+                INSERT INTO event_fts(rowid, app_name, window_title, extracted_text, summary)
+                VALUES (new.rowid, new.app_name, new.window_title, new.extracted_text, new.summary);
+            END;
+
+            INSERT INTO event_fts(event_fts) VALUES('rebuild');
+            """)
     ];
 
     public static async Task<SchemaVersion> MigrateAsync(SqliteConnection connection, CancellationToken ct = default)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using Microsoft.Data.Sqlite;
 
@@ -36,6 +37,12 @@ public sealed class DataDeletionService : IDataDeletionService
 
         await using var connection = await _connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
+        await ExecuteVecEventsDeletionAsync(
+            connection,
+            tx,
+            "DELETE FROM vec_events WHERE local_date = $date;",
+            date,
+            ct);
         var reports = await ExecuteAsync(connection, tx, "DELETE FROM daily_reports WHERE local_date = $date;", date, ct);
         // 周报跨越 7 天：只要区间覆盖该日期，就说明它包含这一天的数据，必须一并删除。
         reports += await ExecuteAsync(
@@ -71,6 +78,7 @@ public sealed class DataDeletionService : IDataDeletionService
             voiceCommands = await CountAsync(connection, tx, "SELECT COUNT(*) FROM voice_commands;", ct);
             mediaRefs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM content_refs;", ct);
 
+            await ExecuteVecEventsDeletionAsync(connection, tx, "DELETE FROM vec_events;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM event_vectors;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM events;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM content_refs;", null, ct);
@@ -154,5 +162,41 @@ public sealed class DataDeletionService : IDataDeletionService
         }
 
         return await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task ExecuteVecEventsDeletionAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string sql,
+        string? date,
+        CancellationToken ct)
+    {
+        if (!await TableExistsAsync(connection, tx, "vec_events", ct))
+        {
+            return;
+        }
+
+        try
+        {
+            await ExecuteAsync(connection, tx, sql, date, ct);
+        }
+        catch (SqliteException ex)
+        {
+            // v1 vec_events has no local_date metadata; the derived index is rebuilt lazily.
+            SuppressedExceptionLog.Trace("Storage.Sqlite.DataDeletionService.VecEvents", ex);
+        }
+    }
+
+    private static async Task<bool> TableExistsAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string tableName,
+        CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = $name LIMIT 1;";
+        command.Parameters.AddWithValue("$name", tableName);
+        return await command.ExecuteScalarAsync(ct) is not null;
     }
 }

@@ -104,7 +104,11 @@ public sealed class HybridSearchService(
                     ct);
                 if (embedding.Vectors.Count > 0)
                 {
-                    var hits = await vectors.SearchAsync(embedding.Vectors[0], options.CandidateLimit, ct);
+                    var hits = await vectors.SearchAsync(
+                        embedding.Vectors[0],
+                        options.CandidateLimit,
+                        new VectorSearchFilter(fromDate, toDate),
+                        ct);
                     for (var rank = 0; rank < hits.Count; rank++)
                     {
                         var item = await events.GetByIdAsync(hits[rank].EventId, ct);

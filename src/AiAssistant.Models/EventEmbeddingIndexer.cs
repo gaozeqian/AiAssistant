@@ -5,7 +5,8 @@ namespace AiAssistant.Models;
 
 /// <summary>
 /// Embeds captured events through the model gateway and writes versioned vectors through IVectorIndex.
-/// No model call is made at startup; indexing is explicit and replaceable.
+/// No model call is made during construction; the background worker, explicit date command, or rebuild
+/// command drives indexing.
 /// </summary>
 public sealed class EventEmbeddingIndexer(
     IEventRepository events,
@@ -17,25 +18,21 @@ public sealed class EventEmbeddingIndexer(
     private const string ModelVersion = "1.0";
     private const int MaxIndexTextLength = 800;
     private const int BatchSize = 24;
+    private const int PageSize = 1000;
 
     public async Task<int> IndexDateAsync(DateOnly localDate, CancellationToken ct)
     {
-        var items = new List<ActivityEvent>();
-        await foreach (var item in events.QueryAsync(new EventQuery(LocalDate: localDate, Limit: 10_000), ct))
-        {
-            items.Add(item);
-        }
-
+        var items = await LoadAllAsync(new EventQuery(LocalDate: localDate), ct);
         return await IndexAsync(items, ct);
     }
 
+    /// <summary>Indexes a caller-supplied batch; used by the background backlog worker.</summary>
+    public Task<int> IndexEventsAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct) =>
+        IndexAsync(items, ct);
+
     public async Task<int> RebuildAllAsync(CancellationToken ct)
     {
-        var all = new List<ActivityEvent>();
-        await foreach (var item in events.QueryAsync(new EventQuery(Limit: 10_000), ct))
-        {
-            all.Add(item);
-        }
+        var all = await LoadAllAsync(new EventQuery(), ct);
 
         if (all.Count == 0)
         {
@@ -58,7 +55,7 @@ public sealed class EventEmbeddingIndexer(
         return all.Count;
     }
 
-    private async Task<int> IndexAsync(List<ActivityEvent> items, CancellationToken ct)
+    private async Task<int> IndexAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct)
     {
         if (items.Count == 0)
         {
@@ -86,6 +83,42 @@ public sealed class EventEmbeddingIndexer(
         }
 
         return indexed;
+    }
+
+    private async Task<List<ActivityEvent>> LoadAllAsync(EventQuery baseQuery, CancellationToken ct)
+    {
+        var all = new List<ActivityEvent>();
+        EventCursor? cursor = null;
+        while (true)
+        {
+            var page = new List<ActivityEvent>(PageSize);
+            var query = baseQuery with
+            {
+                Limit = PageSize,
+                Descending = true,
+                Before = cursor
+            };
+            await foreach (var item in events.QueryAsync(query, ct))
+            {
+                page.Add(item);
+            }
+
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            all.AddRange(page);
+            if (page.Count < PageSize)
+            {
+                break;
+            }
+
+            var last = page[^1];
+            cursor = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id);
+        }
+
+        return all;
     }
 
     private async IAsyncEnumerable<(string EventId, ReadOnlyMemory<float> Embedding)> GenerateBatchesAsync(

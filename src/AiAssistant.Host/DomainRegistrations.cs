@@ -305,6 +305,14 @@ internal static class DomainRegistrations
             gateway,
             configuration.Policy.DefaultTier,
             documentStyle));
+        // Local and intranet embeddings can be reconciled automatically. Public-cloud auto-indexing
+        // stays off until explicit consent is wired (privacy invariant N4); users can still run
+        // --rebuild-vectors deliberately.
+        if (configuration.Embedding.Tier is ModelEndpointTier.LocalOffline or ModelEndpointTier.CorporateIntranet)
+        {
+            services.AddSingleton(new EventIndexOptions());
+            services.AddSingleton<EventIndexWorker>();
+        }
         services.AddSingleton(provider => new ModelBenchmarkRunner(
             provider.GetRequiredService<IModelGateway>(),
             configuration.Policy.DefaultTier,

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
@@ -12,7 +13,7 @@ namespace AiAssistant.Storage.Sqlite;
 /// <summary>
 /// Transactional SQLite3MC event repository ensuring events and AES-GCM media blobs become visible atomically.
 /// </summary>
-public sealed class SqliteEventRepository : IEventRepository
+public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
 {
     private readonly EncryptedSqliteConnectionFactory _connectionFactory;
     private readonly AesGcmMediaStore _mediaStore;
@@ -158,8 +159,37 @@ public sealed class SqliteEventRepository : IEventRepository
 
         if (!string.IsNullOrWhiteSpace(query.SearchKeyword))
         {
-            clauses.Add("(e.app_name LIKE $kw OR e.window_title LIKE $kw OR e.extracted_text LIKE $kw OR e.summary LIKE $kw)");
-            cmd.Parameters.AddWithValue("$kw", $"%{query.SearchKeyword.Trim()}%");
+            var keyword = query.SearchKeyword.Trim();
+            var usedFts = false;
+            if (keyword.Length >= 3)
+            {
+                try
+                {
+                    var ftsQuery = ToFtsPhrase(keyword);
+                    await using var ftsCheck = conn.CreateCommand();
+                    ftsCheck.CommandText = "SELECT EXISTS(SELECT 1 FROM event_fts WHERE event_fts MATCH $fts LIMIT 1);";
+                    ftsCheck.Parameters.AddWithValue("$fts", ftsQuery);
+                    var hasMatch = Convert.ToInt64(
+                        await ftsCheck.ExecuteScalarAsync(ct),
+                        CultureInfo.InvariantCulture);
+                    if (hasMatch == 1)
+                    {
+                        clauses.Add("e.rowid IN (SELECT rowid FROM event_fts WHERE event_fts MATCH $fts)");
+                        cmd.Parameters.AddWithValue("$fts", ftsQuery);
+                        usedFts = true;
+                    }
+                }
+                catch (SqliteException ex)
+                {
+                    SuppressedExceptionLog.Trace("Storage.Sqlite.SqliteEventRepository.QueryAsync.Fts", ex);
+                }
+            }
+
+            if (!usedFts)
+            {
+                clauses.Add("(e.app_name LIKE $kw OR e.window_title LIKE $kw OR e.extracted_text LIKE $kw OR e.summary LIKE $kw)");
+                cmd.Parameters.AddWithValue("$kw", $"%{keyword}%");
+            }
         }
 
         // Keyset paging: strictly "older than the cursor row". Newly captured events sort before
@@ -189,6 +219,34 @@ public sealed class SqliteEventRepository : IEventRepository
             ORDER BY e.occurred_at_utc {direction}, e.id {direction}
             LIMIT $limit;
             """;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            yield return ReadEvent(reader);
+        }
+    }
+
+    public async IAsyncEnumerable<ActivityEvent> QueryUnindexedAsync(
+        int limit,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var clamped = Math.Clamp(limit, 1, 1000);
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                e.id, e.occurred_at_utc, e.ended_at_utc, e.local_date, e.time_zone_id, e.utc_offset_minutes,
+                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.phash, e.privacy, e.metadata_json,
+                c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
+            FROM events e
+            LEFT JOIN event_vectors v ON v.event_id = e.id
+            LEFT JOIN content_refs c ON e.content_id = c.content_id
+            WHERE v.event_id IS NULL
+            ORDER BY e.occurred_at_utc DESC, e.id DESC
+            LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$limit", clamped);
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -343,6 +401,9 @@ public sealed class SqliteEventRepository : IEventRepository
 
         await cmd.ExecuteNonQueryAsync(ct);
     }
+
+    private static string ToFtsPhrase(string keyword) =>
+        "\"" + keyword.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     private static ActivityEvent ReadEvent(SqliteDataReader reader)
     {

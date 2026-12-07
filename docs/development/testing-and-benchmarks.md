@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -87,6 +87,8 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 # 真实窗口自驱动 E2E（截图/报告写入 artifacts/test-results/e2e）
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
 ```
+
+检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog 与 schema v6；`AiAssistant.Models.Tests` 覆盖 >1000 条分页与 `EventIndexWorker`；真实 embedding 仍由 `--benchmark-retrieval` 覆盖。
 
 样本格式：
 

@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 检索索引升级：新增 FTS5 `event_fts`（trigram）全文索引；向量查询首选 `vec_events` 的 `vec0` KNN（cosine + `local_date/app_name` 元数据过滤），索引缺失/不完整/查询失败时回退加密表 SIMD。问答的历史日期范围不再“先取全局 TopK 再过滤”。
+- 新增后台事件索引 worker：按 newest-first 回填未索引事件；本机/内网 embedding 自动运行，公网 embedding 仍需显式 `--rebuild-vectors`（等显式同意接线）。
+- `IndexDateAsync`/`RebuildAllAsync` 改为 keyset 分页加载，去掉 10,000 条上限；重建按 newest-first。
+- 升级后首次检索会在需要时从 `event_vectors` 惰性回填 `vec_events`；回填完成前结果正确但延迟较高。
+
+### Fixed
+
+- 删除事件、按日清理与全量清理时同步删除 `vec_events` 派生索引，避免 stale 向量占用 TopK（虚拟表没有外键级联）。
+- 中文检索：≥3 字走 FTS5 trigram；2 字查询因 trigram 限制回退 `LIKE`。
+
 ## [0.1.13] - 2026-12-04
 
 界面收口：语音「命令记录」改为整页滚动，日报/周报正文铺满阅读区，MCP 端口单行显示，诊断日志表头与数据行对齐。
