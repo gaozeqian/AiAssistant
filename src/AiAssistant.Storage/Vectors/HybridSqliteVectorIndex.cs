@@ -15,7 +15,7 @@ namespace AiAssistant.Storage.Vectors;
 /// </summary>
 public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory connectionFactory) : IVectorIndex, IDisposable
 {
-    private const string PrimaryIndexName = "events_semantic_v1";
+    private const string PrimaryIndexName = VectorIndexNames.Primary;
 
     private readonly SemaphoreSlim _vecSchemaGate = new(1, 1);
     private bool _vecSchemaChecked;

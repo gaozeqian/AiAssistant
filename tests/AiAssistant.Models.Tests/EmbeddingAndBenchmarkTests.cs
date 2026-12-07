@@ -82,6 +82,42 @@ public sealed class EmbeddingAndBenchmarkTests
     }
 
     [Fact]
+    public async Task EmbeddingIndexer_ResumesFromCheckpoint_WhenActiveModelMatches()
+    {
+        var events = new FakeEventRepository(
+        [
+            Event("e1", "Rider", "Oldest", minute: 0),
+            Event("e2", "Rider", "Middle", minute: 10),
+            Event("e3", "Rider", "Newest", minute: 20)
+        ]);
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex();
+        var checkpoints = new FakeCheckpointStore();
+        await checkpoints.SaveAsync(
+            VectorIndexNames.Primary,
+            new RebuildCheckpoint(
+                model.EmbeddingModelId,
+                "1.0",
+                3,
+                new DateTimeOffset(2026, 11, 20, 1, 10, 0, TimeSpan.Zero),
+                "e2"),
+            CancellationToken.None);
+
+        var indexer = new EventEmbeddingIndexer(
+            events,
+            vectors,
+            model,
+            checkpointStore: checkpoints);
+
+        var indexed = await indexer.RebuildAllAsync(CancellationToken.None);
+
+        Assert.Equal(1, indexed);
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+        Assert.DoesNotContain(vectors.Upserts, upsert => upsert.EventId is "e2" or "e3");
+        Assert.Null(await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task EmbeddingIndexer_LoadsAllPagesBeyondSinglePageLimit()
     {
         var events = Enumerable.Range(0, 1001)
@@ -126,10 +162,12 @@ public sealed class EmbeddingAndBenchmarkTests
         Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
     }
 
-    private static ActivityEvent Event(string id, string app, string title) =>
+    private static ActivityEvent Event(string id, string app, string title, int minute = 0) =>
         new(
             id,
-            OccurredTimestamp.FromInstant(new DateTimeOffset(2026, 11, 20, 1, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc),
+            OccurredTimestamp.FromInstant(
+                new DateTimeOffset(2026, 11, 20, 1, minute, 0, TimeSpan.Zero),
+                TimeZoneInfo.Utc),
             SourceKind.WindowActivity,
             app,
             title);
@@ -176,6 +214,26 @@ public sealed class EmbeddingAndBenchmarkTests
             Task.FromResult<IReadOnlyList<DateOnly>>(events.Select(item => item.Timestamp.LocalDate).Distinct().ToArray());
         public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) => Task.FromResult(false);
         public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct) => Task.FromResult(0);
+    }
+
+    private sealed class FakeCheckpointStore : IRebuildCheckpointStore
+    {
+        private readonly Dictionary<string, RebuildCheckpoint> _checkpoints = new(StringComparer.Ordinal);
+
+        public Task<RebuildCheckpoint?> GetAsync(string indexName, CancellationToken ct) =>
+            Task.FromResult(_checkpoints.TryGetValue(indexName, out var checkpoint) ? checkpoint : null);
+
+        public Task SaveAsync(string indexName, RebuildCheckpoint checkpoint, CancellationToken ct)
+        {
+            _checkpoints[indexName] = checkpoint;
+            return Task.CompletedTask;
+        }
+
+        public Task ClearAsync(string indexName, CancellationToken ct)
+        {
+            _checkpoints.Remove(indexName);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeBacklog(IReadOnlyList<ActivityEvent> events) : IEmbeddingBacklog

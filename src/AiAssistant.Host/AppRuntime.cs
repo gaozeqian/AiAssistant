@@ -202,6 +202,7 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<IDatabaseMaintenanceService>(maintenance);
         services.AddSingleton<IReportJobQueue>(jobQueue);
         services.AddSingleton<IVectorIndex>(new HybridSqliteVectorIndex(connectionFactory));
+        services.AddSingleton<IRebuildCheckpointStore>(new SqliteRebuildCheckpointStore(connectionFactory));
         services.AddSingleton(secretStore);
         services.AddSingleton(modelsConfiguration);
         DomainRegistrations.RegisterReports(services, modelsConfiguration, dataDirectory, clock);

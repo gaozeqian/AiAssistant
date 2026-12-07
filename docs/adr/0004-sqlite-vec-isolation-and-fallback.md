@@ -26,7 +26,8 @@
 - 全文检索新增 FTS5 `trigram` 外部内容表 `event_fts`（触发器维护）：查询 ≥3 字符走 FTS5；<3 字符或 FTS 无命中回退 `LIKE`（中文 2 字查询的已知限制）。
 - 渲染层只依赖 `IVectorIndex.SearchAsync(..., VectorSearchFilter, ...)`；日期/应用过滤在索引入口下推，不再由 `HybridSearchService` 在全局 TopK 之后补过滤。
 - 增量索引：`IEmbeddingBacklog.QueryUnindexedAsync` 按 newest-first 提供未索引事件，`EventIndexWorker` 单消费者回填；本机/内网 embedding 自动运行，公网 embedding 仍要求显式 `--rebuild-vectors`（等 N4 同意接线）。
-- 重建分页：`IndexDateAsync`/`RebuildAllAsync` 用 keyset 分页（1000/页）去掉 10,000 条上限；重建仍是单事务、全有或全无，checkpoint 级 resume 留待后续。
+- 重建分页：`IndexDateAsync`/`RebuildAllAsync` 用 keyset 分页（1000/页）去掉 10,000 条上限。
+- 可恢复重建（2026-12 追加）：同一模型/维度下，`EventEmbeddingIndexer.RebuildAllAsync` 以 24 条/批 upsert，并把 `(last_occurred_at_utc, last_event_id)` 写入 `vector_rebuild_state`；中断后重跑从游标继续，不再长时间持有单个写事务。模型/维度变化仍走单事务原子重建（staging/model-version 设计留待后续）。
 
 ## 后果
 
