@@ -304,7 +304,8 @@ internal static class DomainRegistrations
             provider.GetRequiredService<IVectorIndex>(),
             gateway,
             configuration.Policy.DefaultTier,
-            documentStyle));
+            documentStyle,
+            provider.GetRequiredService<IRebuildCheckpointStore>()));
         // Local and intranet embeddings can be reconciled automatically. Public-cloud auto-indexing
         // stays off until explicit consent is wired (privacy invariant N4); users can still run
         // --rebuild-vectors deliberately.

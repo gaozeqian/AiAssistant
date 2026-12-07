@@ -175,6 +175,20 @@ internal static class SchemaMigrator
 
             INSERT INTO event_fts(event_fts) VALUES('rebuild');
             """)
+        ,
+        new(
+            new SchemaVersion(7, "S12_VectorRebuildCheckpoint"),
+            """
+            CREATE TABLE IF NOT EXISTS vector_rebuild_state (
+                index_name TEXT PRIMARY KEY,
+                model_id TEXT NOT NULL,
+                model_version TEXT NOT NULL,
+                dimensions INTEGER NOT NULL,
+                last_occurred_at_utc TEXT NULL,
+                last_event_id TEXT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+            """)
     ];
 
     public static async Task<SchemaVersion> MigrateAsync(SqliteConnection connection, CancellationToken ct = default)

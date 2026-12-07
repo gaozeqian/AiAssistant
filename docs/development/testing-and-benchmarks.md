@@ -88,7 +88,7 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
 ```
 
-检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog 与 schema v6；`AiAssistant.Models.Tests` 覆盖 >1000 条分页与 `EventIndexWorker`；真实 embedding 仍由 `--benchmark-retrieval` 覆盖。
+检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取与 schema v7；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker` 与 checkpoint 续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖。
 
 样本格式：
 

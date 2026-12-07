@@ -87,6 +87,7 @@ public sealed class DataDeletionService : IDataDeletionService
             await ExecuteAsync(connection, tx, "DELETE FROM report_jobs;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM voice_commands;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM vector_index_meta;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM vector_rebuild_state;", null, ct);
             await tx.CommitAsync(ct);
             await CheckpointAsync(connection, ct);
         }

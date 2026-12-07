@@ -175,12 +175,40 @@ public sealed class N3SearchIndexTests : IDisposable
     {
         var fixture = await CreateFixtureAsync("schema");
         var health = await fixture.Maintenance.CheckHealthAsync(CancellationToken.None);
-        Assert.Equal(6, health.SchemaVersion.Number);
+        Assert.Equal(7, health.SchemaVersion.Number);
 
         await using var connection = await fixture.Factory.OpenConnectionAsync(CancellationToken.None);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'event_fts';";
-        Assert.Equal(1L, Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture));
+        command.CommandText = """
+            SELECT count(*) FROM sqlite_schema
+            WHERE type = 'table' AND name IN ('event_fts', 'vector_rebuild_state');
+            """;
+        Assert.Equal(2L, Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task RebuildCheckpoint_RoundTripsAndClears()
+    {
+        var fixture = await CreateFixtureAsync("checkpoint");
+        var store = new SqliteRebuildCheckpointStore(fixture.Factory);
+        var checkpoint = new RebuildCheckpoint(
+            "n3-test",
+            "1.0",
+            4,
+            new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero),
+            "evt_mid");
+
+        await store.SaveAsync(VectorIndexNames.Primary, checkpoint, CancellationToken.None);
+        var loaded = await store.GetAsync(VectorIndexNames.Primary, CancellationToken.None);
+
+        Assert.NotNull(loaded);
+        Assert.Equal(checkpoint.ModelId, loaded!.ModelId);
+        Assert.Equal(checkpoint.Dimensions, loaded.Dimensions);
+        Assert.Equal(checkpoint.LastEventId, loaded.LastEventId);
+        Assert.Equal(checkpoint.LastOccurredAtUtc, loaded.LastOccurredAtUtc);
+
+        await store.ClearAsync(VectorIndexNames.Primary, CancellationToken.None);
+        Assert.Null(await store.GetAsync(VectorIndexNames.Primary, CancellationToken.None));
     }
 
     private async Task<Fixture> CreateFixtureAsync(string folder)

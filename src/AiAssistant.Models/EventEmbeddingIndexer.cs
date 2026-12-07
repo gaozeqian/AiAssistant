@@ -13,7 +13,8 @@ public sealed class EventEmbeddingIndexer(
     IVectorIndex vectorIndex,
     IModelGateway model,
     ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
-    string documentStyle = "default")
+    string documentStyle = "default",
+    IRebuildCheckpointStore? checkpointStore = null)
 {
     private const string ModelVersion = "1.0";
     private const int MaxIndexTextLength = 800;
@@ -32,28 +33,149 @@ public sealed class EventEmbeddingIndexer(
 
     public async Task<int> RebuildAllAsync(CancellationToken ct)
     {
-        var all = await LoadAllAsync(new EventQuery(), ct);
+        if (checkpointStore is null)
+        {
+            return await RebuildAtomicAsync(ct);
+        }
 
+        var newest = await LoadNewestAsync(ct);
+        if (newest is null)
+        {
+            await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+            return 0;
+        }
+
+        var descriptor = await ResolveDescriptorAsync(newest, ct);
+        if (descriptor is null)
+        {
+            return 0;
+        }
+
+        var metadata = await vectorIndex.GetMetadataAsync(ct);
+        if (metadata.ActiveModel is { } active && !Matches(active, descriptor))
+        {
+            await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+            return await RebuildAtomicAsync(ct);
+        }
+
+        return await RebuildResumableAsync(descriptor, ct);
+    }
+
+    private async Task<int> RebuildAtomicAsync(CancellationToken ct)
+    {
+        var all = await LoadAllAsync(new EventQuery(), ct);
         if (all.Count == 0)
         {
             return 0;
         }
 
-        var first = await model.EmbedAsync(
-            new ModelEmbeddingRequest([BuildText(all[0])], tier, Purpose: "event-index"),
-            ct);
-        if (first.Vectors.Count == 0 || first.Dimensions == 0)
+        var descriptor = await ResolveDescriptorAsync(all[0], ct);
+        if (descriptor is null)
         {
             return 0;
         }
 
-        var descriptor = new VectorModelDescriptor(model.EmbeddingModelId, IndexVersion, first.Dimensions);
         await vectorIndex.RebuildAsync(
             descriptor,
             token => GenerateBatchesAsync(all, descriptor, token),
             ct);
         return all.Count;
     }
+
+    private async Task<int> RebuildResumableAsync(VectorModelDescriptor descriptor, CancellationToken ct)
+    {
+        var checkpoint = await checkpointStore!.GetAsync(VectorIndexNames.Primary, ct);
+        if (checkpoint is null || !Matches(checkpoint, descriptor))
+        {
+            checkpoint = new RebuildCheckpoint(
+                descriptor.ModelId,
+                descriptor.ModelVersion,
+                descriptor.Dimensions,
+                LastOccurredAtUtc: null,
+                LastEventId: null);
+            await checkpointStore.SaveAsync(VectorIndexNames.Primary, checkpoint, ct);
+        }
+
+        var cursor = checkpoint.LastOccurredAtUtc is { } occurred &&
+                     !string.IsNullOrEmpty(checkpoint.LastEventId)
+            ? new EventCursor(occurred, checkpoint.LastEventId)
+            : null;
+
+        var indexed = 0;
+        while (true)
+        {
+            var page = new List<ActivityEvent>(BatchSize);
+            await foreach (var item in events.QueryAsync(
+                               new EventQuery(Limit: BatchSize, Descending: true, Before: cursor),
+                               ct))
+            {
+                page.Add(item);
+            }
+
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            var result = await model.EmbedAsync(
+                new ModelEmbeddingRequest(page.Select(BuildText).ToArray(), tier, Purpose: "event-index-rebuild"),
+                ct);
+            if (result.Vectors.Count != page.Count || result.Dimensions != descriptor.Dimensions)
+            {
+                throw new InvalidOperationException("Embedding response did not match the requested rebuild batch.");
+            }
+
+            for (var i = 0; i < page.Count; i++)
+            {
+                await vectorIndex.UpsertAsync(page[i].Id, result.Vectors[i], descriptor, ct);
+            }
+
+            var last = page[^1];
+            checkpoint = checkpoint with
+            {
+                LastOccurredAtUtc = last.Timestamp.OccurredAtUtc,
+                LastEventId = last.Id
+            };
+            await checkpointStore.SaveAsync(VectorIndexNames.Primary, checkpoint, ct);
+            cursor = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id);
+            indexed += page.Count;
+        }
+
+        await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+        return indexed;
+    }
+
+    private async Task<VectorModelDescriptor?> ResolveDescriptorAsync(ActivityEvent item, CancellationToken ct)
+    {
+        var first = await model.EmbedAsync(
+            new ModelEmbeddingRequest([BuildText(item)], tier, Purpose: "event-index"),
+            ct);
+        return first.Vectors.Count == 0 || first.Dimensions == 0
+            ? null
+            : new VectorModelDescriptor(model.EmbeddingModelId, IndexVersion, first.Dimensions);
+    }
+
+    private async Task<ActivityEvent?> LoadNewestAsync(CancellationToken ct)
+    {
+        await foreach (var item in events.QueryAsync(
+                           new EventQuery(Limit: 1, Descending: true),
+                           ct))
+        {
+            return item;
+        }
+
+        return null;
+    }
+
+    private static bool Matches(VectorModelDescriptor active, VectorModelDescriptor target) =>
+        active.Dimensions == target.Dimensions &&
+        string.Equals(active.ModelId, target.ModelId, StringComparison.Ordinal) &&
+        string.Equals(active.ModelVersion, target.ModelVersion, StringComparison.Ordinal);
+
+    private static bool Matches(RebuildCheckpoint checkpoint, VectorModelDescriptor target) =>
+        checkpoint.Dimensions == target.Dimensions &&
+        string.Equals(checkpoint.ModelId, target.ModelId, StringComparison.Ordinal) &&
+        string.Equals(checkpoint.ModelVersion, target.ModelVersion, StringComparison.Ordinal);
 
     private async Task<int> IndexAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct)
     {
