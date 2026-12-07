@@ -11,6 +11,9 @@ public sealed class EventIndexOptions
     public TimeSpan IdleDelay { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan BusyDelay { get; init; } = TimeSpan.FromSeconds(2);
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Tier the embeddings are sent to; a public-cloud tier additionally needs consent.</summary>
+    public ModelEndpointTier EmbeddingTier { get; init; } = ModelEndpointTier.LocalOffline;
 }
 
 /// <summary>
@@ -25,6 +28,7 @@ public sealed class EventIndexWorker : IAsyncDisposable
     private readonly EventEmbeddingIndexer _indexer;
     private readonly IModelGateway _model;
     private readonly EventIndexOptions _options;
+    private readonly IPublicCloudConsentAdmin? _publicCloudConsent;
     private readonly ILogger<EventIndexWorker> _logger;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _workerTask;
@@ -35,7 +39,8 @@ public sealed class EventIndexWorker : IAsyncDisposable
         EventEmbeddingIndexer indexer,
         IModelGateway model,
         EventIndexOptions options,
-        ILogger<EventIndexWorker> logger)
+        ILogger<EventIndexWorker> logger,
+        IPublicCloudConsentAdmin? publicCloudConsent = null)
     {
         ArgumentNullException.ThrowIfNull(backlog);
         ArgumentNullException.ThrowIfNull(indexer);
@@ -47,6 +52,7 @@ public sealed class EventIndexWorker : IAsyncDisposable
         _model = model;
         _options = options;
         _logger = logger;
+        _publicCloudConsent = publicCloudConsent;
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -79,13 +85,21 @@ public sealed class EventIndexWorker : IAsyncDisposable
         _shutdown.Dispose();
     }
 
+    /// <summary>
+    /// The embedding payload contains window titles and captured text. A public-cloud tier may only
+    /// receive it while the user has granted runtime consent; revoking consent stops the next batch.
+    /// </summary>
+    private bool IsEmbeddingTierAuthorized() =>
+        _options.EmbeddingTier != ModelEndpointTier.PublicCloud ||
+        _publicCloudConsent?.IsGranted == true;
+
     private async Task RunAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (!_model.Capability.IsOperational)
+                if (!_model.Capability.IsOperational || !IsEmbeddingTierAuthorized())
                 {
                     await Task.Delay(_options.IdleDelay, ct);
                     continue;

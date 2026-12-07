@@ -878,7 +878,7 @@ public sealed partial class DesktopViewModelTests
     private sealed class FakeUserPreferencesAdmin : IUserPreferencesAdmin
     {
         public UserPreferencesSnapshot Current { get; private set; } = new(
-            "light", [], 90, 90, true, false, "sherpa", null, 47831);
+            "light", [], [], 90, 90, true, false, "sherpa", null, 47831);
 
         public int VoiceSaveCount { get; private set; }
 
@@ -909,6 +909,14 @@ public sealed partial class DesktopViewModelTests
                 CaptureIdleSeconds = idleSeconds,
                 CaptureMaxFrameSeconds = maxFrameSeconds
             };
+            return Task.CompletedTask;
+        }
+
+        public Task SetCaptureBlacklistAsync(
+            IReadOnlyList<string> patterns,
+            CancellationToken ct = default)
+        {
+            Current = Current with { CaptureBlacklist = patterns };
             return Task.CompletedTask;
         }
 

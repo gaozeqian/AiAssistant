@@ -63,7 +63,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         IModelConfigurationAdmin? modelConfiguration = null,
         IClock? clock = null,
         IUserPreferencesAdmin? userPreferences = null,
-        RuntimeDiagnosticsSummary? runtimeStatus = null)
+        RuntimeDiagnosticsSummary? runtimeStatus = null,
+        IPublicCloudConsentAdmin? publicCloudConsent = null)
     {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
@@ -72,7 +73,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         _exportDirectory = exportDirectory;
         RuntimeStatus = runtimeStatus;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
-        ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration);
+        ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync);
         ExportPreviewCommand = new AsyncRelayCommand(ExportPreviewAsync);

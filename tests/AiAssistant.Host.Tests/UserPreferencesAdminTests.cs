@@ -54,6 +54,11 @@ public sealed class UserPreferencesAdminTests
         await admin.SetAsrEngineAsync("whisper", null, CancellationToken.None);
         Assert.Equal("whisper", admin.Current.AsrEngine);
 
+        await admin.SetCaptureBlacklistAsync(
+            ["  AcmeCRM ", "acmecrm", "", "Secret Notes"],
+            CancellationToken.None);
+        Assert.Equal(["AcmeCRM", "Secret Notes"], admin.Current.CaptureBlacklist);
+
         await admin.SetMcpPortAsync(47900, CancellationToken.None);
         Assert.Equal(47900, admin.Current.McpPort);
 
@@ -69,6 +74,7 @@ public sealed class UserPreferencesAdminTests
         Assert.True(reloaded.Current.RecordCommandAudio);
         Assert.Equal(47900, reloaded.Current.McpPort);
         Assert.True(reloaded.Current.VoiceEnabled);
+        Assert.Equal(["AcmeCRM", "Secret Notes"], reloaded.Current.CaptureBlacklist);
     }
 
     [Fact]

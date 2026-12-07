@@ -6,10 +6,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- 公网模型显式授权：设置页新增「公网模型授权」卡片，按会话授予/撤销；撤销或重启后公网调用（含后台向量索引）立即被拒绝。CLI 与无人值守可用 `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true` 为当前进程授权。
+- 顶栏新增数据边界徽标：已暂停 / 仅本机 / 企业内网 / 公网已授权 / 公网未授权。
+- 自定义采集黑名单写入 `preferences.json`，重启后继续生效；此前只存在于内存。
+- 后台事件索引 worker 在公网 embedding 档位下等待运行时授权，授权后自动开始，撤销后停止。
+
 ### Changed
 
+- 选择公网档位不再等同于同意：任一端点为 `PublicCloud` 时 `RequirePublicCloudConsent` 为真，实际外发需单独授权。
+- 暂停期间语音命令仍会执行（包括「恢复采集」），但不持久化命令音频与命令记录。
 - 检索索引升级：新增 FTS5 `event_fts`（trigram）全文索引；向量查询首选 `vec_events` 的 `vec0` KNN（cosine + `local_date/app_name` 元数据过滤），索引缺失/不完整/查询失败时回退加密表 SIMD。问答的历史日期范围不再“先取全局 TopK 再过滤”。
-- 新增后台事件索引 worker：按 newest-first 回填未索引事件；本机/内网 embedding 自动运行，公网 embedding 仍需显式 `--rebuild-vectors`（等显式同意接线）。
+- 新增后台事件索引 worker：按 newest-first 回填未索引事件；本机/内网 embedding 自动运行，公网 embedding 在授权后自动运行。
 - `IndexDateAsync`/`RebuildAllAsync` 改为 keyset 分页加载，去掉 10,000 条上限；重建按 newest-first。
 - 向量重建支持 checkpoint 续跑：同一模型/维度下按批 upsert 并持久化 `vector_rebuild_state` 游标；中断后再次 `--rebuild-vectors` 从游标继续。模型/维度变化仍走单事务原子重建。
 - 升级后首次检索会在需要时从 `event_vectors` 惰性回填 `vec_events`；回填完成前结果正确但延迟较高。

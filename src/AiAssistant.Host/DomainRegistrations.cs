@@ -191,7 +191,8 @@ internal static class DomainRegistrations
             clock,
             sessionOptions,
             provider.GetRequiredService<ILogger<VoiceSessionController>>(),
-            provider.GetRequiredService<IMediaStore>()));
+            provider.GetRequiredService<IMediaStore>(),
+            provider.GetService<ICaptureCoordinator>()));
     }
 
     internal static void RegisterReports(
@@ -203,8 +204,19 @@ internal static class DomainRegistrations
         var auditSink = new InMemoryModelAuditSink();
         var redactor = new SensitiveDataRedactor();
         var consent = new PublicCloudConsentGate(clock);
+        // Non-interactive runs cannot click the desktop consent card. Setting this variable is a
+        // deliberate, per-process consent; it is never written to preferences.
+        if (string.Equals(
+                Environment.GetEnvironmentVariable(EnvironmentNames.PublicCloudConsent)?.Trim(),
+                "true",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            consent.Grant("环境变量 AIASSISTANT_PUBLIC_CLOUD_CONSENT=true（非交互运行）");
+        }
+
         services.AddSingleton(configuration.Policy);
         services.AddSingleton(consent);
+        services.AddSingleton<IPublicCloudConsentAdmin>(consent);
         services.AddSingleton<IModelAuditSink>(auditSink);
         services.AddSingleton<ITextRedactor>(redactor);
 
@@ -273,23 +285,31 @@ internal static class DomainRegistrations
         var capabilityCache = new ModelCapabilityCache(Path.Combine(dataDirectory, "model-capabilities.json"));
         services.AddSingleton(capabilityCache);
         var probeTargets = new List<ModelProbeTarget>();
-        if (IsTierAllowed(configuration.Chat.Tier, configuration.Policy, consent))
+        if (IsTierAllowed(configuration.Chat.Tier, configuration.Policy))
         {
             probeTargets.Add(new ModelProbeTarget(ModelEndpointRole.Chat, configuration.Chat));
         }
 
-        if (IsTierAllowed(configuration.Embedding.Tier, configuration.Policy, consent))
+        if (IsTierAllowed(configuration.Embedding.Tier, configuration.Policy))
         {
             probeTargets.Add(new ModelProbeTarget(ModelEndpointRole.Embedding, configuration.Embedding));
         }
 
         // A real logger, not NullLogger: a capability probe that fails is metadata the diagnostics page
         // renders from the recent log list, and a silent probe left "不可用" without any reason.
+        // The outbound guard keeps a public target listed (so the page can explain why) while sending
+        // no request until this session's consent is granted.
         services.AddSingleton<IModelCapabilityProber>(provider => new ModelCapabilityProber(
             probeTargets,
             capabilityCache,
             provider.GetRequiredService<ILogger<ModelCapabilityProber>>(),
-            clock: clock));
+            clock: clock,
+            outboundGuard: tier =>
+                tier == ModelEndpointTier.PublicCloud &&
+                configuration.Policy.RequirePublicCloudConsent &&
+                !consent.IsGranted
+                    ? "公网端点需要显式授权：请在「设置 → 模型配置 → 公网模型授权」授予本次运行。"
+                    : null));
 
         services.AddSingleton<IReportRepository, SqliteReportRepository>();
         services.AddSingleton<IWeeklyReportRepository, SqliteWeeklyReportRepository>();
@@ -306,12 +326,12 @@ internal static class DomainRegistrations
             configuration.Policy.DefaultTier,
             documentStyle,
             provider.GetRequiredService<IRebuildCheckpointStore>()));
-        // Local and intranet embeddings can be reconciled automatically. Public-cloud auto-indexing
-        // stays off until explicit consent is wired (privacy invariant N4); users can still run
-        // --rebuild-vectors deliberately.
-        if (configuration.Embedding.Tier is ModelEndpointTier.LocalOffline or ModelEndpointTier.CorporateIntranet)
+        // The reconciler is registered for every configured embedding tier. A public-cloud endpoint
+        // additionally requires runtime consent, checked before each batch, so revoking it stops
+        // outbound event text immediately instead of waiting for a restart.
+        if (configuration.IsConfigured)
         {
-            services.AddSingleton(new EventIndexOptions());
+            services.AddSingleton(new EventIndexOptions { EmbeddingTier = configuration.Embedding.Tier });
             services.AddSingleton<EventIndexWorker>();
         }
         services.AddSingleton(provider => new ModelBenchmarkRunner(
@@ -327,16 +347,14 @@ internal static class DomainRegistrations
         services.AddSingleton<ReportJobWorker>();
     }
 
-    private static bool IsTierAllowed(
-        ModelEndpointTier tier,
-        ModelPolicy policy,
-        PublicCloudConsentGate consent) =>
+    private static bool IsTierAllowed(ModelEndpointTier tier, ModelPolicy policy) =>
         tier switch
         {
             ModelEndpointTier.LocalOffline => true,
             ModelEndpointTier.CorporateIntranet => policy.AllowIntranet,
-            ModelEndpointTier.PublicCloud => policy.AllowPublicCloud &&
-                                             (!policy.RequirePublicCloudConsent || consent.IsGranted),
+            // Consent is checked per probe through the outbound guard, not when the target list is
+            // built: granting later in the same session must make probing work without a restart.
+            ModelEndpointTier.PublicCloud => policy.AllowPublicCloud,
             _ => false
         };
 

@@ -1,6 +1,6 @@
 # 配置
 
-> **状态**：living ｜ **最后更新**：2026-11-26 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
+> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
 
 本文件是数据目录、`models.json` 与默认值的唯一权威；环境变量见 [environment-variables.md](environment-variables.md)，命令行见 [cli.md](cli.md)。
 
@@ -74,7 +74,7 @@ Schema 3 只保存当前在用的两个模型，二者完全独立（可同档�
 
 - 端点统一调用 `/v1/chat/completions`、`/v1/embeddings`、`/v1/models`；Ollama、LM Studio、vLLM 与云厂商只差地址、模型名和密钥。
 - 本地模型不是必须项；不再要求 `LocalOffline` 端点或 `defaultTier`。
-- 档位即策略：选择 `PublicCloud` 视为显式同意公网，选择 `CorporateIntranet` 即允许内网；`defaultTier` 始终跟随 `chat.tier`。
+- 档位即策略：选择 `PublicCloud` 只解锁公网端点，实际外发还需在「设置 → 模型配置 → 公网模型授权」显式授予本次运行的同意；撤销或重启后立即失效。选择 `CorporateIntranet` 即允许内网；`defaultTier` 始终跟随 `chat.tier`。非交互运行（CLI/无人值守）可用 [环境变量](environment-variables.md) `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true` 为当前进程授权。
 - `LocalOffline` 端点必须是 loopback；内网/公网端点必须 `allowRemoteEndpoint=true`（UI 保存时自动写入）。
 - 未使用的档位与端点不会写入文件。
 

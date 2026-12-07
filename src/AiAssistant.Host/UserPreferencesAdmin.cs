@@ -84,6 +84,17 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         _cadenceOptions.MaxCaptureInterval = TimeSpan.FromSeconds(maxFrame);
     }
 
+    public async Task SetCaptureBlacklistAsync(IReadOnlyList<string> patterns, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(patterns);
+        var normalized = patterns
+            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+            .Select(pattern => pattern.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        await UpdateAsync(_data with { CaptureBlacklist = normalized }, ct);
+    }
+
     public async Task SetVoiceSwitchesAsync(
         bool wakeChimeEnabled,
         bool recordCommandAudio,
@@ -147,6 +158,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         new(
             Theme: _data.Theme ?? _defaults.Theme,
             CaptureDirectories: _data.CaptureDirectories ?? _defaults.CaptureDirectories,
+            CaptureBlacklist: _data.CaptureBlacklist ?? [],
             CaptureIdleSeconds: _data.CaptureIdleSeconds ?? _defaults.CaptureIdleSeconds,
             CaptureMaxFrameSeconds: _data.CaptureMaxFrameSeconds ?? _defaults.CaptureMaxFrameSeconds,
             WakeChimeEnabled: _data.WakeChimeEnabled ?? _defaults.WakeChimeEnabled,

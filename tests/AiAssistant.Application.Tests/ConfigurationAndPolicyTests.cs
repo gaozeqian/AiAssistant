@@ -161,6 +161,12 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
             CancellationToken.None);
         Assert.Equal(1, inner.Calls);
 
+        // Revoking consent takes effect on the very next call, without rebuilding the gateway.
+        consent.Revoke();
+        await Assert.ThrowsAsync<ModelPolicyViolationException>(() =>
+            gateway.CompleteAsync(new ModelCompletionRequest("s", "u", ModelEndpointTier.PublicCloud), CancellationToken.None));
+        Assert.Equal(1, inner.Calls);
+
         var locked = new PolicyEnforcedModelGateway(
             inner,
             policy with { AllowPublicCloud = false },
@@ -254,6 +260,42 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
             _ = await prober.ProbeAllAsync(forceRefresh: true, CancellationToken.None);
             Assert.True(handler.RequestCount > requestCount);
         }
+    }
+
+    [Fact]
+    public async Task CapabilityProber_OutboundGuard_ReportsBlockedWithoutTouchingTheEndpoint()
+    {
+        var handler = new FailingCapabilityHandler();
+        var endpoint = new ModelEndpointSettings(
+            ModelEndpointTier.PublicCloud,
+            new Uri("https://api.example.com/v1"),
+            "cloud-chat",
+            "cloud-embed",
+            TimeSpan.FromSeconds(5),
+            ApiKey: null,
+            ClientCertificatePath: null,
+            ClientCertificateKeyPath: null,
+            ClientCertificatePassword: null,
+            EnterpriseCaPath: null,
+            Proxy: null,
+            AllowRemoteEndpoint: true);
+        using var cache = new ModelCapabilityCache(Path.Combine(_tempRoot, "guarded-capabilities.json"));
+        using var prober = new ModelCapabilityProber(
+            [new ModelProbeTarget(ModelEndpointRole.Chat, endpoint)],
+            cache,
+            NullLogger<ModelCapabilityProber>.Instance,
+            _ => new HttpClient(handler) { BaseAddress = endpoint.BaseAddress },
+            outboundGuard: tier => tier == ModelEndpointTier.PublicCloud ? "公网未授权" : null);
+
+        // Both the cache read and a forced sweep must report the local block, not a network failure.
+        var cached = Assert.Single(await prober.GetCachedAsync(CancellationToken.None));
+        Assert.False(cached.ChatAvailable);
+        Assert.Equal("公网未授权", cached.Diagnostic);
+
+        var probed = Assert.Single(await prober.ProbeAllAsync(forceRefresh: true, CancellationToken.None));
+        Assert.False(probed.ChatAvailable);
+        Assert.Equal("公网未授权", probed.Diagnostic);
+        Assert.Equal(0, handler.RequestCount);
     }
 
     [Fact]
@@ -490,7 +532,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         Assert.Equal("sk-embed", configuration.Embedding.ApiKey);
         Assert.Equal(ModelEndpointTier.PublicCloud, configuration.Policy.DefaultTier);
         Assert.True(configuration.Policy.AllowPublicCloud);
-        Assert.False(configuration.Policy.RequirePublicCloudConsent);
+        Assert.True(configuration.Policy.RequirePublicCloudConsent);
     }
 
     [Fact]
@@ -662,7 +704,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var reloaded = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
             .LoadAsync(path, CancellationToken.None);
         Assert.True(reloaded.Policy.AllowPublicCloud);
-        Assert.False(reloaded.Policy.RequirePublicCloudConsent);
+        Assert.True(reloaded.Policy.RequirePublicCloudConsent);
         Assert.Equal(ModelEndpointTier.PublicCloud, reloaded.Policy.DefaultTier);
         Assert.True(reloaded.Chat.AllowRemoteEndpoint);
         Assert.True(reloaded.Embedding.AllowRemoteEndpoint);

@@ -1,3 +1,5 @@
+using AiAssistant.Models;
+
 namespace AiAssistant.Host.Commands;
 
 /// <summary>
@@ -42,6 +44,13 @@ internal static class CliCommandRouter
         {
             Console.Error.WriteLine($"AiAssistant usage error: {ex.Message}");
             return CliResult.Done(3);
+        }
+        catch (ModelPolicyViolationException ex)
+        {
+            // Consent/policy refusals are runtime failures, not startup failures: the command was
+            // valid and the runtime started, it is the outbound request that policy blocked.
+            Console.Error.WriteLine($"AiAssistant model request blocked: {ex.Message}");
+            return CliResult.Done(1);
         }
         catch (Exception ex)
         {

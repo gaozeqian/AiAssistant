@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using Microsoft.Extensions.AI;
@@ -40,7 +41,7 @@ public sealed class SplitChatEmbeddingGateway(
 }
 
 /// <summary>Explicit runtime consent for public-cloud use; configuration alone is never sufficient.</summary>
-public sealed class PublicCloudConsentGate(IClock? clock = null)
+public sealed class PublicCloudConsentGate(IClock? clock = null) : IPublicCloudConsentAdmin
 {
     private readonly Lock _sync = new();
     private readonly IClock _clock = clock ?? new SystemClock();
@@ -65,6 +66,17 @@ public sealed class PublicCloudConsentGate(IClock? clock = null)
             lock (_sync)
             {
                 return _confirmedAtUtc;
+            }
+        }
+    }
+
+    public string? Confirmation
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _confirmation;
             }
         }
     }
@@ -122,7 +134,7 @@ public sealed class PolicyEnforcedModelGateway(
                 null,
                 string.Empty,
                 ModelEndpointTier.PublicCloud,
-                "Public cloud probe blocked by policy or missing consent."));
+                "公网探测被策略拒绝：本会话尚未授权（设置 → 模型配置 → 公网模型授权）。"));
         }
 
         if (policy.DefaultTier == ModelEndpointTier.CorporateIntranet && !policy.AllowIntranet)
@@ -152,7 +164,8 @@ public sealed class PolicyEnforcedModelGateway(
             case ModelEndpointTier.PublicCloud when !policy.AllowPublicCloud:
                 throw new ModelPolicyViolationException("Public cloud tier is locked by enterprise policy.");
             case ModelEndpointTier.PublicCloud when policy.RequirePublicCloudConsent && !consent.IsGranted:
-                throw new ModelPolicyViolationException("Public cloud requires explicit runtime consent.");
+                throw new ModelPolicyViolationException(
+                    $"公网端点需要显式授权：请在「设置 → 模型配置 → 公网模型授权」授予本次运行，或为 CLI/无人值守设置 {EnvironmentNames.PublicCloudConsent}=true。");
             case ModelEndpointTier.PublicCloud:
                 return;
             default:

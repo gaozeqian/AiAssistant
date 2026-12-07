@@ -287,11 +287,16 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         await RunSafelyAsync(async () =>
         {
             var patterns = BlacklistText.Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (_preferences is not null)
+            {
+                await _preferences.SetCaptureBlacklistAsync(patterns, CancellationToken.None);
+            }
+
             await _capture.UpdateBlacklistAsync(patterns);
             BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
             _savedBlacklistText = BlacklistText;
             OnPropertyChanged(nameof(HasUnsavedChanges));
-            BlacklistStatusMessage = "黑名单已生效；匹配的应用或窗口不会写入事件";
+            BlacklistStatusMessage = "黑名单已生效并保存；匹配的应用或窗口不会写入事件";
         }, message => BlacklistStatusMessage = message);
     }
 

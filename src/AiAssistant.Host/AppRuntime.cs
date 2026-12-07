@@ -212,7 +212,9 @@ public sealed class AppRuntime : IAsyncDisposable
             storedPreferences.CaptureIdleSeconds ?? environmentIdleSeconds,
             storedPreferences.CaptureMaxFrameSeconds ?? environmentMaxFrameSeconds);
         services.AddSingleton(captureCadenceOptions);
-        services.AddSingleton<PrivacyBlacklistPolicy>();
+        var privacyBlacklist = new PrivacyBlacklistPolicy();
+        privacyBlacklist.UpdateCustomPatterns(storedPreferences.CaptureBlacklist ?? []);
+        services.AddSingleton(privacyBlacklist);
         if (linuxBackendState is not null)
         {
             services.AddSingleton(linuxBackendState);
@@ -651,7 +653,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<IModelConfigurationAdmin>(),
                 Services.Clock,
                 _services.GetRequiredService<IUserPreferencesAdmin>(),
-                CreateRuntimeDiagnosticsSummary()),
+                CreateRuntimeDiagnosticsSummary(),
+                _services.GetRequiredService<IPublicCloudConsentAdmin>()),
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),

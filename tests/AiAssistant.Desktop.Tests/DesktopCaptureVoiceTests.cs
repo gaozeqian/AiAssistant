@@ -47,6 +47,22 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task CapturePanel_SavesBlacklistThroughPreferences() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        var coordinator = new FakeCaptureCoordinator();
+        using var viewModel = new CaptureControlViewModel(
+            new CaptureControlUseCase(coordinator, new FakeAutoStartService()),
+            preferences: preferences);
+
+        viewModel.BlacklistText = "SecretApp\nPrivate Window";
+        await viewModel.SaveBlacklistCommand.ExecuteAsync(null);
+
+        Assert.Equal(["SecretApp", "Private Window"], preferences.Current.CaptureBlacklist);
+        Assert.True(coordinator.Policy.IsExcluded("SecretApp", null));
+    });
+
+    [Fact]
     public Task CapturePanel_SavesWhitelistAndCadenceThroughPreferences() => RunInHeadlessSession(async () =>
     {
         var preferences = new FakeUserPreferencesAdmin();

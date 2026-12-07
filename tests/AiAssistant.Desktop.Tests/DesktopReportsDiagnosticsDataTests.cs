@@ -368,6 +368,44 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Shell_DataBoundaryStatus_TracksConsentAndPause() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var coordinator = new FakeCaptureCoordinator();
+        var consent = new FakePublicCloudConsentAdmin();
+        var diagnostics = new DiagnosticsViewModel(
+            new DiagnosticsUseCase(
+                new ActionCapabilityProvider(),
+                new FakeMaintenanceService(),
+                coordinator,
+                new TwentyJobsQueue()),
+            modelConfiguration: new PublicCloudModelsAdmin(),
+            publicCloudConsent: consent);
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
+            diagnostics,
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("data-boundary")));
+
+        // The saved configuration already targets a public endpoint, but this session has not
+        // granted consent: the header must say so instead of implying local-only traffic.
+        Assert.Equal("数据边界：公网未授权", shell.DataBoundaryStatus);
+
+        var model = shell.Diagnostics.ModelConfig;
+        model.PublicCloudConsentAcknowledged = true;
+        model.GrantPublicCloudConsentCommand.Execute(null);
+        Assert.Equal("数据边界：公网已授权", shell.DataBoundaryStatus);
+
+        model.RevokePublicCloudConsentCommand.Execute(null);
+        Assert.Equal("数据边界：公网未授权", shell.DataBoundaryStatus);
+
+        await coordinator.PauseAsync("test", CancellationToken.None);
+        Assert.Equal("数据边界：已暂停", shell.DataBoundaryStatus);
+    });
+
+    [Fact]
     public Task ReportsPanel_ExposesScheduleTimePickerAndToggle() => RunInHeadlessSession(async () =>
     {
         var store = new RecordingScheduleSettingsStore(
@@ -948,6 +986,37 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public void ModelConfigEditor_PublicCloudConsent_RequiresAcknowledgementAndRevokesImmediately()
+    {
+        var consent = new FakePublicCloudConsentAdmin();
+        var editor = new ModelConfigurationEditorViewModel(new RecordingModelConfigurationAdmin(), consent);
+
+        Assert.False(editor.HasPublicCloudConsentSurface);
+        Assert.False(editor.CanGrantPublicCloudConsent);
+
+        editor.ChatTier = editor.TierOptions.First(option => option.Value == "PublicCloud");
+        Assert.True(editor.HasPublicCloudConsentSurface);
+        Assert.Contains("尚未授权", editor.PublicCloudConsentStatus, StringComparison.Ordinal);
+
+        // A stray click without the acknowledgement must not grant anything.
+        editor.GrantPublicCloudConsentCommand.Execute(null);
+        Assert.False(consent.IsGranted);
+
+        editor.PublicCloudConsentAcknowledged = true;
+        Assert.True(editor.CanGrantPublicCloudConsent);
+        editor.GrantPublicCloudConsentCommand.Execute(null);
+
+        Assert.True(consent.IsGranted);
+        Assert.True(editor.IsPublicCloudConsentGranted);
+        Assert.False(editor.PublicCloudConsentAcknowledged);
+        Assert.Contains("已授权本会话", editor.PublicCloudConsentStatus, StringComparison.Ordinal);
+
+        editor.RevokePublicCloudConsentCommand.Execute(null);
+        Assert.False(consent.IsGranted);
+        Assert.Contains("尚未授权", editor.PublicCloudConsentStatus, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ModelConfigEditor_FreshInstall_ShowsNoPrefilledAddress()
     {
         var editor = new ModelConfigurationEditorViewModel(new UnconfiguredModelConfigurationAdmin());
@@ -984,6 +1053,39 @@ public sealed partial class DesktopViewModelTests
             }
 
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class PublicCloudModelsAdmin : IModelConfigurationAdmin
+    {
+        public ModelConfigurationView Current => new(
+            new ModelEndpointView("https://api.example.com/v1", "cloud-chat", "PublicCloud"),
+            new ModelEndpointView("https://api.example.com/v1", "cloud-embed", "PublicCloud"));
+
+        public Task SaveAsync(ModelConfigurationView update, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class FakePublicCloudConsentAdmin : IPublicCloudConsentAdmin
+    {
+        public bool IsGranted { get; private set; }
+
+        public DateTimeOffset? ConfirmedAtUtc { get; private set; }
+
+        public string? Confirmation { get; private set; }
+
+        public void Grant(string confirmation)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(confirmation);
+            IsGranted = true;
+            Confirmation = confirmation;
+            ConfirmedAtUtc = new DateTimeOffset(2026, 12, 7, 9, 0, 0, TimeSpan.Zero);
+        }
+
+        public void Revoke()
+        {
+            IsGranted = false;
+            Confirmation = null;
+            ConfirmedAtUtc = null;
         }
     }
 
