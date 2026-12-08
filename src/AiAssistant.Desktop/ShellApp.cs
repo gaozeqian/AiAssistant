@@ -125,14 +125,14 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             // visible, otherwise the app would start with no reachable UI at all. A fresh install
             // always shows the window: starting tray-only made the first launch look like nothing
             // happened, and the user has not been told yet that closing keeps capture running.
-            if (showWindow || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
+            if (showWindow || _context.ShowWindowOnStart || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
             {
                 window.Show();
             }
 
             ConfigureTray(desktop, window, shell, icon);
             shell.ExitRequested += (_, _) => desktop.Shutdown();
-            shell.RestartRequested += () => Restart(desktop);
+            shell.RestartRequested += () => Restart(desktop, shell);
             desktop.ShutdownRequested += (_, _) =>
             {
                 Dispose();
@@ -190,7 +190,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
     }
 
     /// <summary>Relaunches the process and shuts the current instance down so model config can apply.</summary>
-    private void Restart(IClassicDesktopStyleApplicationLifetime desktop)
+    private void Restart(IClassicDesktopStyleApplicationLifetime desktop, ShellViewModel shell)
     {
         // Release the single-instance socket before relaunching so the new process starts fresh.
         _singleInstance?.Dispose();
@@ -199,18 +199,27 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         var executable = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(executable))
         {
-            desktop.Shutdown();
+            shell.ReportRestartFailure("自动重启失败：找不到应用可执行文件，请手动关闭并重新打开应用。");
             return;
         }
 
         try
         {
-            Process.Start(new ProcessStartInfo(executable) { UseShellExecute = true });
+            // A restart is user-initiated, so the new process must show its window even when it
+            // would normally start in the tray; otherwise saving looks like the app disappeared.
+            Process.Start(new ProcessStartInfo(executable)
+            {
+                UseShellExecute = true,
+                Arguments = "--show-window"
+            });
         }
         catch (Exception ex)
         {
-            // Restart failed; still shut down so the user can relaunch manually.
+            // Keep the current instance alive so the user does not lose the window; the saved
+            // settings apply the next time the app is started manually.
             AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Desktop.ShellApp.Restart", ex);
+            shell.ReportRestartFailure("自动重启失败：请手动关闭并重新打开应用以应用设置。");
+            return;
         }
 
         desktop.Shutdown();

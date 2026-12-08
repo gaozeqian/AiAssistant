@@ -15,6 +15,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
 
     private readonly IModelConfigurationAdmin? _modelConfiguration;
     private readonly IPublicCloudConsentAdmin? _publicCloudConsent;
+    private readonly IModelConnectionTester? _connectionTester;
     private bool _publicCloudConsentAcknowledged;
     private string _publicCloudConsentStatus = string.Empty;
     private string _chatBaseUrl = string.Empty;
@@ -25,6 +26,9 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     private string _chatApiKey = string.Empty;
     private bool _clearChatApiKey;
     private string? _chatApiKeySecret;
+    private bool _embeddingEnabled;
+    private bool _useChatEndpointForEmbedding = true;
+    private ModelPresetOption _selectedPreset;
     private string _embeddingBaseUrl = string.Empty;
     private string _embeddingModel = string.Empty;
     private ModelTierOption _embeddingTier = new("LocalOffline", "本机");
@@ -32,15 +36,20 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     private bool _clearEmbeddingApiKey;
     private string? _embeddingApiKeySecret;
     private string _modelConfigStatus = UnconfiguredStatus;
+    private string _connectionTestStatus = string.Empty;
+    private bool _isTestingConnection;
     private bool _isModelConfigured;
     private string _savedSnapshot = string.Empty;
 
     public ModelConfigurationEditorViewModel(
         IModelConfigurationAdmin? modelConfiguration,
-        IPublicCloudConsentAdmin? publicCloudConsent = null)
+        IPublicCloudConsentAdmin? publicCloudConsent = null,
+        IModelConnectionTester? connectionTester = null)
     {
         _modelConfiguration = modelConfiguration;
         _publicCloudConsent = publicCloudConsent;
+        _connectionTester = connectionTester;
+        _selectedPreset = PresetOptions[0];
         if (modelConfiguration is not null)
         {
             var view = modelConfiguration.Current;
@@ -52,10 +61,13 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
                                         option.Value == (view.Chat.ThinkingLevel ?? "low"))
                                     ?? ThinkingLevelOptions[0];
             _chatApiKeySecret = view.Chat.ApiKeySecret;
+            _embeddingEnabled = !string.IsNullOrWhiteSpace(view.Embedding.Model);
             _embeddingBaseUrl = view.Embedding.BaseUrl;
             _embeddingModel = view.Embedding.Model;
             _embeddingTier = TierOptions.First(option => option.Value == view.Embedding.Tier);
             _embeddingApiKeySecret = view.Embedding.ApiKeySecret;
+            _useChatEndpointForEmbedding = !_embeddingEnabled || SameEndpoint(view.Chat, view.Embedding);
+            _selectedPreset = FindPreset(view.Chat.Tier, view.Chat.BaseUrl);
             // The page only states what the user has to do; where the values came from (file or
             // environment) is an implementation detail nobody configuring a model cares about.
             _modelConfigStatus = view.IsConfigured ? "保存后应用会自动重启以生效。" : UnconfiguredStatus;
@@ -63,6 +75,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         }
 
         SaveModelConfigurationCommand = new AsyncRelayCommand(SaveAsync);
+        TestConnectionCommand = new AsyncRelayCommand(TestConnectionAsync);
         GrantPublicCloudConsentCommand = new RelayCommand(GrantPublicCloudConsent);
         RevokePublicCloudConsentCommand = new RelayCommand(RevokePublicCloudConsent);
         _publicCloudConsentStatus = BuildPublicCloudConsentStatus();
@@ -95,6 +108,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         ChatThinkingLevel.Value,
         ChatApiKey,
         ClearChatApiKey,
+        EmbeddingEnabled,
+        UseChatEndpointForEmbedding,
         EmbeddingBaseUrl,
         EmbeddingModel,
         EmbeddingTier.Value,
@@ -119,7 +134,13 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     public string ChatBaseUrl
     {
         get => _chatBaseUrl;
-        set => SetProperty(ref _chatBaseUrl, value);
+        set
+        {
+            if (SetProperty(ref _chatBaseUrl, value))
+            {
+                SyncEmbeddingEndpointToChat();
+            }
+        }
     }
 
     public string ChatModel
@@ -136,6 +157,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             if (SetProperty(ref _chatTier, value))
             {
                 ChatBaseUrl = SuggestBaseUrl(value.Value, ChatBaseUrl);
+                SyncEmbeddingEndpointToChat();
                 OnPublicCloudSelectionChanged();
             }
         }
@@ -200,6 +222,60 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         ? "未保存接口密钥；公网/内网端点通常需要。"
         : $"已保存密钥「{_embeddingApiKeySecret}」（值不可读取）。";
 
+    /// <summary>
+    /// Embedding is optional. Turning it off saves no embedding document and retrieval falls back
+    /// to keyword search; daily reports and Q&amp;A keep working.
+    /// </summary>
+    public bool EmbeddingEnabled
+    {
+        get => _embeddingEnabled;
+        set
+        {
+            if (!SetProperty(ref _embeddingEnabled, value))
+            {
+                return;
+            }
+
+            if (value)
+            {
+                SyncEmbeddingEndpointToChat();
+            }
+
+            OnPropertyChanged(nameof(IsEmbeddingEndpointEditable));
+            OnPropertyChanged(nameof(EmbeddingEndpointSummary));
+            OnPublicCloudSelectionChanged();
+        }
+    }
+
+    /// <summary>When true, the embedding request uses the chat endpoint's address, tier and key.</summary>
+    public bool UseChatEndpointForEmbedding
+    {
+        get => _useChatEndpointForEmbedding;
+        set
+        {
+            if (!SetProperty(ref _useChatEndpointForEmbedding, value))
+            {
+                return;
+            }
+
+            if (value)
+            {
+                SyncEmbeddingEndpointToChat();
+            }
+
+            OnPropertyChanged(nameof(IsEmbeddingEndpointEditable));
+            OnPropertyChanged(nameof(EmbeddingEndpointSummary));
+            OnPublicCloudSelectionChanged();
+        }
+    }
+
+    /// <summary>False when "same as chat" is selected; the advanced embedding fields are then hidden.</summary>
+    public bool IsEmbeddingEndpointEditable => EmbeddingEnabled && !UseChatEndpointForEmbedding;
+
+    public string EmbeddingEndpointSummary => UseChatEndpointForEmbedding
+        ? $"使用对话端点：{ChatBaseUrl}（相同来源与密钥）"
+        : "使用独立向量端点（可配置不同来源、地址与密钥）。";
+
     public IReadOnlyList<ModelTierOption> TierOptions { get; } =
     [
         new("LocalOffline", "本机"),
@@ -214,6 +290,70 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         new("medium", "中"),
         new("high", "高")
     ];
+
+    /// <summary>
+    /// Quick-fill presets. A preset only writes a tier and, for local runtimes, the conventional
+    /// loopback address; the model name stays empty because no runtime is installed by default.
+    /// </summary>
+    public IReadOnlyList<ModelPresetOption> PresetOptions { get; } =
+    [
+        new("自定义", "", "", "例如 gemma4:12b 或 gpt-4o-mini", "例如 http://127.0.0.1:11434 或 https://api.example.com"),
+        new("Ollama（本机）", "LocalOffline", "http://127.0.0.1:11434", "例如 gemma4:12b", "Ollama 默认端口"),
+        new("LM Studio（本机）", "LocalOffline", "http://127.0.0.1:1234", "例如已加载的模型名", "LM Studio 默认端口"),
+        new("vLLM（本机）", "LocalOffline", "http://127.0.0.1:8000", "例如 Qwen/Qwen3-8B", "vLLM 默认端口"),
+        new("OpenAI 兼容 API", "PublicCloud", "", "例如 gpt-4o-mini 或 deepseek-chat", "https://api.example.com/v1"),
+        new("企业内网", "CorporateIntranet", "", "由内网模型服务提供", "https://llm.intranet.example/v1")
+    ];
+
+    public ModelPresetOption SelectedPreset
+    {
+        get => _selectedPreset;
+        set
+        {
+            if (value is null || !SetProperty(ref _selectedPreset, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(ChatModelPlaceholder));
+            OnPropertyChanged(nameof(ChatBaseUrlPlaceholder));
+            if (!string.IsNullOrWhiteSpace(value.Tier))
+            {
+                ChatTier = TierOptions.First(option => option.Value == value.Tier);
+            }
+
+            if (!string.IsNullOrWhiteSpace(value.BaseUrl))
+            {
+                ChatBaseUrl = value.BaseUrl;
+            }
+        }
+    }
+
+    public string ChatModelPlaceholder => SelectedPreset.ModelPlaceholder;
+
+    public string ChatBaseUrlPlaceholder => SelectedPreset.BaseUrlPlaceholder;
+
+    public bool HasConnectionTester => _connectionTester is not null;
+
+    public bool IsTestingConnection
+    {
+        get => _isTestingConnection;
+        private set
+        {
+            if (SetProperty(ref _isTestingConnection, value))
+            {
+                OnPropertyChanged(nameof(CanTestConnection));
+            }
+        }
+    }
+
+    public bool CanTestConnection => _connectionTester is not null && !IsTestingConnection;
+
+    public string ConnectionTestStatus
+    {
+        get => _connectionTestStatus;
+        private set => SetProperty(ref _connectionTestStatus, value);
+    }
 
     /// <summary>Whether the chat model may reason before answering (maps to <c>reasoning_effort</c>).</summary>
     public bool ChatThink
@@ -236,12 +376,19 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
 
     public IAsyncRelayCommand SaveModelConfigurationCommand { get; }
 
+    /// <summary>Called by the shell when the automatic relaunch failed, so the page does not sit on "正在重启".</summary>
+    public void ReportRestartFailure(string message) => ModelConfigStatus = message;
+
+    public IAsyncRelayCommand TestConnectionCommand { get; }
+
     /// <summary>True when the form (and therefore the saved configuration after a save) targets a public endpoint.</summary>
     public bool IsPublicCloudEndpointSelected =>
-        ChatTier.Value == "PublicCloud" || EmbeddingTier.Value == "PublicCloud";
+        ChatTier.Value == "PublicCloud" ||
+        (EmbeddingEnabled && !UseChatEndpointForEmbedding && EmbeddingTier.Value == "PublicCloud");
 
     public bool IsIntranetEndpointSelected =>
-        ChatTier.Value == "CorporateIntranet" || EmbeddingTier.Value == "CorporateIntranet";
+        ChatTier.Value == "CorporateIntranet" ||
+        (EmbeddingEnabled && !UseChatEndpointForEmbedding && EmbeddingTier.Value == "CorporateIntranet");
 
     /// <summary>False when the host did not wire consent administration (headless tests).</summary>
     public bool HasPublicCloudConsentSurface =>
@@ -349,6 +496,122 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         return $"已授权本会话访问公网端点（{time}）。重启应用后自动失效，需要重新授权。";
     }
 
+    private static bool SameEndpoint(ModelEndpointView chat, ModelEndpointView embedding) =>
+        string.Equals(chat.Tier, embedding.Tier, StringComparison.Ordinal) &&
+        string.Equals(
+            chat.BaseUrl.TrimEnd('/'),
+            embedding.BaseUrl.TrimEnd('/'),
+            StringComparison.OrdinalIgnoreCase);
+
+    private ModelPresetOption FindPreset(string tier, string baseUrl) =>
+        PresetOptions.FirstOrDefault(option =>
+            !string.IsNullOrWhiteSpace(option.Tier) &&
+            string.Equals(option.Tier, tier, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(option.BaseUrl) &&
+            string.Equals(
+                option.BaseUrl.TrimEnd('/'),
+                baseUrl.TrimEnd('/'),
+                StringComparison.OrdinalIgnoreCase))
+        ?? PresetOptions[0];
+
+    private void SyncEmbeddingEndpointToChat()
+    {
+        if (!_useChatEndpointForEmbedding)
+        {
+            return;
+        }
+
+        if (!string.Equals(_embeddingBaseUrl, _chatBaseUrl, StringComparison.Ordinal))
+        {
+            _embeddingBaseUrl = _chatBaseUrl;
+            OnPropertyChanged(nameof(EmbeddingBaseUrl));
+        }
+
+        if (_embeddingTier != _chatTier)
+        {
+            _embeddingTier = _chatTier;
+            OnPropertyChanged(nameof(EmbeddingTier));
+        }
+
+        OnPropertyChanged(nameof(EmbeddingEndpointSummary));
+    }
+
+    /// <summary>
+    /// The values the form would persist. A disabled embedding is sent as an empty model (the admin
+    /// writes no embedding document); a chat-shared embedding carries the chat address and tier.
+    /// </summary>
+    private ModelConfigurationView BuildCandidate()
+    {
+        var chat = new ModelEndpointView(
+            ChatBaseUrl,
+            ChatModel,
+            ChatTier.Value,
+            ChatThink,
+            ChatThinkingLevel.Value,
+            _chatApiKeySecret,
+            ChatApiKey,
+            ClearChatApiKey);
+
+        ModelEndpointView embedding;
+        if (!EmbeddingEnabled)
+        {
+            embedding = new ModelEndpointView(ChatBaseUrl, string.Empty, ChatTier.Value);
+        }
+        else if (UseChatEndpointForEmbedding)
+        {
+            embedding = new ModelEndpointView(
+                ChatBaseUrl,
+                EmbeddingModel,
+                ChatTier.Value,
+                ApiKeySecret: _embeddingApiKeySecret,
+                ApiKey: EmbeddingApiKey,
+                ClearApiKey: ClearEmbeddingApiKey);
+        }
+        else
+        {
+            embedding = new ModelEndpointView(
+                EmbeddingBaseUrl,
+                EmbeddingModel,
+                EmbeddingTier.Value,
+                ApiKeySecret: _embeddingApiKeySecret,
+                ApiKey: EmbeddingApiKey,
+                ClearApiKey: ClearEmbeddingApiKey);
+        }
+
+        return new ModelConfigurationView(chat, embedding);
+    }
+
+    private async Task TestConnectionAsync()
+    {
+        if (_connectionTester is null)
+        {
+            ConnectionTestStatus = "当前环境不支持测试连接。";
+            return;
+        }
+
+        if (EmbeddingEnabled && string.IsNullOrWhiteSpace(EmbeddingModel))
+        {
+            ConnectionTestStatus = "已启用向量检索，但向量模型名为空；请填写模型名，或关闭向量检索。";
+            return;
+        }
+
+        IsTestingConnection = true;
+        ConnectionTestStatus = "正在测试连接（会发送一个最小请求）…";
+        try
+        {
+            var result = await _connectionTester.TestAsync(BuildCandidate(), CancellationToken.None);
+            ConnectionTestStatus = result.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or TimeoutException or System.Security.Cryptography.CryptographicException)
+        {
+            ConnectionTestStatus = $"测试未完成：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingConnection = false;
+        }
+    }
+
     /// <summary>
     /// Switching tiers must not leave an address that the chosen tier rejects (a loopback address on
     /// a remote tier, or an https address on the local tier). The field is cleared to the placeholder
@@ -375,38 +638,37 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             return;
         }
 
+        if (EmbeddingEnabled && string.IsNullOrWhiteSpace(EmbeddingModel))
+        {
+            ModelConfigStatus = "已启用向量检索，但向量模型名为空；请填写模型名，或关闭向量检索。";
+            return;
+        }
+
         try
         {
-            await _modelConfiguration.SaveAsync(
-                new ModelConfigurationView(
-                    new ModelEndpointView(
-                        ChatBaseUrl,
-                        ChatModel,
-                        ChatTier.Value,
-                        ChatThink,
-                        ChatThinkingLevel.Value,
-                        _chatApiKeySecret,
-                        ChatApiKey,
-                        ClearChatApiKey),
-                    new ModelEndpointView(
-                        EmbeddingBaseUrl,
-                        EmbeddingModel,
-                        EmbeddingTier.Value,
-                        ApiKeySecret: _embeddingApiKeySecret,
-                        ApiKey: EmbeddingApiKey,
-                        ClearApiKey: ClearEmbeddingApiKey)),
-                CancellationToken.None);
+            await _modelConfiguration.SaveAsync(BuildCandidate(), CancellationToken.None);
 
             // Clear the write-only inputs and refresh the "stored secret" hints from the admin.
             ChatApiKey = string.Empty;
             EmbeddingApiKey = string.Empty;
             ClearChatApiKey = false;
             ClearEmbeddingApiKey = false;
-            _chatApiKeySecret = _modelConfiguration.Current.Chat.ApiKeySecret;
-            _embeddingApiKeySecret = _modelConfiguration.Current.Embedding.ApiKeySecret;
+            var current = _modelConfiguration.Current;
+            _chatApiKeySecret = current.Chat.ApiKeySecret;
+            _embeddingApiKeySecret = current.Embedding.ApiKeySecret;
+            _embeddingEnabled = !string.IsNullOrWhiteSpace(current.Embedding.Model);
+            _useChatEndpointForEmbedding = !_embeddingEnabled || SameEndpoint(current.Chat, current.Embedding);
+            _selectedPreset = FindPreset(current.Chat.Tier, current.Chat.BaseUrl);
             OnPropertyChanged(nameof(ChatApiKeyHint));
             OnPropertyChanged(nameof(EmbeddingApiKeyHint));
-            IsModelConfigured = _modelConfiguration.Current.IsConfigured;
+            OnPropertyChanged(nameof(EmbeddingEnabled));
+            OnPropertyChanged(nameof(UseChatEndpointForEmbedding));
+            OnPropertyChanged(nameof(IsEmbeddingEndpointEditable));
+            OnPropertyChanged(nameof(EmbeddingEndpointSummary));
+            OnPropertyChanged(nameof(SelectedPreset));
+            OnPropertyChanged(nameof(ChatModelPlaceholder));
+            OnPropertyChanged(nameof(ChatBaseUrlPlaceholder));
+            IsModelConfigured = current.IsConfigured;
             OnPublicCloudSelectionChanged();
             _savedSnapshot = Snapshot();
             OnPropertyChanged(nameof(HasUnsavedChanges));

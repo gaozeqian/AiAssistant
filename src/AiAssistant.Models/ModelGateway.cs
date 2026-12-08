@@ -19,12 +19,12 @@ internal sealed class LocalModelGateway(
         string.IsNullOrWhiteSpace(options.ChatModel) ? null : options.ChatModel,
         options.EmbeddingModel,
         ModelEndpointTier.LocalOffline,
-        "Model endpoint has not been probed.");
+        "模型端点尚未探测。");
 
     public CapabilityState Capability => !options.IsEndpointPermitted
-        ? CapabilityState.DisabledByPolicy(CapabilityKind.ModelGateway, "Remote model endpoints require explicit S6 policy")
+        ? CapabilityState.DisabledByPolicy(CapabilityKind.ModelGateway, "远程模型端点需要显式策略允许。")
         : _snapshot.ChatAvailable
-            ? CapabilityState.Supported(CapabilityKind.ModelGateway, $"Local model ready ({_snapshot.ChatModel})")
+            ? CapabilityState.Supported(CapabilityKind.ModelGateway, $"本机模型就绪（{_snapshot.ChatModel}）")
             : CapabilityState.Degraded(CapabilityKind.ModelGateway, _snapshot.Diagnostic);
 
     public string ChatModelId => options.ChatModel;
@@ -112,7 +112,7 @@ internal sealed class LocalModelGateway(
     {
         if (tier != ModelEndpointTier.LocalOffline)
         {
-            throw new ModelGatewayException("Only LocalOffline model tier is enabled in S5.");
+            throw new ModelGatewayException("当前仅允许本机（LocalOffline）模型档位。");
         }
     }
 }
@@ -161,7 +161,7 @@ internal sealed class TimeoutModelGateway(IModelGateway inner, ModelGatewayOptio
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ModelGatewayException("Model request timed out.", null);
+            throw new ModelGatewayException("模型请求超时：端点未在时限内响应。", null);
         }
     }
 
@@ -175,7 +175,7 @@ internal sealed class TimeoutModelGateway(IModelGateway inner, ModelGatewayOptio
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ModelGatewayException("Embedding request timed out.", null);
+            throw new ModelGatewayException("向量请求超时：端点未在时限内响应。", null);
         }
     }
 

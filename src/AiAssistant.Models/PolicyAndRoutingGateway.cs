@@ -145,7 +145,7 @@ public sealed class PolicyEnforcedModelGateway(
                 null,
                 string.Empty,
                 ModelEndpointTier.CorporateIntranet,
-                "Corporate intranet probe blocked by policy."));
+                "企业内网探测被策略拒绝。"));
         }
 
         return inner.ProbeAsync(ct);
@@ -160,16 +160,16 @@ public sealed class PolicyEnforcedModelGateway(
             case ModelEndpointTier.CorporateIntranet when policy.AllowIntranet:
                 return;
             case ModelEndpointTier.CorporateIntranet:
-                throw new ModelPolicyViolationException("Corporate intranet tier is disabled by policy.");
+                throw new ModelPolicyViolationException("企业内网档位已被策略禁用。");
             case ModelEndpointTier.PublicCloud when !policy.AllowPublicCloud:
-                throw new ModelPolicyViolationException("Public cloud tier is locked by enterprise policy.");
+                throw new ModelPolicyViolationException("公网档位已被企业策略锁定。");
             case ModelEndpointTier.PublicCloud when policy.RequirePublicCloudConsent && !consent.IsGranted:
                 throw new ModelPolicyViolationException(
                     $"公网端点需要显式授权：请在「设置 → 模型配置 → 公网模型授权」授予本次运行，或为 CLI/无人值守设置 {EnvironmentNames.PublicCloudConsent}=true。");
             case ModelEndpointTier.PublicCloud:
                 return;
             default:
-                throw new ModelPolicyViolationException("Unknown model tier.");
+                throw new ModelPolicyViolationException("未知的模型档位。");
         }
     }
 }
@@ -182,7 +182,7 @@ public sealed class TierRoutingModelGateway(
     public CapabilityState Capability =>
         endpoints.TryGetValue(policy.DefaultTier, out var gateway)
             ? gateway.Capability
-            : CapabilityState.Unavailable(CapabilityKind.ModelGateway, "Default model tier has no endpoint.");
+            : CapabilityState.Unavailable(CapabilityKind.ModelGateway, "默认模型档位没有可用端点。");
 
     public string ChatModelId =>
         endpoints.TryGetValue(policy.DefaultTier, out var gateway) ? gateway.ChatModelId : string.Empty;
@@ -205,7 +205,7 @@ public sealed class TierRoutingModelGateway(
                 null,
                 string.Empty,
                 policy.DefaultTier,
-                "Default tier endpoint is missing."));
+                "默认档位端点缺失。"));
 
     private IModelGateway GetGateway(ModelEndpointTier tier)
     {
@@ -214,7 +214,7 @@ public sealed class TierRoutingModelGateway(
             return gateway;
         }
 
-        throw new ModelGatewayException($"No endpoint configured for tier {tier}.");
+        throw new ModelGatewayException($"模型档位 {tier} 没有配置端点。");
     }
 }
 
@@ -229,7 +229,7 @@ public sealed class EndpointModelGateway(
         endpoint.ChatModel,
         endpoint.EmbeddingModel,
         endpoint.Tier,
-        "Endpoint has not been probed.");
+        "端点尚未探测。");
 
     public CapabilityState Capability => _snapshot.ChatAvailable
         ? CapabilityState.Supported(CapabilityKind.ModelGateway, $"{endpoint.Tier} model ready ({endpoint.ChatModel})")
@@ -331,7 +331,7 @@ public sealed class ThreeGateModelGateway(
         if (ResidualSensitiveDataDetector.HasResidualSensitiveData(system.Text) ||
             ResidualSensitiveDataDetector.HasResidualSensitiveData(user.Text))
         {
-            throw new ModelPolicyViolationException("Sensitive data remained after redaction; outbound call blocked.");
+            throw new ModelPolicyViolationException("脱敏后仍检测到敏感数据，已阻止外发请求。");
         }
 
         var result = await inner.CompleteAsync(
@@ -352,7 +352,7 @@ public sealed class ThreeGateModelGateway(
             .ToArray();
         if (inputs.Any(ResidualSensitiveDataDetector.HasResidualSensitiveData))
         {
-            throw new ModelPolicyViolationException("Sensitive data remained in embedding input; outbound call blocked.");
+            throw new ModelPolicyViolationException("向量输入脱敏后仍检测到敏感数据，已阻止外发请求。");
         }
 
         return await inner.EmbedAsync(request with { Inputs = inputs }, ct);

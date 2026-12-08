@@ -122,7 +122,7 @@ public sealed class EventEmbeddingIndexer(
                 ct);
             if (result.Vectors.Count != page.Count || result.Dimensions != descriptor.Dimensions)
             {
-                throw new InvalidOperationException("Embedding response did not match the requested rebuild batch.");
+                throw new InvalidOperationException("向量响应与重建批次不一致，请检查向量端点。");
             }
 
             for (var i = 0; i < page.Count; i++)
@@ -193,7 +193,7 @@ public sealed class EventEmbeddingIndexer(
                 ct);
             if (result.Vectors.Count != batch.Length || result.Dimensions == 0)
             {
-                throw new InvalidOperationException("Embedding response did not match the requested batch.");
+                throw new InvalidOperationException("向量响应与请求批次不一致，请检查向量端点。");
             }
 
             var descriptor = new VectorModelDescriptor(model.EmbeddingModelId, IndexVersion, result.Dimensions);
@@ -256,7 +256,7 @@ public sealed class EventEmbeddingIndexer(
                 ct);
             if (result.Dimensions != descriptor.Dimensions)
             {
-                throw new InvalidOperationException("Embedding dimensions changed during rebuild.");
+                throw new InvalidOperationException("重建过程中向量维度发生变化，请重新选择向量模型。");
             }
 
             for (var i = 0; i < batch.Length; i++)

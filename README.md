@@ -17,7 +17,7 @@
 - **浏览器**：可选扩展上报标签页标题与去参数 URL（无痕与黑名单拒绝），补足浏览器内证据。
 - **存储**：SQLite3MC 加密库、系统密钥库、媒体 AES-GCM、`sqlite-vec` 向量索引与降级兜底。
 - **汇总**：每天 00:30 或启动时检查前一天；有活动才生成，日报生成后又有新活动会自动追加版本；时间可在界面调整。
-- **模型**：本机 / 内网 / 公网三档策略，统一走 OpenAI 兼容协议；安装后不带任何默认模型，在诊断页填写来源、接口地址与模型名（本机 Ollama、LM Studio、vLLM 或云端均可）。
+- **模型**：本机 / 内网 / 公网三档策略，统一走 OpenAI 兼容协议；安装后不带任何默认模型，在设置页填写来源、接口地址与模型名（本机 Ollama、LM Studio、vLLM 或云端均可）。对话端点必填，向量端点可选；保存前可测试连接，向量关闭时检索自动降级为关键词。
 - **语音**：唤醒词「你好时光」→ Paraformer ASR → 指令执行；MeloTTS 播报。可选会议转录（`AIASSISTANT_MEETING_TRANSCRIPTION=true`）把语音片段脱敏后写入证据库。
 - **导出**：日报、周报/区间报告、问答、诊断与模型基准统一支持 Markdown / SVG / PNG / PDF / JSON；数据备份为独立 ZIP。
 - **本地 MCP**：默认关闭的只读 Loopback 端点，Bearer 令牌 + Origin/Host 白名单 + 限流；同一监听器另有一个默认关闭的浏览器标签写入路由。
@@ -39,7 +39,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --smoke-che
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-range --from 2026-11-16 --to 2026-11-22
 ```
 
-前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。安装后不带默认模型：首次运行需在诊断页「模型配置」选定端点与模型名（或写 `models.json`、设置 `AIASSISTANT_CHAT_MODEL` 等环境变量）。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
+前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。安装后不带默认模型：首次运行需在「设置 → 模型配置」选定端点与模型名（或写 `models.json`、设置 `AIASSISTANT_CHAT_MODEL` 等环境变量）。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
 
 ## 目录导览
 

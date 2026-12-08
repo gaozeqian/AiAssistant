@@ -601,6 +601,70 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
+    public async Task ModelConfigurationAdmin_ChatOnly_SavesNoEmbeddingDocument()
+    {
+        var path = Path.Combine(_tempRoot, "models-chat-only-admin.json");
+        await File.WriteAllTextAsync(path, """
+            {
+              "schemaVersion": 1,
+              "policy": { "defaultTier": "LocalOffline" },
+              "endpoints": [
+                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
+              ]
+            }
+            """);
+        var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
+            .LoadAsync(path, CancellationToken.None);
+        var admin = new ModelConfigurationAdmin(path, configuration);
+
+        // The embedding fields are ignored when the model name is empty: a chat-only install must
+        // not persist a half-configured embedding endpoint that would fail every search call.
+        await admin.SaveAsync(
+            new ModelConfigurationView(
+                new ModelEndpointView("http://127.0.0.1:11434", "gemma4:12b", "LocalOffline"),
+                new ModelEndpointView(string.Empty, string.Empty, "LocalOffline")),
+            CancellationToken.None);
+
+        var json = await File.ReadAllTextAsync(path);
+        Assert.DoesNotContain("\"embedding\"", json, StringComparison.Ordinal);
+
+        var reloaded = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
+            .LoadAsync(path, CancellationToken.None);
+        Assert.Equal(string.Empty, reloaded.Embedding.EmbeddingModel);
+        Assert.Equal("http://127.0.0.1:11434/", reloaded.Embedding.BaseAddress.ToString());
+        Assert.Equal(ModelEndpointTier.LocalOffline, reloaded.Embedding.Tier);
+        Assert.Equal(string.Empty, admin.Current.Embedding.Model);
+    }
+
+    [Fact]
+    public async Task ModelConfigurationAdmin_SameEmbeddingEndpoint_ReusesChatSecret()
+    {
+        var path = Path.Combine(_tempRoot, "models-shared-secret.json");
+        var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
+            .LoadAsync(path, CancellationToken.None);
+        var secrets = new RecordingSecretAdmin();
+        var admin = new ModelConfigurationAdmin(path, configuration, secrets);
+
+        await admin.SaveAsync(
+            new ModelConfigurationView(
+                new ModelEndpointView("https://api.example.com/v1", "cloud-chat", "PublicCloud", ApiKey: "sk-chat"),
+                new ModelEndpointView("https://api.example.com/v1", "cloud-embed", "PublicCloud")),
+            CancellationToken.None);
+
+        Assert.Contains(ModelConfigurationAdmin.ChatSecretName, secrets.Names);
+        Assert.DoesNotContain(ModelConfigurationAdmin.EmbeddingSecretName, secrets.Names);
+        var json = await File.ReadAllTextAsync(path);
+        Assert.DoesNotContain(ModelConfigurationAdmin.EmbeddingSecretName, json, StringComparison.Ordinal);
+
+        var reloaded = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>
+        {
+            [ModelConfigurationAdmin.ChatSecretName] = "sk-chat"
+        }))
+            .LoadAsync(path, CancellationToken.None);
+        Assert.Equal("sk-chat", reloaded.Embedding.ApiKey);
+    }
+
+    [Fact]
     public async Task ModelConfigurationAdmin_SavesLocalEndpointWithoutProviderField()
     {
         // Every runtime now speaks the OpenAI-compatible API, so "本机" no longer records a
@@ -863,6 +927,23 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
             Task.FromException<ModelEmbeddingResult>(new ModelGatewayException("endpoint offline"));
         public Task<ModelCapabilitySnapshot> ProbeAsync(CancellationToken ct) =>
             Task.FromResult(new ModelCapabilitySnapshot(false, false, null, "offline", ModelEndpointTier.LocalOffline, "offline"));
+    }
+
+    private sealed class RecordingSecretAdmin : IModelSecretAdmin
+    {
+        public List<string> Names { get; } = [];
+
+        public Task<IReadOnlyList<string>> ListNamesAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(Names);
+
+        public Task SetAsync(string name, string value, CancellationToken ct)
+        {
+            Names.Add(name);
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> DeleteAsync(string name, CancellationToken ct) =>
+            Task.FromResult(Names.Remove(name));
     }
 
     private sealed class FailingCapabilityHandler : HttpMessageHandler

@@ -182,10 +182,12 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<IKeyStore>(keyStore);
         var modelSecretAdmin = new ModelSecretAdmin(secretStore);
         services.AddSingleton<IModelSecretAdmin>(modelSecretAdmin);
-        services.AddSingleton<IModelConfigurationAdmin>(new ModelConfigurationAdmin(
+        services.AddSingleton<IModelSecretResolver>(new ModelSecretResolver(secretStore));
+        services.AddSingleton<IModelConfigurationAdmin>(provider => new ModelConfigurationAdmin(
             Path.GetFullPath(modelsConfigPath),
             modelsConfiguration,
-            modelSecretAdmin));
+            modelSecretAdmin,
+            provider.GetRequiredService<ILogger<ModelConfigurationAdmin>>()));
         services.AddSingleton(connectionFactory);
         services.AddSingleton<IMediaStore>(mediaStore);
         services.AddSingleton(mediaStore);
@@ -206,6 +208,10 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton(secretStore);
         services.AddSingleton(modelsConfiguration);
         DomainRegistrations.RegisterReports(services, modelsConfiguration, dataDirectory, clock);
+        services.AddSingleton<IModelConnectionTester>(provider => new ModelConnectionTester(
+            provider.GetRequiredService<IModelSecretResolver>(),
+            provider.GetService<IPublicCloudConsentAdmin>(),
+            logger: provider.GetRequiredService<ILogger<ModelConnectionTester>>()));
         var capturePipelineOptions = new CapturePipelineOptions { WhitelistedDirectories = whitelist };
         services.AddSingleton(capturePipelineOptions);
         var captureCadenceOptions = CreateCaptureCadenceOptions(
@@ -654,7 +660,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 Services.Clock,
                 _services.GetRequiredService<IUserPreferencesAdmin>(),
                 CreateRuntimeDiagnosticsSummary(),
-                _services.GetRequiredService<IPublicCloudConsentAdmin>()),
+                _services.GetRequiredService<IPublicCloudConsentAdmin>(),
+                _services.GetRequiredService<IModelConnectionTester>()),
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),

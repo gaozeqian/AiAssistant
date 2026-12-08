@@ -12,4 +12,5 @@ public sealed record DesktopLaunchContext(
     Func<ShellViewModel> ViewModelFactory,
     string? InstanceSocketPath,
     bool TrayAvailable,
-    Func<MainWindow, ShellViewModel, Task<Exception?>, Action<int>, string, Task<int>>? UiE2ERunner = null);
+    Func<MainWindow, ShellViewModel, Task<Exception?>, Action<int>, string, Task<int>>? UiE2ERunner = null,
+    bool ShowWindowOnStart = false);

@@ -986,6 +986,86 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public void ModelConfigEditor_PresetFillsEndpointButNeverTheModelName()
+    {
+        var editor = new ModelConfigurationEditorViewModel(new UnconfiguredModelConfigurationAdmin());
+
+        editor.SelectedPreset = editor.PresetOptions.First(option =>
+            option.Label.StartsWith("Ollama", StringComparison.Ordinal));
+
+        Assert.Equal("LocalOffline", editor.ChatTier.Value);
+        Assert.Equal("http://127.0.0.1:11434", editor.ChatBaseUrl);
+        Assert.Equal(string.Empty, editor.ChatModel);
+        Assert.Contains("gemma", editor.ChatModelPlaceholder, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ModelConfigEditor_ChatOnlySave_SendsNoEmbeddingModelOrEndpoint()
+    {
+        var admin = new RecordingModelConfigurationAdmin();
+        var editor = new ModelConfigurationEditorViewModel(admin)
+        {
+            EmbeddingEnabled = false
+        };
+
+        await editor.SaveModelConfigurationCommand.ExecuteAsync(null);
+
+        Assert.NotNull(admin.Saved);
+        Assert.Equal(string.Empty, admin.Saved!.Embedding.Model);
+        Assert.Equal(editor.ChatBaseUrl, admin.Saved.Embedding.BaseUrl);
+    }
+
+    [Fact]
+    public async Task ModelConfigEditor_EnabledEmbeddingWithoutModel_RefusesSaveAndTest()
+    {
+        var admin = new RecordingModelConfigurationAdmin();
+        var tester = new FakeConnectionTester(new ModelConnectionTestResult(true, false, [], "不应调用"));
+        var editor = new ModelConfigurationEditorViewModel(admin, connectionTester: tester)
+        {
+            EmbeddingEnabled = true,
+            EmbeddingModel = string.Empty
+        };
+
+        await editor.SaveModelConfigurationCommand.ExecuteAsync(null);
+        Assert.Null(admin.Saved);
+        Assert.Contains("向量模型名为空", editor.ModelConfigStatus, StringComparison.Ordinal);
+
+        await editor.TestConnectionCommand.ExecuteAsync(null);
+        Assert.Contains("向量模型名为空", editor.ConnectionTestStatus, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ModelConfigEditor_TestConnection_ShowsResultAndUsesDraftValues()
+    {
+        var tester = new FakeConnectionTester(new ModelConnectionTestResult(
+            true,
+            false,
+            ["chat-model"],
+            "对话连接成功（12 ms）。"));
+        var editor = new ModelConfigurationEditorViewModel(
+            new RecordingModelConfigurationAdmin(),
+            connectionTester: tester);
+
+        await editor.TestConnectionCommand.ExecuteAsync(null);
+
+        Assert.Contains("对话连接成功", editor.ConnectionTestStatus, StringComparison.Ordinal);
+        Assert.False(editor.IsTestingConnection);
+        Assert.NotNull(tester.Candidate);
+        Assert.Equal(editor.ChatBaseUrl, tester.Candidate!.Chat.BaseUrl);
+        Assert.Equal(editor.ChatModel, tester.Candidate.Chat.Model);
+    }
+
+    [Fact]
+    public void ModelConfigEditor_ReportRestartFailure_ReplacesTheRestartStatus()
+    {
+        var editor = new ModelConfigurationEditorViewModel(new RecordingModelConfigurationAdmin());
+
+        editor.ReportRestartFailure("自动重启失败：请手动重新打开应用。");
+
+        Assert.Contains("自动重启失败", editor.ModelConfigStatus, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ModelConfigEditor_PublicCloudConsent_RequiresAcknowledgementAndRevokesImmediately()
     {
         var consent = new FakePublicCloudConsentAdmin();
@@ -1053,6 +1133,19 @@ public sealed partial class DesktopViewModelTests
             }
 
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeConnectionTester(ModelConnectionTestResult result) : IModelConnectionTester
+    {
+        public ModelConfigurationView? Candidate { get; private set; }
+
+        public Task<ModelConnectionTestResult> TestAsync(
+            ModelConfigurationView candidate,
+            CancellationToken ct = default)
+        {
+            Candidate = candidate;
+            return Task.FromResult(result);
         }
     }
 
