@@ -340,6 +340,50 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
+    public async Task Worker_ReportsRunnerStagesAndCompletion()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var events = new FakeEventRepository(
+            [Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero))]);
+        var worker = CreateWorker(
+            queue,
+            runner,
+            new InMemoryReportRepository(),
+            events,
+            new FixedClock(LocalMorning));
+        var progress = new List<ReportProgress>();
+        worker.ProgressChanged += (_, update) =>
+        {
+            lock (progress)
+            {
+                progress.Add(update);
+            }
+        };
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Count > 0 && runner.Calls > 0 &&
+            queue.Jobs.All(job => job.Status == ReportJobStatus.Completed));
+        await worker.DisposeAsync();
+
+        ReportProgress[] observed;
+        lock (progress)
+        {
+            observed = progress.ToArray();
+        }
+
+        Assert.Contains(observed, update =>
+            update.Stage == ReportProgressStage.Persisting && update.Percent == 90);
+        var completed = Assert.Single(
+            observed,
+            update => update.Stage == ReportProgressStage.Completed);
+        Assert.Equal(100, completed.Percent);
+        Assert.Equal(ReportTriggerSource.StartupCatchUp, completed.TriggerSource);
+        Assert.Equal(TargetDate, completed.TargetDate);
+        Assert.All(observed, update => Assert.Equal(ReportJobKind.Daily, update.Kind));
+    }
+
+    [Fact]
     public async Task Worker_Startup_ChecksPreviousDayBeforeConfiguredTime()
     {
         var queue = new FakeReportQueue();
@@ -756,9 +800,16 @@ public sealed class ReportWorkerTests
         private int _calls;
         public int Calls => _calls;
 
-        public Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct)
+        public Task<ReportGenerationOutcome> GenerateAsync(
+            ReportJobRequest request,
+            CancellationToken ct,
+            IProgress<ReportGenerationProgress>? progress = null)
         {
             Interlocked.Increment(ref _calls);
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Persisting,
+                90,
+                "正在写入日报"));
             var report = new DailyReport(
                 "rpt_1",
                 request.TargetDate,

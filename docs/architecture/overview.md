@@ -1,6 +1,6 @@
 # 架构总览
 
-> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
+> **状态**：living ｜ **最后更新**：2026-12-08 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
 
 本文件合并原 `design.md` 与 `implementation.md`，是架构层唯一事实源；具体决策依据见 [ADR 索引](../adr/README.md)。
 
@@ -57,7 +57,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 - `RuntimeServices` 在首次访问时**一次性**解析 CLI 所需类型化服务；命令不再各自查询 `IServiceProvider`。
 - `Program.Main` 只负责控制台编码、`--help/--version/--smoke-check`、运行时创建、单实例激活、CLI 路由与 Avalonia/AppKit 主线程交接。
 - CLI 命令位于 `src/AiAssistant.Host/Commands/`，按历史优先级排列；`Program.cs` 保持 ≤150 行。
-- `DesktopLaunchContext` 以不可变记录向 `ShellApp` 注入 ViewModel 工厂、托盘能力、单实例 socket 与可选 UI E2E 钩子，消除静态可变状态。
+- `DesktopLaunchContext` 以不可变记录向 `ShellApp` 注入 ViewModel 工厂、托盘能力、单实例激活（macOS/Linux socket、Windows 命名信号量 + 管道）、启动时显示窗口标志与可选 UI E2E 钩子，消除静态可变状态。
 - `tools/AiAssistant.Diagnostics.Host` 编译基准与 UI 自驱动代码，产品程序集不引用这些实现。
 
 ## 5. 数据与安全边界

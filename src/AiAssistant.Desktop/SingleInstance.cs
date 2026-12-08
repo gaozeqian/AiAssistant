@@ -1,12 +1,15 @@
+using System.IO.Pipes;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace AiAssistant.Desktop;
 
 /// <summary>
-/// Single-instance activation over a Unix domain socket next to the encrypted store. Closing the
-/// window only hides it (capture keeps running), so launching the app again must bring the
-/// existing window back instead of starting a second recorder.
+/// Single-instance activation: a Unix domain socket on macOS/Linux and a named pipe on Windows.
+/// Closing the window only hides it (capture keeps running), so launching the app again must bring
+/// the existing window back instead of starting a second recorder. The Windows pipe covers the
+/// unpackaged desktop app without requiring a service or a second process.
 /// </summary>
 public sealed class SingleInstance : IDisposable
 {
@@ -15,24 +18,55 @@ public sealed class SingleInstance : IDisposable
     private readonly string _socketPath;
     private readonly Lock _sync = new();
     private Socket? _listener;
+    private NamedPipeServerStream? _pipeListener;
+    private Semaphore? _instanceGate;
+    private bool _ownsGate;
     private CancellationTokenSource? _shutdown;
     private bool _disposed;
 
     public SingleInstance(string socketPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
-        _socketPath = socketPath;
+        _socketPath = GetEffectiveSocketPath(socketPath);
+    }
+
+    /// <summary>True when this instance owns the listener (socket or pipe).</summary>
+    public bool IsActive
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _listener is not null || _pipeListener is not null;
+            }
+        }
     }
 
     /// <summary>Returns true when an already-running instance accepted the activation request.</summary>
     public static bool TryActivateExisting(string socketPath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
+        var effectivePath = GetEffectiveSocketPath(socketPath);
+        if (OperatingSystem.IsWindows())
+        {
+            // The semaphore is a fast existence check; the pipe carries the activation request.
+            // If the pipe is temporarily unavailable, the existing instance still owns capture and
+            // a second recorder must not start.
+            if (HasRunningInstance(effectivePath))
+            {
+                _ = TryActivatePipe(effectivePath);
+                return true;
+            }
+
+            return false;
+        }
+
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {
             return false;
         }
 
-        if (!File.Exists(socketPath))
+        if (!File.Exists(effectivePath))
         {
             return false;
         }
@@ -40,7 +74,7 @@ public sealed class SingleInstance : IDisposable
         try
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            socket.Connect(new UnixDomainSocketEndPoint(socketPath));
+            socket.Connect(new UnixDomainSocketEndPoint(effectivePath));
             socket.Send(Encoding.UTF8.GetBytes(ActivationMessage));
             return true;
         }
@@ -55,6 +89,12 @@ public sealed class SingleInstance : IDisposable
     public void Start(Action onActivate)
     {
         ArgumentNullException.ThrowIfNull(onActivate);
+        if (OperatingSystem.IsWindows())
+        {
+            StartPipe(onActivate);
+            return;
+        }
+
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {
             return;
@@ -88,6 +128,228 @@ public sealed class SingleInstance : IDisposable
         }
 
         _ = AcceptLoopAsync(onActivate, _shutdown!.Token);
+    }
+
+    private static bool TryActivatePipe(string socketPath)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(
+                ".",
+                GetPipeName(socketPath),
+                PipeDirection.Out,
+                PipeOptions.Asynchronous);
+            client.Connect(timeout: 1000);
+            client.Write(Encoding.UTF8.GetBytes(ActivationMessage));
+            client.Flush();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasRunningInstance(string socketPath)
+    {
+        try
+        {
+            using var gate = new Semaphore(1, 1, GetGateName(socketPath));
+            if (gate.WaitOne(0))
+            {
+                gate.Release();
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+    }
+
+    private void StartPipe(Action onActivate)
+    {
+        NamedPipeServerStream listener;
+        lock (_sync)
+        {
+            if (_disposed || _pipeListener is not null)
+            {
+                return;
+            }
+
+            Semaphore? gate = null;
+            try
+            {
+                gate = new Semaphore(1, 1, GetGateName(_socketPath));
+                if (!gate.WaitOne(0))
+                {
+                    gate.Dispose();
+                    return;
+                }
+
+                listener = CreatePipe();
+                _instanceGate = gate;
+                _ownsGate = true;
+                _pipeListener = listener;
+                _shutdown = new CancellationTokenSource();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or WaitHandleCannotBeOpenedException)
+            {
+                if (gate is not null)
+                {
+                    if (_ownsGate)
+                    {
+                        gate.Release();
+                        _ownsGate = false;
+                    }
+
+                    gate.Dispose();
+                }
+
+                _instanceGate = null;
+                _pipeListener = null;
+                return;
+            }
+        }
+
+        _ = AcceptPipeLoopAsync(listener, onActivate, _shutdown!.Token);
+    }
+
+    private NamedPipeServerStream CreatePipe() =>
+        new(
+            GetPipeName(_socketPath),
+            PipeDirection.In,
+            maxNumberOfServerInstances: 1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+
+    private static string GetPipeName(string socketPath) => "AiAssistant-" + GetPathDigest(socketPath);
+
+    private static string GetGateName(string socketPath) => @"Local\AiAssistant-" + GetPathDigest(socketPath);
+
+    private static string GetPathDigest(string socketPath)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(socketPath)));
+        return Convert.ToHexString(hash)[..16];
+    }
+
+    /// <summary>
+    /// Unix domain socket paths are limited to ~108 bytes (macOS is stricter than Linux). A deep
+    /// data directory would otherwise make single-instance startup fail silently. Long paths map to
+    /// a short per-data-directory socket under the temp directory; the hash keeps the identity.
+    /// </summary>
+    private static string GetEffectiveSocketPath(string socketPath)
+    {
+        var full = Path.GetFullPath(socketPath);
+        if (OperatingSystem.IsWindows() ||
+            Encoding.UTF8.GetByteCount(full) <= 100)
+        {
+            return full;
+        }
+
+        var digest = GetPathDigest(full)[..12];
+        var directory = Path.Combine(Path.GetTempPath(), "AiAssistant-" + digest);
+        if (Encoding.UTF8.GetByteCount(Path.Combine(directory, "instance.sock")) > 100)
+        {
+            directory = Path.Combine("/tmp", "AiAssistant-" + digest);
+        }
+
+        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                File.SetUnixFileMode(
+                    directory,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "Desktop.SingleInstance.SetUnixFileMode",
+                    ex);
+            }
+        }
+
+        return Path.Combine(directory, "instance.sock");
+    }
+
+    private async Task AcceptPipeLoopAsync(
+        NamedPipeServerStream initial,
+        Action onActivate,
+        CancellationToken ct)
+    {
+        var listener = initial;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await listener.WaitForConnectionAsync(ct);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or IOException)
+            {
+                listener.Dispose();
+                return;
+            }
+
+            try
+            {
+                // Read the activation token before closing: disposing immediately after accept
+                // can break the client's pipe write before it returns.
+                var buffer = new byte[16];
+                _ = await listener.ReadAsync(buffer, ct);
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                // A client may disconnect without sending; the connection itself is activation.
+            }
+
+            try
+            {
+                onActivate();
+            }
+            catch (Exception ex)
+            {
+                // Activation must never crash the capture loop.
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Desktop.SingleInstance.AcceptPipeLoopAsync", ex);
+            }
+
+            listener.Dispose();
+            lock (_sync)
+            {
+                if (ReferenceEquals(_pipeListener, listener))
+                {
+                    _pipeListener = null;
+                }
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            try
+            {
+                listener = CreatePipe();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    listener.Dispose();
+                    return;
+                }
+
+                _pipeListener = listener;
+            }
+        }
     }
 
     private async Task AcceptLoopAsync(Action onActivate, CancellationToken ct)
@@ -132,6 +394,21 @@ public sealed class SingleInstance : IDisposable
             _shutdown = null;
             _listener?.Dispose();
             _listener = null;
+            _pipeListener?.Dispose();
+            _pipeListener = null;
+            if (_ownsGate)
+            {
+                _instanceGate?.Release();
+                _ownsGate = false;
+            }
+
+            _instanceGate?.Dispose();
+            _instanceGate = null;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return;
         }
 
         try

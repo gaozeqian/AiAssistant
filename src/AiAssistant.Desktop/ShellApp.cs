@@ -76,6 +76,16 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 try
                 {
                     _singleInstance.Start(() => Avalonia.Threading.Dispatcher.UIThread.Post(window.ShowFromTray));
+                    // Two launches can race past the pre-start check. If this process did not get
+                    // the listener, an existing instance owns capture: ask it to show and exit.
+                    if (!_singleInstance.IsActive &&
+                        SingleInstance.TryActivateExisting(_context.InstanceSocketPath))
+                    {
+                        _singleInstance.Dispose();
+                        _singleInstance = null;
+                        desktop.Shutdown();
+                        return;
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -86,7 +86,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         _segmenter = new ActivitySegmenter(options.InactivityGap, options.MaxEventsPerSegment);
     }
 
-    public async Task<ReportGenerationOutcome> GenerateAsync(ReportJobRequest request, CancellationToken ct)
+    public async Task<ReportGenerationOutcome> GenerateAsync(
+        ReportJobRequest request,
+        CancellationToken ct,
+        IProgress<ReportGenerationProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var existing = await _reports.GetLatestAsync(request.TargetDate, ct);
@@ -97,6 +100,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 
         try
         {
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Collecting,
+                5,
+                "正在读取活动记录"));
             var (digest, events) = await CollectAsync(new EventQuery(LocalDate: request.TargetDate), ct);
 
             if (digest.EventCount == 0)
@@ -104,8 +111,20 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 return new ReportGenerationOutcome(null, false, "该日期没有可生成日报的活动记录。");
             }
 
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Collecting,
+                25,
+                $"已读取 {digest.EventCount} 条活动记录"));
             var stats = BuildStats(request.TargetDate, digest);
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Summarizing,
+                40,
+                "正在汇总工作片段"));
             var semanticRows = await SummarizeSegmentsAsync(request.TargetDate, digest, events, ct);
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Summarizing,
+                65,
+                "正在生成日报摘要"));
             var promptRows = ReportTimelineBuilder.Compose(
                 digest,
                 request.TargetDate,
@@ -156,6 +175,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             var redactionApplied = stats.RedactionApplied ||
                                    redactedMarkdown.Count + redactedStats.Count > 0;
 
+            progress?.Report(new ReportGenerationProgress(
+                ReportGenerationStage.Persisting,
+                90,
+                "正在写入日报"));
             var report = await _reports.AppendAsync(
                 request.TargetDate,
                 redactedMarkdown.Text,

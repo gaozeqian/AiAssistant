@@ -345,6 +345,7 @@ internal static class DomainRegistrations
         services.AddSingleton(new ReportScheduleSettingsUseCase(scheduleSettingsStore));
         services.AddSingleton(new ReportScheduleOptions { EnableStartupCatchUp = true });
         services.AddSingleton<ReportJobWorker>();
+        services.AddSingleton<IReportProgressSource>(provider => provider.GetRequiredService<ReportJobWorker>());
     }
 
     private static bool IsTierAllowed(ModelEndpointTier tier, ModelPolicy policy) =>
