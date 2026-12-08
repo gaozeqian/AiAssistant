@@ -41,7 +41,9 @@ public sealed class AppRuntime : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly string _dataDirectory;
     private readonly Lazy<RuntimeServices> _runtimeServices;
+    private readonly SemaphoreSlim _captureStartGate = new(1, 1);
     private bool _started;
+    private bool _captureStarted;
 
     private AppRuntime(ServiceProvider services, string dataDirectory)
     {
@@ -71,6 +73,12 @@ public sealed class AppRuntime : IAsyncDisposable
     public RuntimeServices Services => _runtimeServices.Value;
 
     public int RecoveredJobCount { get; private set; }
+
+    /// <summary>
+    /// True when the desktop should withhold capture until the privacy step is accepted/skipped.
+    /// Existing installations (or a previously dismissed tray notice) are treated as complete.
+    /// </summary>
+    public bool IsOnboardingPending { get; private init; }
 
     /// <summary>Socket the running GUI listens on so a second launch can show its hidden window.</summary>
     public string InstanceSocketPath => Path.Combine(_dataDirectory, "instance.sock");
@@ -299,7 +307,7 @@ public sealed class AppRuntime : IAsyncDisposable
         DomainRegistrations.RegisterVoice(services, dataDirectory, clock, voiceSessionOptions);
 
         services.AddSingleton<IUserPreferencesStore>(preferencesStore);
-        services.AddSingleton<IUserPreferencesAdmin>(new UserPreferencesAdmin(
+        services.AddSingleton<IUserPreferencesAdmin>(provider => new UserPreferencesAdmin(
             preferencesStore,
             storedPreferences,
             new UserPreferenceDefaults(
@@ -313,7 +321,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 environmentWhisperModelPath,
                 environmentMcpPort),
             voiceSessionOptions,
-            captureCadenceOptions));
+            captureCadenceOptions,
+            provider.GetRequiredService<ILogger<UserPreferencesAdmin>>()));
 
         // UI-saved retention wins; environment variables only seed the first launch. Applying here
         // happens before capture starts, so the first write already uses the user's policy.
@@ -365,7 +374,13 @@ public sealed class AppRuntime : IAsyncDisposable
             storedPreferences.McpPort);
         var provider = services.BuildServiceProvider();
         SuppressedExceptionLog.Configure(provider.GetRequiredService<ILoggerFactory>());
-        return new AppRuntime(provider, dataDirectory) { LinuxBackendState = linuxBackendState };
+        var onboardingState = storedPreferences.OnboardingState
+                              ?? (storedPreferences.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted);
+        return new AppRuntime(provider, dataDirectory)
+        {
+            LinuxBackendState = linuxBackendState,
+            IsOnboardingPending = onboardingState.DelaysCapture()
+        };
     }
 
     private static void RegisterSearchAndLocalApi(
@@ -531,7 +546,7 @@ public sealed class AppRuntime : IAsyncDisposable
             ? Math.Clamp(value, min, max)
             : fallback;
 
-    public async Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync(bool startCapture = true, CancellationToken ct = default)
     {
         if (_started)
         {
@@ -583,12 +598,40 @@ public sealed class AppRuntime : IAsyncDisposable
         }
 
         await _services.GetRequiredService<LoopbackMcpServer>().StartAsync(ct);
-        await _services.GetRequiredService<ICaptureCoordinator>().StartAsync(ct);
-        await _services.GetRequiredService<MeetingTranscriptionService>().StartAsync(ct);
+        if (startCapture)
+        {
+            await StartCaptureAsync(ct);
+        }
+
         _services.GetRequiredService<ILogger<AppRuntime>>().LogInformation(
-            "Runtime initialized cleanly; recoveredJobs={RecoveredJobs}.",
-            RecoveredJobCount);
+            "Runtime initialized cleanly; recoveredJobs={RecoveredJobs}, captureStarted={CaptureStarted}.",
+            RecoveredJobCount,
+            _captureStarted);
         _started = true;
+    }
+
+    /// <summary>
+    /// Starts capture and the opt-in meeting channel. Idempotent: the first-run wizard calls it
+    /// after privacy acceptance, while normal startups call it from <see cref="StartAsync"/>.
+    /// </summary>
+    public async Task StartCaptureAsync(CancellationToken ct = default)
+    {
+        await _captureStartGate.WaitAsync(ct);
+        try
+        {
+            if (_captureStarted)
+            {
+                return;
+            }
+
+            await _services.GetRequiredService<ICaptureCoordinator>().StartAsync(ct);
+            await _services.GetRequiredService<MeetingTranscriptionService>().StartAsync(ct);
+            _captureStarted = true;
+        }
+        finally
+        {
+            _captureStartGate.Release();
+        }
     }
 
     /// <summary>Headless MCP-only startup for client conformance checks; never starts capture, reports or the UI.</summary>
@@ -646,23 +689,33 @@ public sealed class AppRuntime : IAsyncDisposable
         return $"{name} · PipeWire {pipeWireText} · {backend.Decision.Summary}";
     }
 
-    public ShellViewModel CreateShellViewModel() =>
-        new(
+    public ShellViewModel CreateShellViewModel()
+    {
+        var preferences = _services.GetRequiredService<IUserPreferencesAdmin>();
+        var capture = new CaptureControlViewModel(
+            _services.GetRequiredService<CaptureControlUseCase>(),
+            _services.GetRequiredService<IPrivacyChannelControl>(),
+            preferences);
+        var diagnostics = new DiagnosticsViewModel(
+            _services.GetRequiredService<DiagnosticsUseCase>(),
+            _services.GetRequiredService<ILocalMcpControl>(),
+            Path.Combine(_dataDirectory, "reports"),
+            _services.GetRequiredService<IModelConfigurationAdmin>(),
+            Services.Clock,
+            preferences,
+            CreateRuntimeDiagnosticsSummary(),
+            _services.GetRequiredService<IPublicCloudConsentAdmin>(),
+            _services.GetRequiredService<IModelConnectionTester>());
+        var onboarding = new OnboardingViewModel(
+            preferences,
+            _services.GetService<ICapabilityProvider>(),
+            capture,
+            diagnostics.ModelConfig,
+            StartCaptureAsync);
+        return new ShellViewModel(
             new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>()),
-            new CaptureControlViewModel(
-                _services.GetRequiredService<CaptureControlUseCase>(),
-                _services.GetRequiredService<IPrivacyChannelControl>(),
-                _services.GetRequiredService<IUserPreferencesAdmin>()),
-            new DiagnosticsViewModel(
-                _services.GetRequiredService<DiagnosticsUseCase>(),
-                _services.GetRequiredService<ILocalMcpControl>(),
-                Path.Combine(_dataDirectory, "reports"),
-                _services.GetRequiredService<IModelConfigurationAdmin>(),
-                Services.Clock,
-                _services.GetRequiredService<IUserPreferencesAdmin>(),
-                CreateRuntimeDiagnosticsSummary(),
-                _services.GetRequiredService<IPublicCloudConsentAdmin>(),
-                _services.GetRequiredService<IModelConnectionTester>()),
+            capture,
+            diagnostics,
             new ReportsViewModel(
                 _services.GetRequiredService<ReportUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),
@@ -676,7 +729,7 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<IVoiceSession>(),
                 _services.GetRequiredService<IVoiceCommandLog>(),
                 _services.GetRequiredService<ICommandAudioPlayer>(),
-                _services.GetRequiredService<IUserPreferencesAdmin>(),
+                preferences,
                 Services.Clock),
             _services.GetRequiredService<VoiceNavigationHub>(),
             new SearchViewModel(
@@ -689,7 +742,9 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<IDatabaseMaintenanceService>(),
                 _services.GetRequiredService<IRetentionService>(),
                 _services.GetRequiredService<RetentionSettingsUseCase>()),
-            _services.GetRequiredService<IUserPreferencesAdmin>());
+            preferences,
+            onboarding);
+    }
 
     public async ValueTask DisposeAsync()
     {

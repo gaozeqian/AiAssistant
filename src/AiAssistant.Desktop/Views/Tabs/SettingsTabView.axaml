@@ -14,6 +14,9 @@
         <TextBlock Text="设置" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
         <TextBlock Text="模型端点与本地 MCP 在这里配置；保存后应用会自动重启以生效。"
                    Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        <Button Classes="secondary" Content="重新打开首启向导" Command="{Binding ReopenOnboardingCommand}"
+                HorizontalAlignment="Left" Margin="0,8,0,0"
+                automation:AutomationProperties.Name="重新打开首启向导" />
       </StackPanel>
 
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"

@@ -140,6 +140,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 window.Show();
             }
 
+            window.Activated += (_, _) => shell.Onboarding?.RefreshPermissionsCommand.Execute(null);
             ConfigureTray(desktop, window, shell, icon);
             shell.ExitRequested += (_, _) => desktop.Shutdown();
             shell.RestartRequested += () => Restart(desktop, shell);

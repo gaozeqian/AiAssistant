@@ -58,6 +58,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 - `Program.Main` 只负责控制台编码、`--help/--version/--smoke-check`、运行时创建、单实例激活、CLI 路由与 Avalonia/AppKit 主线程交接。
 - CLI 命令位于 `src/AiAssistant.Host/Commands/`，按历史优先级排列；`Program.cs` 保持 ≤150 行。
 - `DesktopLaunchContext` 以不可变记录向 `ShellApp` 注入 ViewModel 工厂、托盘能力、单实例激活（macOS/Linux socket、Windows 命名信号量 + 管道）、启动时显示窗口标志与可选 UI E2E 钩子，消除静态可变状态。
+- 首启向导由 `AppRuntime` 注入 Shell：首次运行的采集启动推迟到隐私步骤确认或跳过；向导状态保存在 `preferences.json`，模型保存延迟到向导完成后的重启生效。
 - `tools/AiAssistant.Diagnostics.Host` 编译基准与 UI 自驱动代码，产品程序集不引用这些实现。
 
 ## 5. 数据与安全边界

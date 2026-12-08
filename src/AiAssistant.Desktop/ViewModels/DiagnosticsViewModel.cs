@@ -76,6 +76,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent, connectionTester);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        ReopenOnboardingCommand = new RelayCommand(() => OnboardingRequested?.Invoke(this, EventArgs.Empty));
         GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync);
         ExportPreviewCommand = new AsyncRelayCommand(ExportPreviewAsync);
         RevealMcpTokenCommand = new AsyncRelayCommand(RevealMcpTokenAsync);
@@ -129,6 +130,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     public ModelConfigurationEditorViewModel ModelConfig { get; }
 
     public IAsyncRelayCommand RefreshCommand { get; }
+
+    /// <summary>Raised by settings when the user wants to see the first-run wizard again.</summary>
+    public event EventHandler? OnboardingRequested;
+
+    public IRelayCommand ReopenOnboardingCommand { get; }
 
     public IAsyncRelayCommand GeneratePreviewCommand { get; }
 

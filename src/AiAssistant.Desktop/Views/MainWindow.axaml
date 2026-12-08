@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:AiAssistant.Desktop.ViewModels"
         xmlns:tabs="using:AiAssistant.Desktop.Views.Tabs"
+        xmlns:views="using:AiAssistant.Desktop.Views"
         xmlns:automation="using:Avalonia.Automation"
         x:Class="AiAssistant.Desktop.Views.MainWindow"
         x:DataType="vm:ShellViewModel"
@@ -112,6 +113,21 @@
           </Grid>
         </Border>
 
+        <!-- 跳过首启后保留未完成提示，可随时重新打开向导。 -->
+        <Border IsVisible="{Binding ShowOnboardingHint}"
+                Background="{DynamicResource WarningBackgroundBrush}"
+                CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+                Margin="0,0,0,12" Classes.appear="{Binding ShowOnboardingHint}"
+                automation:AutomationProperties.Name="首启设置未完成">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="首启设置尚未完成：权限、模型与隐私默认值可在向导中一次完成。"
+                       VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Button Grid.Column="1" Classes="secondary" Content="继续设置" Margin="12,0,0,0"
+                    Command="{Binding OpenOnboardingCommand}"
+                    automation:AutomationProperties.Name="继续首启设置" />
+          </Grid>
+        </Border>
+
         <!-- 切页拦截：有未保存修改时先提示，再切一次才放弃（与「退出」按钮同一语义）。 -->
         <Border IsVisible="{Binding IsSectionSwitchWarningVisible}"
                 Background="{DynamicResource WarningBackgroundBrush}"
@@ -208,5 +224,10 @@
         </ScrollViewer>
       </Border>
     </Border>
+
+    <!-- 首启向导覆盖整个窗口（含顶栏），完成/跳过后隐藏。 -->
+    <Grid Grid.RowSpan="2" IsVisible="{Binding IsOnboardingVisible}">
+      <views:OnboardingView DataContext="{Binding Onboarding}" />
+    </Grid>
   </Grid>
 </Window>

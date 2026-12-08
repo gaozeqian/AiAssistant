@@ -18,7 +18,8 @@ public sealed record UserPreferencesSnapshot(
     string? WhisperModelPath,
     int McpPort,
     bool VoiceEnabled = false,
-    bool TrayNoticeSeen = false);
+    bool TrayNoticeSeen = false,
+    OnboardingState OnboardingState = OnboardingState.NotStarted);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -37,7 +38,8 @@ public sealed record UserPreferencesData(
     int? McpPort = null,
     bool? VoiceEnabled = null,
     bool? TrayNoticeSeen = null,
-    IReadOnlyList<string>? CaptureBlacklist = null);
+    IReadOnlyList<string>? CaptureBlacklist = null,
+    OnboardingState? OnboardingState = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -107,4 +109,7 @@ public interface IUserPreferencesAdmin
     /// startup instead of starting tray-only.
     /// </summary>
     Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default);
+
+    /// <summary>Persists the first-run step so a restart resumes the wizard; Done/Skipped stop it.</summary>
+    Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default);
 }

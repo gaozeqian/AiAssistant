@@ -21,6 +21,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --doctor
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj
 ```
 
+- 全新安装首次启动显示三步向导（权限 → 模型 → 隐私默认值）；隐私步骤确认或跳过前不启动采集。跳过会按默认值开始采集并保留提示，可在「设置」重新打开向导。
 - 关闭窗口默认只隐藏（有托盘时），采集继续；显式「退出」才结束进程。
 - 再次启动会唤回已隐藏窗口，不会启动第二个采集器：macOS/Linux 通过数据目录下 `instance.sock`，Windows 通过命名信号量（快速判重）+ 命名管道（显示窗口）。
 - GNOME 等无托盘环境关闭窗口即退出。

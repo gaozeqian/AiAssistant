@@ -50,4 +50,33 @@ public sealed class ServiceGraphTests
         // A saved custom blacklist seeds the live policy at startup, so it survives a restart.
         Assert.Contains("AcmeCRM", shell.Capture.BlacklistText, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task AppRuntime_DefersCaptureUntilOnboardingIsDoneOrSkipped()
+    {
+        using (var fresh = new TempArtifactDirectory("host-onboarding-fresh"))
+        using (var scope = new ProcessEnvironmentScope(new Dictionary<string, string?>
+        {
+            [EnvironmentNames.DataDirectory] = fresh.Path,
+            [EnvironmentNames.McpEnabled] = "false"
+        }))
+        {
+            await using var runtime = await AppRuntime.CreateAsync();
+            Assert.True(runtime.IsOnboardingPending);
+        }
+
+        using (var completed = new TempArtifactDirectory("host-onboarding-done"))
+        using (var scope = new ProcessEnvironmentScope(new Dictionary<string, string?>
+        {
+            [EnvironmentNames.DataDirectory] = completed.Path,
+            [EnvironmentNames.McpEnabled] = "false"
+        }))
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(completed.Path, "preferences.json"),
+                """{"onboardingState":"Done"}""");
+            await using var runtime = await AppRuntime.CreateAsync();
+            Assert.False(runtime.IsOnboardingPending);
+        }
+    }
 }
