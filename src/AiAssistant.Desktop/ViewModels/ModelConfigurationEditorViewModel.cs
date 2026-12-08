@@ -39,6 +39,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     private string _connectionTestStatus = string.Empty;
     private bool _isTestingConnection;
     private bool _isModelConfigured;
+    private bool _hasPendingRestart;
     private string _savedSnapshot = string.Empty;
 
     public ModelConfigurationEditorViewModel(
@@ -74,7 +75,8 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             _isModelConfigured = view.IsConfigured;
         }
 
-        SaveModelConfigurationCommand = new AsyncRelayCommand(SaveAsync);
+        SaveModelConfigurationCommand = new AsyncRelayCommand(() => SaveAsync(requestRestart: true));
+        SaveModelConfigurationForOnboardingCommand = new AsyncRelayCommand(() => SaveAsync(requestRestart: false));
         TestConnectionCommand = new AsyncRelayCommand(TestConnectionAsync);
         GrantPublicCloudConsentCommand = new RelayCommand(GrantPublicCloudConsent);
         RevokePublicCloudConsentCommand = new RelayCommand(RevokePublicCloudConsent);
@@ -376,6 +378,16 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
 
     public IAsyncRelayCommand SaveModelConfigurationCommand { get; }
 
+    /// <summary>First-run wizard: persists the model but leaves the restart to the wizard completion.</summary>
+    public IAsyncRelayCommand SaveModelConfigurationForOnboardingCommand { get; }
+
+    /// <summary>True when a first-run save has not been applied yet; finishing the wizard restarts the app.</summary>
+    public bool HasPendingRestart
+    {
+        get => _hasPendingRestart;
+        private set => SetProperty(ref _hasPendingRestart, value);
+    }
+
     /// <summary>Called by the shell when the automatic relaunch failed, so the page does not sit on "正在重启".</summary>
     public void ReportRestartFailure(string message) => ModelConfigStatus = message;
 
@@ -630,7 +642,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             : isLoopback ? string.Empty : current;
     }
 
-    private async Task SaveAsync()
+    private async Task SaveAsync(bool requestRestart)
     {
         if (_modelConfiguration is null)
         {
@@ -672,6 +684,14 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             OnPublicCloudSelectionChanged();
             _savedSnapshot = Snapshot();
             OnPropertyChanged(nameof(HasUnsavedChanges));
+            if (!requestRestart)
+            {
+                HasPendingRestart = true;
+                ModelConfigStatus = "已保存模型配置；完成首启向导并重启应用后生效。";
+                return;
+            }
+
+            HasPendingRestart = false;
             ModelConfigStatus = IsPublicCloudEndpointSelected && !IsPublicCloudConsentGranted
                 ? "已保存模型配置，正在重启应用…重启后需在设置页重新授权公网访问，否则公网调用会被拒绝。"
                 : "已保存模型配置，正在重启应用…";

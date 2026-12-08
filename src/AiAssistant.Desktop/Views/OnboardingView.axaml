@@ -1,0 +1,193 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.OnboardingView"
+             x:DataType="vm:OnboardingViewModel">
+  <!--
+    首启向导覆盖在主界面上方：权限 → 模型（可跳过）→ 隐私默认 → 完成。
+    采集在隐私步骤确认或跳过前保持关闭，避免权限提示先于解释出现。
+  -->
+  <Border Background="#B3000000">
+    <Border Background="{DynamicResource PageBackgroundBrush}"
+            CornerRadius="{DynamicResource RadiusLg}"
+            Margin="32" Padding="{DynamicResource SpaceXl}"
+            MaxWidth="980" MaxHeight="720"
+            HorizontalAlignment="Center" VerticalAlignment="Center">
+      <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="{DynamicResource SpacingMd}">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Spacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="开始使用时光" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding StepTitle}" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding StepCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="secondary" Content="跳过首启设置"
+                  Command="{Binding SkipCommand}" IsVisible="{Binding SkipButtonVisible}"
+                  automation:AutomationProperties.Name="跳过首启设置" />
+        </Grid>
+
+        <TextBlock Grid.Row="1" Text="{Binding StatusMessage}" Classes="liveStatus"
+                   Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
+                   IsVisible="{Binding HasStatus}" />
+
+        <ScrollViewer Grid.Row="2">
+          <StackPanel Spacing="{DynamicResource SpacingMd}">
+            <!-- 1. 权限 -->
+            <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsPermissionsStep}">
+              <TextBlock Text="屏幕与辅助功能是采集的核心权限；麦克风只在启用语音或会议时使用。授权后返回本窗口会自动刷新状态。"
+                         TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+              <ItemsControl ItemsSource="{Binding Permissions}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:OnboardingPermissionItem">
+                    <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                            Padding="{DynamicResource SpaceMd}" Margin="0,0,0,8">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+                        <StackPanel Spacing="{DynamicResource SpacingXs}">
+                          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding ScopeLabel}" Foreground="{DynamicResource MutedBrush}" />
+                            <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource MutedBrush}" />
+                          </StackPanel>
+                          <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" />
+                          <TextBlock Text="{Binding Hint}" FontSize="{DynamicResource FontSizeCaption}"
+                                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                                     IsVisible="{Binding HasHint}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="secondary" Content="{Binding ActionLabel}"
+                                Command="{Binding ActionCommand}" IsVisible="{Binding HasAction}"
+                                VerticalAlignment="Center" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Classes="secondary" Content="重新检查权限" Command="{Binding RefreshPermissionsCommand}"
+                      HorizontalAlignment="Left" automation:AutomationProperties.Name="重新检查首启权限" />
+            </StackPanel>
+
+            <!-- 2. 模型 -->
+            <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsModelStep}">
+              <TextBlock Text="安装包不带默认模型。可选一个本机运行时或填公网/内网端点；也可以稍后在设置页配置。"
+                         TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+              <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}">
+                <TextBlock Text="快速预设" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.PresetOptions}"
+                          SelectedItem="{Binding ModelConfig.SelectedPreset}" HorizontalAlignment="Stretch"
+                          automation:AutomationProperties.Name="首启模型快速预设">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
+              <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto"
+                    ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="模型来源" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.TierOptions}"
+                          SelectedItem="{Binding ModelConfig.ChatTier}" HorizontalAlignment="Stretch"
+                          automation:AutomationProperties.Name="首启对话模型来源">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.ChatModel}"
+                         PlaceholderText="{Binding ModelConfig.ChatModelPlaceholder}"
+                         automation:AutomationProperties.Name="首启对话模型名" />
+                <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.ChatBaseUrl}"
+                         PlaceholderText="{Binding ModelConfig.ChatBaseUrlPlaceholder}"
+                         automation:AutomationProperties.Name="首启模型接口地址" />
+                <TextBlock Grid.Row="3" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ModelConfig.ChatApiKey}" PasswordChar="●"
+                         PlaceholderText="留空表示不修改"
+                         automation:AutomationProperties.Name="首启模型接口密钥" />
+              </Grid>
+              <CheckBox Content="启用向量检索（可选）" IsChecked="{Binding ModelConfig.EmbeddingEnabled}"
+                        automation:AutomationProperties.Name="首启启用向量检索" />
+              <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}"
+                    IsVisible="{Binding ModelConfig.EmbeddingEnabled}">
+                <TextBlock Text="向量模型" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                <TextBox Grid.Column="1" Text="{Binding ModelConfig.EmbeddingModel}"
+                         PlaceholderText="例如 embeddinggemma-2:740m"
+                         automation:AutomationProperties.Name="首启向量模型名" />
+              </Grid>
+              <TextBlock Text="公网端点需要在下一步的隐私设置中授予本次运行授权。"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                         IsVisible="{Binding ModelConfig.HasPublicCloudConsentSurface}" />
+              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                <Button Classes="primary" Content="保存模型（完成后再重启）"
+                        Command="{Binding ModelConfig.SaveModelConfigurationForOnboardingCommand}"
+                        automation:AutomationProperties.Name="首启保存模型" />
+                <Button Classes="secondary" Content="测试连接"
+                        Command="{Binding ModelConfig.TestConnectionCommand}"
+                        IsEnabled="{Binding ModelConfig.CanTestConnection}"
+                        automation:AutomationProperties.Name="首启测试模型连接" />
+              </StackPanel>
+              <TextBlock Text="{Binding ModelConfig.ModelConfigStatus}" TextWrapping="Wrap"
+                         Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" />
+              <TextBlock Text="{Binding ModelConfig.ConnectionTestStatus}" TextWrapping="Wrap"
+                         Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" />
+            </StackPanel>
+
+            <!-- 3. 隐私 -->
+            <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsPrivacyStep}">
+              <TextBlock Text="采集数据只写入本机加密数据库；关闭窗口不会停止采集，随时可用顶栏暂停或退出。"
+                         TextWrapping="Wrap" />
+              <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                      Padding="{DynamicResource SpaceMd}">
+                <StackPanel Spacing="{DynamicResource SpacingXs}">
+                  <TextBlock Text="采集范围" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding CaptureScopeSummary}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding BlacklistSummary}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding RetentionSummary}" TextWrapping="Wrap" />
+                  <TextBlock Text="白名单目录、黑名单与暂停入口在「隐私与控制」页；完成后采集才开始。"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+              <CheckBox IsChecked="{Binding PrivacyAcknowledged}"
+                        Content="我了解采集范围，并同意按上述默认值在本机开始采集"
+                        automation:AutomationProperties.Name="确认首启隐私默认值" />
+              <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding ModelConfig.HasPublicCloudConsentSurface}">
+                <TextBlock Text="公网模型授权" FontWeight="SemiBold" />
+                <CheckBox Content="我了解数据会离开本机，并确认使用所配置的公网端点"
+                          IsChecked="{Binding ModelConfig.PublicCloudConsentAcknowledged}"
+                          automation:AutomationProperties.Name="首启确认公网数据边界" />
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                  <Button Classes="primary" Content="授予本次运行"
+                          Command="{Binding ModelConfig.GrantPublicCloudConsentCommand}"
+                          IsEnabled="{Binding ModelConfig.CanGrantPublicCloudConsent}" />
+                  <Button Classes="secondary" Content="撤销授权"
+                          Command="{Binding ModelConfig.RevokePublicCloudConsentCommand}"
+                          IsEnabled="{Binding ModelConfig.CanRevokePublicCloudConsent}" />
+                </StackPanel>
+                <TextBlock Text="{Binding ModelConfig.PublicCloudConsentStatus}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- 4. 完成 -->
+            <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsDoneStep}">
+              <TextBlock Text="{Binding CompletionSummary}" TextWrapping="Wrap" />
+              <TextBlock Text="采集已开始；首份日报需要一点活动数据。也可以随时从左侧「日报/周报」页生成。"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                <Button Classes="secondary" Content="去日报页" Command="{Binding GoToReportsCommand}" />
+                <Button Classes="primary" Content="完成" Command="{Binding FinishCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto">
+          <Button Classes="secondary" Content="上一步" Command="{Binding BackCommand}"
+                  IsVisible="{Binding CanGoBack}" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+            <Button Classes="primary" Content="{Binding NextButtonText}" Command="{Binding NextCommand}"
+                    IsEnabled="{Binding !IsBusy}"
+                    automation:AutomationProperties.Name="首启下一步" />
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+  </Border>
+</UserControl>

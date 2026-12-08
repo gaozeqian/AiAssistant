@@ -1,6 +1,7 @@
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
 using AiAssistant.Voice;
+using Microsoft.Extensions.Logging;
 
 namespace AiAssistant.Host;
 
@@ -32,6 +33,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     private readonly UserPreferenceDefaults _defaults;
     private readonly VoiceSessionOptions _voiceOptions;
     private readonly ScreenCaptureCadenceOptions _cadenceOptions;
+    private readonly ILogger<UserPreferencesAdmin>? _logger;
     private UserPreferencesData _data;
     private UserPreferencesSnapshot _current;
 
@@ -40,13 +42,15 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         UserPreferencesData data,
         UserPreferenceDefaults defaults,
         VoiceSessionOptions voiceOptions,
-        ScreenCaptureCadenceOptions cadenceOptions)
+        ScreenCaptureCadenceOptions cadenceOptions,
+        ILogger<UserPreferencesAdmin>? logger = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _data = data ?? throw new ArgumentNullException(nameof(data));
         _defaults = defaults ?? throw new ArgumentNullException(nameof(defaults));
         _voiceOptions = voiceOptions ?? throw new ArgumentNullException(nameof(voiceOptions));
         _cadenceOptions = cadenceOptions ?? throw new ArgumentNullException(nameof(cadenceOptions));
+        _logger = logger;
         _current = BuildSnapshot();
     }
 
@@ -147,6 +151,13 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     public Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default) =>
         UpdateAsync(_data with { TrayNoticeSeen = seen }, ct);
 
+    public Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default)
+    {
+        // Local-only funnel metric: counts first-run completion/skip without any content.
+        _logger?.LogInformation("Onboarding state set to {OnboardingState}.", state);
+        return UpdateAsync(_data with { OnboardingState = state }, ct);
+    }
+
     private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
     {
         await _store.SaveAsync(next, ct);
@@ -167,7 +178,11 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             WhisperModelPath: _data.WhisperModelPath ?? _defaults.WhisperModelPath,
             McpPort: _data.McpPort ?? _defaults.McpPort,
             VoiceEnabled: _data.VoiceEnabled ?? false,
-            TrayNoticeSeen: _data.TrayNoticeSeen ?? false);
+            TrayNoticeSeen: _data.TrayNoticeSeen ?? false,
+            // Existing installations predate onboarding: a dismissed tray notice means the user
+            // already ran the app, so do not interrupt them with a first-run wizard after upgrade.
+            OnboardingState: _data.OnboardingState
+                             ?? (_data.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted));
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {

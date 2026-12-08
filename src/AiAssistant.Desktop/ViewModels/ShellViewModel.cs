@@ -21,6 +21,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private bool _exitArmed;
     private bool _trayNoticeVisible;
     private bool _isShortcutHelpVisible;
+    private bool _isOnboardingVisible;
     private bool _suppressSectionGuard;
     private string _sectionSwitchWarning = string.Empty;
     private int _pendingSectionIndex = -1;
@@ -36,9 +37,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         VoiceNavigationHub? voiceNavigation = null,
         SearchViewModel? search = null,
         DataManagementViewModel? data = null,
-        IUserPreferencesAdmin? preferences = null)
+        IUserPreferencesAdmin? preferences = null,
+        OnboardingViewModel? onboarding = null)
     {
         _preferences = preferences;
+        Onboarding = onboarding;
         Timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
         Capture = capture ?? throw new ArgumentNullException(nameof(capture));
         Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -53,6 +56,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         RequestExitCommand = new RelayCommand(RequestExit);
         DismissTrayNoticeCommand = new RelayCommand(DismissTrayNotice);
+        OpenOnboardingCommand = new AsyncRelayCommand(OpenOnboardingAsync, () => Onboarding is not null);
         ToggleShortcutHelpCommand = new RelayCommand(() => IsShortcutHelpVisible = !IsShortcutHelpVisible);
         CloseShortcutHelpCommand = new RelayCommand(() => IsShortcutHelpVisible = false);
         // 全新安装没有 preferences.json：先显示窗口并说明"关闭＝隐藏到托盘"，
@@ -66,6 +70,15 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Capture.StateChanged += OnCaptureStateChanged;
         Capture.RestartRequested += OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged += OnReportJobsChanged;
+        if (Onboarding is not null)
+        {
+            Onboarding.CloseRequested += OnOnboardingClosed;
+            Onboarding.StateChanged += OnOnboardingStateChanged;
+            Onboarding.RestartRequested += OnOnboardingRestartRequested;
+            _isOnboardingVisible = Onboarding.ShouldShow;
+        }
+
+        Diagnostics.OnboardingRequested += OnOnboardingRequested;
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
@@ -110,6 +123,30 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public SearchViewModel? Search { get; }
 
     public DataManagementViewModel? Data { get; }
+
+    public OnboardingViewModel? Onboarding { get; }
+
+    public bool HasOnboarding => Onboarding is not null;
+
+    public bool IsOnboardingVisible
+    {
+        get => _isOnboardingVisible;
+        private set
+        {
+            if (SetProperty(ref _isOnboardingVisible, value))
+            {
+                OnPropertyChanged(nameof(ShowOnboardingHint));
+            }
+        }
+    }
+
+    /// <summary>Shown after Skip: the wizard is closed but the first-run setup is still incomplete.</summary>
+    public bool ShowOnboardingHint =>
+        Onboarding is not null &&
+        !IsOnboardingVisible &&
+        Onboarding.State != OnboardingState.Done;
+
+    public IAsyncRelayCommand OpenOnboardingCommand { get; }
 
     public IRelayCommand<string> SelectSectionCommand { get; }
 
@@ -570,6 +607,14 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Data.RestartRequested -= OnDataRestartRequested;
         }
 
+        Diagnostics.OnboardingRequested -= OnOnboardingRequested;
+        if (Onboarding is not null)
+        {
+            Onboarding.CloseRequested -= OnOnboardingClosed;
+            Onboarding.StateChanged -= OnOnboardingStateChanged;
+            Onboarding.RestartRequested -= OnOnboardingRestartRequested;
+        }
+
         Timeline.Dispose();
         Capture.Dispose();
         Diagnostics.Dispose();
@@ -586,6 +631,33 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void OnReportJobsChanged(object? sender, EventArgs e) =>
         _ = Diagnostics.RefreshCommand.ExecuteAsync(null);
+
+    private async Task OpenOnboardingAsync()
+    {
+        if (Onboarding is null)
+        {
+            return;
+        }
+
+        await Onboarding.ReopenAsync();
+        IsOnboardingVisible = true;
+    }
+
+    private void OnOnboardingRequested(object? sender, EventArgs e) => _ = OpenOnboardingAsync();
+
+    private void OnOnboardingStateChanged(object? sender, EventArgs e) =>
+        OnPropertyChanged(nameof(ShowOnboardingHint));
+
+    private void OnOnboardingRestartRequested(object? sender, EventArgs e) => OnRestartRequested();
+
+    private void OnOnboardingClosed(object? sender, OnboardingClosedEventArgs e)
+    {
+        IsOnboardingVisible = false;
+        if (e.OpenReports)
+        {
+            NavigateTo(ShellSection.Reports);
+        }
+    }
 
     private void OnPlatformColorValuesChanged(object? sender, PlatformColorValues values) =>
         Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(IsHighContrastActive)));

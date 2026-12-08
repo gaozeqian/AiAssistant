@@ -15,7 +15,10 @@ internal sealed class StartupCommand : ICliCommand
     public async Task<CliResult> ExecuteAsync(CliCommandContext context, CancellationToken ct)
     {
         var runtime = context.Runtime;
-        await runtime.StartAsync(ct);
+        // A first-run desktop wizard defers capture until the privacy step is accepted/skipped;
+        // headless smoke checks and existing installations start it immediately.
+        var startCapture = !CliSupport.IsGuiInvocation(context.Args) || !runtime.IsOnboardingPending;
+        await runtime.StartAsync(startCapture, ct);
         if (CliSupport.TryGetOption(context.Args, "--capture-smoke", out var captureSecondsText))
         {
             // Real-machine acceptance helper (S3-R1): runs the capture pipeline headless for N seconds

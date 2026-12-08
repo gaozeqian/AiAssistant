@@ -891,6 +891,15 @@ public sealed partial class DesktopViewModelTests
             return Task.CompletedTask;
         }
 
+        public OnboardingState OnboardingState { get; private set; } = OnboardingState.Done;
+
+        public Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default)
+        {
+            OnboardingState = state;
+            Current = Current with { OnboardingState = state };
+            return Task.CompletedTask;
+        }
+
         public Task SetThemeAsync(string? theme, CancellationToken ct = default)
         {
             Current = Current with { Theme = theme };

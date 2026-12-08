@@ -65,6 +65,9 @@ public sealed class UserPreferencesAdminTests
         await admin.SetVoiceEnabledAsync(true, CancellationToken.None);
         Assert.True(admin.Current.VoiceEnabled);
 
+        await admin.SetOnboardingStateAsync(OnboardingState.Skipped, CancellationToken.None);
+        Assert.Equal(OnboardingState.Skipped, admin.Current.OnboardingState);
+
         // A fresh admin reads the same choices back from preferences.json.
         var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
         Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
@@ -75,6 +78,20 @@ public sealed class UserPreferencesAdminTests
         Assert.Equal(47900, reloaded.Current.McpPort);
         Assert.True(reloaded.Current.VoiceEnabled);
         Assert.Equal(["AcmeCRM", "Secret Notes"], reloaded.Current.CaptureBlacklist);
+        Assert.Equal(OnboardingState.Skipped, reloaded.Current.OnboardingState);
+    }
+
+    [Fact]
+    public void Current_UpgradesExistingTrayNoticeChoiceToCompletedOnboarding()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(
+            directory,
+            new UserPreferencesData(TrayNoticeSeen: true),
+            out _,
+            out _);
+
+        Assert.Equal(OnboardingState.Done, admin.Current.OnboardingState);
     }
 
     [Fact]

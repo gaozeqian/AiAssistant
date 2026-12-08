@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Core.ValueObjects;
 
 namespace AiAssistant.Desktop.ViewModels;
@@ -34,6 +36,27 @@ internal static class CapabilityActionResolver
     public static bool IsAvailable(CapabilityAction action) =>
         action.Kind != CapabilityActionKind.OpenPermissionSettings ||
         SettingsUri(action.PermissionTarget) is not null;
+
+    /// <summary>Opens the OS permission pane; returns false when the platform has no deep link.</summary>
+    public static bool TryOpenSettings(string? target)
+    {
+        var uri = SettingsUri(target);
+        if (uri is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            SuppressedExceptionLog.Trace("Desktop.CapabilityActionResolver.TryOpenSettings", ex);
+            return false;
+        }
+    }
 
     public static string? SettingsUri(string? target)
     {

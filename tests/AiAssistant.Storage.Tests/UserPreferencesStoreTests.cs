@@ -40,7 +40,8 @@ public sealed class UserPreferencesStoreTests
             CaptureMaxFrameSeconds: 240,
             McpPort: 47832,
             VoiceEnabled: true,
-            CaptureBlacklist: ["AcmeCRM", "Secret Notes"]);
+            CaptureBlacklist: ["AcmeCRM", "Secret Notes"],
+            OnboardingState: OnboardingState.Privacy);
 
         await store.SaveAsync(saved, CancellationToken.None);
         var reloaded = new UserPreferencesStore(directory.Path).Load();
@@ -57,6 +58,8 @@ public sealed class UserPreferencesStoreTests
         Assert.Equal(47832, reloaded.McpPort);
         Assert.True(reloaded.VoiceEnabled);
         Assert.Equal(["AcmeCRM", "Secret Notes"], reloaded.CaptureBlacklist);
+        Assert.Equal(OnboardingState.Privacy, reloaded.OnboardingState);
+        Assert.Contains("Privacy", File.ReadAllText(directory.Combine("preferences.json")), StringComparison.Ordinal);
         Assert.True(File.Exists(directory.Combine("preferences.json")));
     }
 

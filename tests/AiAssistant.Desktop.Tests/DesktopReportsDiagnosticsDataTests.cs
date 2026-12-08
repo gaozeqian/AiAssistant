@@ -368,6 +368,163 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public async Task Onboarding_Skip_StartsCaptureAndKeepsIncompleteHint()
+    {
+        var (onboarding, preferences, captureStarted) = CreateOnboarding(OnboardingState.NotStarted);
+        var closed = false;
+        onboarding.CloseRequested += (_, _) => closed = true;
+
+        Assert.True(onboarding.ShouldShow);
+        Assert.Equal(0, onboarding.CurrentStepIndex);
+
+        await onboarding.SkipCommand.ExecuteAsync(null);
+
+        Assert.True(captureStarted[0]);
+        Assert.True(closed);
+        Assert.Equal(OnboardingState.Skipped, preferences.Current.OnboardingState);
+        Assert.False(onboarding.ShouldShow);
+    }
+
+    [Fact]
+    public async Task Onboarding_PrivacyRequiresAcknowledgementThenStartsCapture()
+    {
+        var (onboarding, preferences, captureStarted) = CreateOnboarding(OnboardingState.Model);
+        Assert.Equal(2, onboarding.CurrentStepIndex);
+
+        await onboarding.NextCommand.ExecuteAsync(null);
+        Assert.Contains("确认", onboarding.StatusMessage, StringComparison.Ordinal);
+        Assert.Equal(OnboardingState.Model, preferences.Current.OnboardingState);
+        Assert.False(captureStarted[0]);
+
+        onboarding.PrivacyAcknowledged = true;
+        await onboarding.NextCommand.ExecuteAsync(null);
+
+        Assert.True(captureStarted[0]);
+        Assert.Equal(OnboardingState.Privacy, preferences.Current.OnboardingState);
+        Assert.Equal(3, onboarding.CurrentStepIndex);
+        Assert.True(onboarding.ShouldShow); // the completion step is still part of the wizard
+
+        var closed = false;
+        onboarding.CloseRequested += (_, args) => closed = !args.OpenReports;
+        // The footer's Next command is the same path as "完成" on the last step.
+        await onboarding.NextCommand.ExecuteAsync(null);
+        Assert.True(closed);
+        Assert.Equal(OnboardingState.Done, preferences.Current.OnboardingState);
+    }
+
+    [Theory]
+    [InlineData(OnboardingState.Permissions, 1)]
+    [InlineData(OnboardingState.Model, 2)]
+    [InlineData(OnboardingState.Privacy, 3)]
+    public void Onboarding_ResumesAtThePersistedStep(OnboardingState state, int expectedStep)
+    {
+        var (onboarding, _, _) = CreateOnboarding(state);
+
+        Assert.Equal(expectedStep, onboarding.CurrentStepIndex);
+    }
+
+    [Fact]
+    public void Onboarding_PermissionRowsMapCapabilityStatusAndAction()
+    {
+        var (onboarding, _, _) = CreateOnboarding(
+            OnboardingState.NotStarted,
+            new CapabilityState(
+                CapabilityKind.ScreenCapture,
+                CapabilityStatus.PermissionRequired,
+                "需要屏幕录制权限。",
+                "请在系统设置中授权。"),
+            new CapabilityState(
+                CapabilityKind.AccessibilityText,
+                CapabilityStatus.Supported,
+                "辅助功能可用。"));
+
+        var screen = Assert.Single(
+            onboarding.Permissions,
+            item => item.Kind == CapabilityKind.ScreenCapture);
+        Assert.Equal("需要授权", screen.StatusText);
+        Assert.NotNull(screen.ActionCommand);
+
+        var accessibility = Assert.Single(
+            onboarding.Permissions,
+            item => item.Kind == CapabilityKind.AccessibilityText);
+        Assert.True(accessibility.IsReady);
+        Assert.Null(accessibility.ActionCommand);
+    }
+
+    [Fact]
+    public async Task ModelConfigEditor_OnboardingSaveDefersTheRestart()
+    {
+        var admin = new RecordingModelConfigurationAdmin();
+        var editor = new ModelConfigurationEditorViewModel(admin);
+        var restarted = false;
+        editor.RestartRequested += () => restarted = true;
+
+        await editor.SaveModelConfigurationForOnboardingCommand.ExecuteAsync(null);
+
+        Assert.NotNull(admin.Saved);
+        Assert.True(editor.HasPendingRestart);
+        Assert.False(restarted);
+    }
+
+    private static (OnboardingViewModel Onboarding, FakeUserPreferencesAdmin Preferences, bool[] CaptureStarted)
+        CreateOnboarding(OnboardingState state, params CapabilityState[] capabilities)
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        preferences.SetOnboardingStateAsync(state, CancellationToken.None).GetAwaiter().GetResult();
+        var coordinator = new FakeCaptureCoordinator();
+        var capture = new CaptureControlViewModel(
+            new CaptureControlUseCase(coordinator, new FakeAutoStartService()));
+        var modelConfig = new ModelConfigurationEditorViewModel(new RecordingModelConfigurationAdmin());
+        var captureStarted = new bool[1];
+        var onboarding = new OnboardingViewModel(
+            preferences,
+            new OnboardingCapabilityProvider(capabilities),
+            capture,
+            modelConfig,
+            _ =>
+            {
+                captureStarted[0] = true;
+                return Task.CompletedTask;
+            });
+        return (onboarding, preferences, captureStarted);
+    }
+
+    [Fact]
+    public Task Shell_FirstRun_ShowsOnboardingOverlayAndSkipLeavesHint() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var (onboarding, preferences, _) = CreateOnboarding(OnboardingState.NotStarted);
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            new DiagnosticsViewModel(
+                new DiagnosticsUseCase(
+                    new ActionCapabilityProvider(),
+                    new FakeMaintenanceService(),
+                    new FakeCaptureCoordinator(),
+                    new TwentyJobsQueue())),
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("onboarding-shell")),
+            preferences: preferences,
+            onboarding: onboarding);
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+
+        Assert.True(shell.IsOnboardingVisible);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(block => block.Text == "开始使用时光"));
+
+        await onboarding.SkipCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.False(shell.IsOnboardingVisible);
+        Assert.True(shell.ShowOnboardingHint);
+        window.Close();
+    });
+
+    [Fact]
     public Task Shell_DataBoundaryStatus_TracksConsentAndPause() => RunInHeadlessSession(async () =>
     {
         var clock = new SystemClock();
@@ -1219,6 +1376,13 @@ public sealed partial class DesktopViewModelTests
 
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class OnboardingCapabilityProvider(params CapabilityState[] capabilities) : ICapabilityProvider
+    {
+        public string PlatformName => "Onboarding test platform";
+
+        public IReadOnlyList<CapabilityState> GetCapabilities() => capabilities;
     }
 
     private sealed class FakeReportProgressSource : IReportProgressSource
