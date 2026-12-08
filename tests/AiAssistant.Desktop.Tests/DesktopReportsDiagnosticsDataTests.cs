@@ -368,6 +368,60 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Timeline_DeleteUndoFiltersAndExcludeApp() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var timestamp = OccurredTimestamp.FromInstant(
+            new DateTimeOffset(DateTime.Today.AddHours(12)),
+            TimeZoneInfo.Local);
+        var repository = new InMemoryEventRepository();
+        repository.Events.Add(new ActivityEvent(
+            "rider-window", timestamp, SourceKind.WindowActivity, "Rider", "迁移方案", extractedText: "迁移方案"));
+        repository.Events.Add(new ActivityEvent(
+            "rider-file", timestamp, SourceKind.FileActivity, "Rider", "迁移方案.cs", extractedText: "迁移方案"));
+        repository.Events.Add(new ActivityEvent(
+            "chrome", timestamp, SourceKind.WindowActivity, "Chrome", "周会", extractedText: "周会"));
+        var preferences = new FakeUserPreferencesAdmin();
+        var coordinator = new FakeCaptureCoordinator();
+        var capture = new CaptureControlUseCase(coordinator, new FakeAutoStartService());
+        using var viewModel = new TimelineViewModel(
+            new TimelineUseCase(repository, new FakeMediaStore(), clock),
+            preferences,
+            capture);
+
+        await viewModel.InitializeAsync();
+        Assert.Equal(3, viewModel.Events.Count);
+        Assert.Contains(viewModel.AppFilterOptions, option => option.Value == "Rider");
+
+        viewModel.SelectedAppFilter = viewModel.AppFilterOptions.First(option => option.Value == "Rider");
+        await WaitUntilAsync(() => viewModel.Events.Count == 2);
+        viewModel.SelectedSourceFilter = viewModel.SourceFilterOptions.First(option => option.Value == SourceKind.WindowActivity);
+        await WaitUntilAsync(() => viewModel.Events.Count == 1);
+
+        // Two-click confirmation, then one-level undo.
+        await viewModel.DeleteSelectedEventCommand.ExecuteAsync(null);
+        Assert.True(viewModel.IsDeleteArmed);
+        await viewModel.DeleteSelectedEventCommand.ExecuteAsync(null);
+        Assert.Empty(viewModel.Events);
+        Assert.True(viewModel.CanUndoDelete);
+        await viewModel.UndoDeleteCommand.ExecuteAsync(null);
+        Assert.Single(viewModel.Events);
+        Assert.Equal("rider-window", viewModel.Events[0].Event.Id);
+
+        // Excluding the app persists the same pattern the capture pipeline uses.
+        await viewModel.ExcludeSelectedAppCommand.ExecuteAsync(null);
+        Assert.True(viewModel.IsExcludeArmed);
+        await viewModel.ExcludeSelectedAppCommand.ExecuteAsync(null);
+        Assert.Contains("Rider", preferences.Current.CaptureBlacklist);
+        Assert.True(coordinator.Policy.IsExcluded("Rider", null));
+
+        var reportRequested = false;
+        viewModel.ReportRefreshRequested += (_, _) => reportRequested = true;
+        viewModel.OpenReportsCommand.Execute(null);
+        Assert.True(reportRequested);
+    });
+
+    [Fact]
     public async Task Onboarding_Skip_StartsCaptureAndKeepsIncompleteHint()
     {
         var (onboarding, preferences, captureStarted) = CreateOnboarding(OnboardingState.NotStarted);

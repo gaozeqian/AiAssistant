@@ -17,13 +17,18 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
 {
     private readonly EncryptedSqliteConnectionFactory _connectionFactory;
     private readonly AesGcmMediaStore _mediaStore;
+    private readonly IClock _clock;
 
-    public SqliteEventRepository(EncryptedSqliteConnectionFactory connectionFactory, AesGcmMediaStore mediaStore)
+    public SqliteEventRepository(
+        EncryptedSqliteConnectionFactory connectionFactory,
+        AesGcmMediaStore mediaStore,
+        IClock? clock = null)
     {
         ArgumentNullException.ThrowIfNull(connectionFactory);
         ArgumentNullException.ThrowIfNull(mediaStore);
         _connectionFactory = connectionFactory;
         _mediaStore = mediaStore;
+        _clock = clock ?? new SystemClock();
     }
 
     public Task AppendBatchAsync(IReadOnlyList<ActivityEvent> events, CancellationToken ct)
@@ -120,7 +125,13 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
 
-        var clauses = new List<string>();
+        var clauses = new List<string> { "e.deleted_at_utc IS NULL" };
+        if (query.AppName is { Length: > 0 } appName)
+        {
+            clauses.Add("e.app_name = $appName COLLATE NOCASE");
+            cmd.Parameters.AddWithValue("$appName", appName);
+        }
+
         if (query.LocalDate.HasValue)
         {
             clauses.Add("e.local_date = $localDate");
@@ -242,7 +253,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
             FROM events e
             LEFT JOIN event_vectors v ON v.event_id = e.id
             LEFT JOIN content_refs c ON e.content_id = c.content_id
-            WHERE v.event_id IS NULL
+            WHERE v.event_id IS NULL AND e.deleted_at_utc IS NULL
             ORDER BY e.occurred_at_utc DESC, e.id DESC
             LIMIT $limit;
             """;
@@ -266,7 +277,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
                 c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
             FROM events e
             LEFT JOIN content_refs c ON e.content_id = c.content_id
-            WHERE e.id = $id;
+            WHERE e.id = $id AND e.deleted_at_utc IS NULL;
             """;
         cmd.Parameters.AddWithValue("$id", eventId);
 
@@ -279,7 +290,12 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         var dates = new List<DateOnly>();
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT DISTINCT local_date FROM events ORDER BY local_date DESC;";
+        cmd.CommandText = """
+            SELECT DISTINCT local_date
+            FROM events
+            WHERE deleted_at_utc IS NULL
+            ORDER BY local_date DESC;
+            """;
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -290,41 +306,58 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         return dates;
     }
 
+    /// <summary>
+    /// Soft deletes one event. The row, media reference, FTS/vector mirrors and extraction text are
+    /// retained so Undo can restore it atomically; all read paths exclude deleted rows.
+    /// </summary>
     public async Task<bool> DeleteEventAsync(string eventId, CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE events
+            SET deleted_at_utc = $deletedAt
+            WHERE id = $id AND deleted_at_utc IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("$deletedAt", _clock.UtcNow.ToUniversalTime().ToString("O"));
+        cmd.Parameters.AddWithValue("$id", eventId);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
 
-        string? contentId = null;
-        await using (var findCmd = conn.CreateCommand())
+    public async Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE events
+            SET deleted_at_utc = NULL
+            WHERE id = $id AND deleted_at_utc IS NOT NULL;
+            """;
+        cmd.Parameters.AddWithValue("$id", eventId);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct)
+    {
+        var apps = new List<string>();
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT DISTINCT app_name
+            FROM events
+            WHERE local_date = $date AND deleted_at_utc IS NULL
+            ORDER BY app_name COLLATE NOCASE;
+            """;
+        cmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
-            findCmd.Transaction = tx;
-            findCmd.CommandText = "SELECT content_id FROM events WHERE id = $id;";
-            findCmd.Parameters.AddWithValue("$id", eventId);
-            var scalar = await findCmd.ExecuteScalarAsync(ct);
-            if (scalar is null)
-            {
-                return false;
-            }
-
-            contentId = scalar as string;
+            apps.Add(reader.GetString(0));
         }
 
-        await using (var delCmd = conn.CreateCommand())
-        {
-            delCmd.Transaction = tx;
-            delCmd.CommandText = "DELETE FROM events WHERE id = $id;";
-            delCmd.Parameters.AddWithValue("$id", eventId);
-            await delCmd.ExecuteNonQueryAsync(ct);
-        }
-
-        if (!string.IsNullOrEmpty(contentId))
-        {
-            await _mediaStore.DecrementRefInTransactionAsync(conn, tx, contentId, ct);
-        }
-
-        await tx.CommitAsync(ct);
-        return true;
+        return apps;
     }
 
     public async Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct)

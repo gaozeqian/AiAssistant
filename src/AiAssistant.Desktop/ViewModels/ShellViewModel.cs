@@ -70,6 +70,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Capture.StateChanged += OnCaptureStateChanged;
         Capture.RestartRequested += OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged += OnReportJobsChanged;
+        Timeline.ReportRefreshRequested += OnTimelineReportRefreshRequested;
         if (Onboarding is not null)
         {
             Onboarding.CloseRequested += OnOnboardingClosed;
@@ -569,6 +570,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Capture.StateChanged -= OnCaptureStateChanged;
         Capture.RestartRequested -= OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged -= OnReportJobsChanged;
+        Timeline.ReportRefreshRequested -= OnTimelineReportRefreshRequested;
         _exitArmCts?.Cancel();
         _exitArmCts?.Dispose();
         _exitArmCts = null;
@@ -631,6 +633,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void OnReportJobsChanged(object? sender, EventArgs e) =>
         _ = Diagnostics.RefreshCommand.ExecuteAsync(null);
+
+    private void OnTimelineReportRefreshRequested(object? sender, EventArgs e) =>
+        NavigateTo(ShellSection.Reports);
 
     private async Task OpenOnboardingAsync()
     {

@@ -21,4 +21,6 @@ public sealed record EventQuery(
     DateOnly? ToLocalDate = null,
     bool Descending = false,
     /// <summary>Returns rows strictly older than the cursor; pair it with <see cref="Descending"/>.</summary>
-    EventCursor? Before = null);
+    EventCursor? Before = null,
+    /// <summary>Exact application name (case-insensitive); null means all applications.</summary>
+    string? AppName = null);

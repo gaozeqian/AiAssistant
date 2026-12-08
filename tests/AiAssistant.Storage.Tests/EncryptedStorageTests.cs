@@ -187,10 +187,17 @@ public sealed class EncryptedStorageTests : IDisposable
         await Assert.ThrowsAsync<StorageIntegrityException>(
             () => mediaStore.ReadDecryptedAsync(loaded.MediaRef.ContentId, CancellationToken.None));
 
-        // Restore valid ciphertext and delete event -> ref count hits 0 and .enc file is securely erased
+        // Soft delete hides the event but keeps the encrypted blob so Undo can restore it atomically.
         await File.WriteAllBytesAsync(encFiles[0], diskBytes);
         Assert.True(await repo.DeleteEventAsync(eventId, CancellationToken.None));
-        Assert.False(File.Exists(encFiles[0]));
+        Assert.Null(await repo.GetByIdAsync(eventId, CancellationToken.None));
+        Assert.True(File.Exists(encFiles[0]));
+
+        Assert.True(await repo.UndoDeleteEventAsync(eventId, CancellationToken.None));
+        Assert.NotNull(await repo.GetByIdAsync(eventId, CancellationToken.None));
+        Assert.Equal(
+            fakePng,
+            await mediaStore.ReadDecryptedAsync(loaded.MediaRef.ContentId, CancellationToken.None));
     }
 
     [Fact]

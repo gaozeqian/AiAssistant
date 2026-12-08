@@ -171,11 +171,43 @@ public sealed class N3SearchIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task SoftDelete_HidesFromQueriesAndFilters_AndUndoRestores()
+    {
+        var fixture = await CreateFixtureAsync("soft-delete");
+        var date = new DateOnly(2026, 12, 7);
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_rider", "2026-12-07", "Rider", "迁移方案", "迁移方案"),
+            Event("evt_chrome", "2026-12-07", "Chrome", "周会记录", "周会记录")
+        ], CancellationToken.None);
+
+        Assert.Equal(["Chrome", "Rider"], await fixture.Repository.ListAppNamesAsync(date, CancellationToken.None));
+        Assert.True(await fixture.Repository.DeleteEventAsync("evt_rider", CancellationToken.None));
+
+        Assert.Null(await fixture.Repository.GetByIdAsync("evt_rider", CancellationToken.None));
+        Assert.Equal(["Chrome"], await fixture.Repository.ListAppNamesAsync(date, CancellationToken.None));
+        var visible = new List<ActivityEvent>();
+        await foreach (var item in fixture.Repository.QueryAsync(
+                           new EventQuery(LocalDate: date, AppName: "Rider", Limit: 10),
+                           CancellationToken.None))
+        {
+            visible.Add(item);
+        }
+
+        Assert.Empty(visible);
+        Assert.Equal(2L, await CountAsync(fixture.Factory, "events")); // soft-deleted row is retained
+
+        Assert.True(await fixture.Repository.UndoDeleteEventAsync("evt_rider", CancellationToken.None));
+        Assert.NotNull(await fixture.Repository.GetByIdAsync("evt_rider", CancellationToken.None));
+        Assert.Contains("Rider", await fixture.Repository.ListAppNamesAsync(date, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Migration_AdvancesSchemaToFullTextAndVectorMetadataVersion()
     {
         var fixture = await CreateFixtureAsync("schema");
         var health = await fixture.Maintenance.CheckHealthAsync(CancellationToken.None);
-        Assert.Equal(7, health.SchemaVersion.Number);
+        Assert.Equal(SchemaVersion.Current.Number, health.SchemaVersion.Number);
 
         await using var connection = await fixture.Factory.OpenConnectionAsync(CancellationToken.None);
         await using var command = connection.CreateCommand();

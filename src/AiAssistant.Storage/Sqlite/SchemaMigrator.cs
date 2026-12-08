@@ -188,6 +188,12 @@ internal static class SchemaMigrator
                 last_event_id TEXT NULL,
                 updated_at_utc TEXT NOT NULL
             );
+            """),
+        new(
+            new SchemaVersion(8, "S13_EventSoftDelete"),
+            """
+            ALTER TABLE events ADD COLUMN deleted_at_utc TEXT NULL;
+            CREATE INDEX IF NOT EXISTS ix_events_deleted_at_utc ON events(deleted_at_utc);
             """)
     ];
 
