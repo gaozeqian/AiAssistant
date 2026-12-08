@@ -11,19 +11,13 @@ public sealed class ReportScheduleOptions
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 }
 
-public sealed record ReportProgress(
-    string JobId,
-    DateOnly TargetDate,
-    ReportJobStatus Status,
-    string Message);
-
 /// <summary>
 /// Single-consumer persistent report worker. Manual, startup and scheduled triggers all enter the same
 /// idempotent report_jobs queue (ADR-0010). Automatic checks always target the previous local date:
 /// a report is created only when that date has activity, and is regenerated as a new version when
 /// activity arrived after the latest report was generated.
 /// </summary>
-public sealed class ReportJobWorker : IAsyncDisposable
+public sealed class ReportJobWorker : IAsyncDisposable, IReportProgressSource
 {
     private readonly IReportJobQueue _queue;
     private readonly IReportGenerationRunner _runner;
@@ -148,16 +142,21 @@ public sealed class ReportJobWorker : IAsyncDisposable
                     continue;
                 }
 
-                Raise(job, "正在生成日报");
+                Raise(job, ReportProgressStage.Collecting, "任务已开始", 5);
                 var outcome = await _runner.GenerateAsync(
                     new ReportJobRequest(job.TargetDate, job.TriggerSource, job.ForceOverwrite),
-                    ct);
+                    ct,
+                    new InlineProgress(update => Raise(
+                        job,
+                        MapStage(update.Stage),
+                        update.Message,
+                        update.Percent)));
 
                 if (outcome.FailureReason is not null)
                 {
                     job.RecordFailure(outcome.FailureReason, _clock.UtcNow);
                     await _queue.UpdateAsync(job, ct);
-                    Raise(job, "日报生成失败");
+                    Raise(job, ReportProgressStage.Failed, "日报生成失败", error: outcome.FailureReason);
                     continue;
                 }
 
@@ -171,7 +170,11 @@ public sealed class ReportJobWorker : IAsyncDisposable
                 }
 
                 await _queue.UpdateAsync(job, ct);
-                Raise(job, outcome.SkippedExisting ? "已存在日报，跳过重复生成" : "日报已生成");
+                Raise(
+                    job,
+                    outcome.SkippedExisting ? ReportProgressStage.Skipped : ReportProgressStage.Completed,
+                    outcome.SkippedExisting ? "已存在日报，跳过重复生成" : "日报已生成",
+                    100);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -191,11 +194,11 @@ public sealed class ReportJobWorker : IAsyncDisposable
         {
             job.RecordFailure("weekly report use case is not configured", _clock.UtcNow);
             await _queue.UpdateAsync(job, ct);
-            Raise(job, "周报生成失败");
+            Raise(job, ReportProgressStage.Failed, "周报生成失败", error: job.LastError);
             return;
         }
 
-        Raise(job, "正在生成周报");
+        Raise(job, ReportProgressStage.Summarizing, "正在生成周报", 20);
         try
         {
             var (report, created) = await _weeklyReports.GenerateWithOutcomeAsync(
@@ -213,7 +216,11 @@ public sealed class ReportJobWorker : IAsyncDisposable
             }
 
             await _queue.UpdateAsync(job, ct);
-            Raise(job, created ? $"周报 v{report.Version} 已生成" : "已存在周报，跳过重复生成");
+            Raise(
+                job,
+                created ? ReportProgressStage.Completed : ReportProgressStage.Skipped,
+                created ? $"周报 v{report.Version} 已生成" : "已存在周报，跳过重复生成",
+                100);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -223,7 +230,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
         {
             job.RecordFailure(ex.Message, _clock.UtcNow);
             await _queue.UpdateAsync(job, ct);
-            Raise(job, "周报生成失败");
+            Raise(job, ReportProgressStage.Failed, "周报生成失败", error: ex.Message);
         }
     }
 
@@ -469,6 +476,36 @@ public sealed class ReportJobWorker : IAsyncDisposable
             (job.ForceOverwrite || !forceOverwrite));
     }
 
-    private void Raise(ReportJob job, string message) =>
-        ProgressChanged?.Invoke(this, new ReportProgress(job.Id, job.TargetDate, job.Status, message));
+    private void Raise(
+        ReportJob job,
+        ReportProgressStage stage,
+        string message,
+        int? percent = null,
+        string? error = null) =>
+        ProgressChanged?.Invoke(
+            this,
+            new ReportProgress(
+                job.Id,
+                job.TargetDate,
+                job.Kind,
+                job.TriggerSource,
+                job.Status,
+                stage,
+                message,
+                percent,
+                error));
+
+    private static ReportProgressStage MapStage(ReportGenerationStage stage) => stage switch
+    {
+        ReportGenerationStage.Collecting => ReportProgressStage.Collecting,
+        ReportGenerationStage.Summarizing => ReportProgressStage.Summarizing,
+        ReportGenerationStage.Persisting => ReportProgressStage.Persisting,
+        _ => ReportProgressStage.Summarizing
+    };
+
+    /// <summary>Invokes the callback inline on the worker thread; <see cref="Progress{T}"/> would post asynchronously.</summary>
+    private sealed class InlineProgress(Action<ReportGenerationProgress> report) : IProgress<ReportGenerationProgress>
+    {
+        public void Report(ReportGenerationProgress value) => report(value);
+    }
 }

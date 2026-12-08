@@ -65,6 +65,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
         Capture.StateChanged += OnCaptureStateChanged;
         Capture.RestartRequested += OnRestartBoundSettingSaved;
+        Reports.ReportJobsChanged += OnReportJobsChanged;
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
@@ -530,6 +531,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     {
         Capture.StateChanged -= OnCaptureStateChanged;
         Capture.RestartRequested -= OnRestartBoundSettingSaved;
+        Reports.ReportJobsChanged -= OnReportJobsChanged;
         _exitArmCts?.Cancel();
         _exitArmCts?.Dispose();
         _exitArmCts = null;
@@ -581,6 +583,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         CaptureStatus = Capture.CaptureStateText;
         OnPropertyChanged(nameof(DataBoundaryStatus));
     }
+
+    private void OnReportJobsChanged(object? sender, EventArgs e) =>
+        _ = Diagnostics.RefreshCommand.ExecuteAsync(null);
 
     private void OnPlatformColorValuesChanged(object? sender, PlatformColorValues values) =>
         Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(IsHighContrastActive)));

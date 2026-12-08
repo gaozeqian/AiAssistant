@@ -177,6 +177,7 @@ public sealed class AppRuntime : IAsyncDisposable
             builder.AddProvider(structuredLogProvider);
         });
         services.AddSingleton<IClock>(clock);
+        services.AddSingleton<IDesktopNotificationService, Desktop.DesktopNotificationService>();
         services.AddSingleton(options);
         services.AddSingleton<IDiagnosticLogReader>(structuredLogProvider);
         services.AddSingleton<IKeyStore>(keyStore);
@@ -668,7 +669,9 @@ public sealed class AppRuntime : IAsyncDisposable
                 Services.Clock,
                 _services.GetRequiredService<ReportScheduleSettingsUseCase>(),
                 _services.GetRequiredService<RangeReportUseCase>(),
-                _services.GetRequiredService<WeeklyReportUseCase>()),
+                _services.GetRequiredService<WeeklyReportUseCase>(),
+                _services.GetRequiredService<IReportProgressSource>(),
+                _services.GetRequiredService<IDesktopNotificationService>()),
             new VoiceControlViewModel(
                 _services.GetRequiredService<IVoiceSession>(),
                 _services.GetRequiredService<IVoiceCommandLog>(),

@@ -1,6 +1,6 @@
 # 运维、维护与排障
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
+> **状态**：living ｜ **最后更新**：2026-12-08 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
 
 本文件面向运行与维护；构建见 [环境搭建与构建](../development/setup-and-build.md)，发布见 [发布与部署](../release/release-and-deployment.md)。
 
@@ -22,10 +22,17 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj
 ```
 
 - 关闭窗口默认只隐藏（有托盘时），采集继续；显式「退出」才结束进程。
-- 再次启动通过数据目录下 `instance.sock` 唤回已隐藏窗口，不会启动第二个采集器。
+- 再次启动会唤回已隐藏窗口，不会启动第二个采集器：macOS/Linux 通过数据目录下 `instance.sock`，Windows 通过命名信号量（快速判重）+ 命名管道（显示窗口）。
 - GNOME 等无托盘环境关闭窗口即退出。
+- 保存模型配置后自动重启的新进程会显示主窗口，避免看起来像应用消失。
 
-## 3. 维护命令
+## 3. 报告任务与通知
+
+- 报告页显示任务真实阶段（读取活动 → 汇总片段 → 生成摘要 → 写入日报）与百分比，不再使用模拟脉冲。
+- 后台定时报告或启动补偿任务完成/失败时发送系统通知：Windows 托盘气泡、macOS 通知中心、Linux `notify-send`；工具缺失或权限被拒时只保留页内状态，不影响任务结果。
+- 任务结束会自动刷新当前日期/周的版本列表与顶栏失败徽标；手动生成已经在页面内反馈，不重复发系统通知。
+
+## 4. 维护命令
 
 ```bash
 # 可移植加密备份 / 恢复（导出会打印一次性备份密钥；恢复需密钥 + 显式确认）
@@ -49,7 +56,7 @@ AiAssistant --ask "本周数据库迁移进展如何" --days 7
 - 备份包含数据库、媒体与主密钥，整体由每个备份独立生成的 256 位密钥加密；密钥只在导出时显示、不写入应用，丢失后无法恢复，请与备份文件分开保存。
 - 备份可跨机器、跨系统用户恢复；恢复时主密钥会重新绑定目标机器的系统密钥库（DPAPI / Keychain / libsecret），无需目标机器原有密钥。恢复会替换现有数据，务必先备份。
 
-## 4. 模型密钥
+## 5. 模型密钥
 
 ```bash
 echo "sk-..." | AiAssistant --import-model-secret corp-api-key
@@ -60,7 +67,7 @@ AiAssistant --probe-model
 
 密钥值只写不读；`models.json` 使用 `apiKeySecret` 引用名称。诊断页提供同样的保存/刷新/删除能力。
 
-## 5. 本地 MCP
+## 6. 本地 MCP
 
 ```bash
 AIASSISTANT_MCP_ENABLED=true AiAssistant --mcp-serve
@@ -71,13 +78,13 @@ AiAssistant --mcp-token
 - 只暴露 `search_events`、`activity_stats`、`list_reports`、`get_report` 四个只读工具。
 - 联调客户端见 `tools/mcp/`；协议细节见 [安全与隐私](../release/security-and-privacy.md)。
 
-## 6. 诊断与日志
+## 7. 诊断与日志
 
 - GUI「本地诊断」：平台能力矩阵、模型端点、MCP 状态、最近任务与脱敏结构化日志。诊断导出位于页面末尾卡片：先生成脱敏预览（仅元数据，不含正文、密钥与完整路径），再选择 Markdown / SVG / PNG / PDF / JSON 保存；JSON 写盘内容即用户确认的预览，其他格式由同一预览生成。最近任务默认展示 5 条，完整记录见脱敏导出。
 - 日志只记录元数据，不含正文、密钥或完整路径；空 `catch` 均经 `SuppressedExceptionLog` 记录。
 - 日志与导出默认位于数据目录；E2E 截图/报告位于 `artifacts/test-results/e2e/`。
 
-## 7. 升级、回滚与卸载
+## 8. 升级、回滚与卸载
 
 | 平台 | 升级 | 回滚 | 卸载 |
 |---|---|---|---|
@@ -87,7 +94,7 @@ AiAssistant --mcp-token
 
 升级前用 `--backup` 或复制数据目录；回滚后若 schema 已升级，使用对应版本备份恢复。完整签名、校验与卸载说明见 [发布与部署](../release/release-and-deployment.md)。
 
-## 8. 平台排障
+## 9. 平台排障
 
 **macOS**
 

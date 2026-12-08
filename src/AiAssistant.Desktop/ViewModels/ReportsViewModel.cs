@@ -2,9 +2,11 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -16,6 +18,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private readonly RangeReportUseCase? _range;
     private readonly WeeklyReportUseCase? _weekly;
     private readonly ReportScheduleSettingsUseCase? _scheduleSettings;
+    private readonly IReportProgressSource? _progressSource;
+    private readonly IDesktopNotificationService? _notifications;
+    private readonly HashSet<string> _notifiedJobs = [];
     private readonly string _exportDirectory;
     private readonly IClock _clock;
     private DateTimeOffset? _selectedDate;
@@ -41,7 +46,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private TimeSpan? _weeklyScheduleTime;
     private string _weeklyScheduleStatus = string.Empty;
     private double _progressPulseValue;
-    private readonly ProgressPulseController _progressPulse;
+    private bool _isGenerating;
 
     public ReportsViewModel(
         ReportUseCase reports,
@@ -49,16 +54,23 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         IClock? clock = null,
         ReportScheduleSettingsUseCase? scheduleSettings = null,
         RangeReportUseCase? range = null,
-        WeeklyReportUseCase? weekly = null)
+        WeeklyReportUseCase? weekly = null,
+        IReportProgressSource? progressSource = null,
+        IDesktopNotificationService? notifications = null)
     {
         _reports = reports ?? throw new ArgumentNullException(nameof(reports));
         _range = range;
         _weekly = weekly;
+        _progressSource = progressSource;
+        _notifications = notifications;
         _exportDirectory = exportDirectory ?? throw new ArgumentNullException(nameof(exportDirectory));
         _clock = clock ?? new SystemClock();
         _scheduleSettings = scheduleSettings;
-        _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         _selectedDate = _clock.LocalNow.Date;
+        if (_progressSource is not null)
+        {
+            _progressSource.ProgressChanged += OnReportProgress;
+        }
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         GenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: false));
         RegenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: true));
@@ -105,10 +117,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// <summary>True when the selected date already has at least one report version.</summary>
     public bool HasVersions => Versions.Count > 0;
 
-    /// <summary>底部状态行：既要当前模式匹配，也要确实有版本，避免与空态重复。</summary>
-    public bool ShowDailyStatus => ShowDailyView && HasVersions;
+    /// <summary>底部状态行：当前模式匹配且已有版本或正在生成；空列表空态已单独说明。</summary>
+    public bool ShowDailyStatus => ShowDailyView && (HasVersions || IsGenerating);
 
-    public bool ShowWeeklyStatus => IsWeeklyView && HasWeeklyVersions;
+    public bool ShowWeeklyStatus => IsWeeklyView && (HasWeeklyVersions || IsGenerating);
 
     public IAsyncRelayCommand RefreshCommand { get; }
     public IAsyncRelayCommand GenerateCommand { get; }
@@ -413,21 +425,32 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool IsBusy
     {
         get => _isBusy;
+        private set => SetProperty(ref _isBusy, value);
+    }
+
+    /// <summary>True while the current daily/weekly report job is running, including scheduled jobs.</summary>
+    public bool IsGenerating
+    {
+        get => _isGenerating;
         private set
         {
-            if (SetProperty(ref _isBusy, value))
+            if (SetProperty(ref _isGenerating, value))
             {
-                _progressPulse.SetBusy(value);
+                OnPropertyChanged(nameof(ShowDailyStatus));
+                OnPropertyChanged(nameof(ShowWeeklyStatus));
             }
         }
     }
 
-    /// <summary>Determinate 0..100 progress driven while busy, so it keeps advancing across tab switches.</summary>
+    /// <summary>Real 0..100 stage progress reported by the scheduler; no simulated pulse.</summary>
     public double ProgressPulse
     {
         get => _progressPulseValue;
         private set => SetProperty(ref _progressPulseValue, value);
     }
+
+    /// <summary>Raised on report completion/failure so the shell can refresh the failure badge.</summary>
+    public event EventHandler? ReportJobsChanged;
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
@@ -555,6 +578,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
 
         IsBusy = true;
+        IsGenerating = true;
+        ProgressPulse = 0;
         ErrorMessage = string.Empty;
         StatusMessage = forceOverwrite ? "正在强制重新生成日报…" : "正在生成日报…";
         try
@@ -584,6 +609,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         finally
         {
             IsBusy = false;
+            IsGenerating = false;
         }
     }
 
@@ -653,6 +679,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
 
         IsBusy = true;
+        IsGenerating = true;
+        ProgressPulse = 0;
         ErrorMessage = string.Empty;
         WeeklyStatus = force ? "正在强制重新生成周报…" : "正在生成周报…";
         try
@@ -676,6 +704,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         finally
         {
             IsBusy = false;
+            IsGenerating = false;
         }
     }
 
@@ -891,7 +920,137 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         return false;
     }
 
-    public void Dispose() => _progressPulse.Dispose();
+    public void Dispose()
+    {
+        if (_progressSource is not null)
+        {
+            _progressSource.ProgressChanged -= OnReportProgress;
+        }
+    }
+
+    private void OnReportProgress(object? sender, ReportProgress progress)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyReportProgress(progress);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => ApplyReportProgress(progress));
+        }
+    }
+
+    private void ApplyReportProgress(ReportProgress progress)
+    {
+        var terminal = progress.Stage is ReportProgressStage.Completed
+            or ReportProgressStage.Skipped
+            or ReportProgressStage.Failed;
+        if (terminal)
+        {
+            NotifyIfNeeded(progress);
+            ReportJobsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        var isWeekly = progress.Kind == ReportJobKind.Weekly;
+        if (SelectedDate is null)
+        {
+            return;
+        }
+
+        var selectedDate = DateOnly.FromDateTime(SelectedDate.Value.Date);
+        var matchesView = isWeekly
+            ? RangeReportUseCase.WeekContaining(selectedDate).From == progress.TargetDate
+            : selectedDate == progress.TargetDate;
+        if (!matchesView)
+        {
+            return;
+        }
+
+        if (isWeekly)
+        {
+            WeeklyStatus = progress.Message;
+        }
+        else
+        {
+            StatusMessage = progress.Message;
+        }
+
+        if (progress.Percent is int percent)
+        {
+            ProgressPulse = percent;
+        }
+
+        if (!terminal)
+        {
+            IsGenerating = true;
+            return;
+        }
+
+        IsGenerating = false;
+        if (progress.Stage == ReportProgressStage.Failed)
+        {
+            var reason = progress.Error ?? progress.Message;
+            ErrorMessage = isWeekly
+                ? $"周报生成失败：{reason}"
+                : $"日报生成失败：{reason}";
+            return;
+        }
+
+        // Failure does not change the version list; refreshing here would clear ErrorMessage.
+        _ = RefreshAfterProgressAsync(isWeekly);
+    }
+
+    private async Task RefreshAfterProgressAsync(bool weekly)
+    {
+        try
+        {
+            if (weekly)
+            {
+                await RefreshWeeklyAsync();
+            }
+            else
+            {
+                await RefreshAsync();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            SuppressedExceptionLog.Trace("Desktop.ReportsViewModel.RefreshAfterProgressAsync", ex);
+        }
+    }
+
+    private void NotifyIfNeeded(ReportProgress progress)
+    {
+        if (_notifications is null ||
+            progress.TriggerSource == ReportTriggerSource.Manual ||
+            progress.Stage is not (ReportProgressStage.Completed or ReportProgressStage.Failed) ||
+            !_notifiedJobs.Add(progress.JobId))
+        {
+            return;
+        }
+
+        var reportName = progress.Kind == ReportJobKind.Weekly ? "周报" : "日报";
+        var title = progress.Stage == ReportProgressStage.Failed
+            ? $"时光 · {reportName}生成失败"
+            : $"时光 · {reportName}已生成";
+        var message = progress.Stage == ReportProgressStage.Failed
+            ? progress.Error ?? progress.Message
+            : progress.Message;
+        _ = NotifySafelyAsync(new DesktopNotification(title, message));
+    }
+
+    private async Task NotifySafelyAsync(DesktopNotification notification)
+    {
+        try
+        {
+            await _notifications!.NotifyAsync(notification, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // The report status is already visible in the page; notifications are best-effort.
+            SuppressedExceptionLog.Trace("Desktop.ReportsViewModel.NotifySafelyAsync", ex);
+        }
+    }
 }
 
 public sealed class ReportVersionItem

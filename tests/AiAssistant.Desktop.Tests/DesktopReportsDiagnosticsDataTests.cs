@@ -406,6 +406,91 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task ReportsPanel_RealProgressDrivesStatusAndNotifiesScheduledCompletionOnce() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var repository = new FakeReportRepository();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        var progress = new FakeReportProgressSource();
+        var notifications = new FakeNotificationService();
+        using var viewModel = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), repository, clock),
+            TempArtifactDirectory.CreatePath("report-progress"),
+            clock,
+            progressSource: progress,
+            notifications: notifications);
+        await viewModel.InitializeAsync();
+
+        var jobsChanged = 0;
+        viewModel.ReportJobsChanged += (_, _) => jobsChanged++;
+
+        progress.Raise(new ReportProgress(
+            "job-1",
+            date,
+            ReportJobKind.Daily,
+            ReportTriggerSource.ScheduledDaily,
+            ReportJobStatus.Running,
+            ReportProgressStage.Summarizing,
+            "正在生成日报摘要",
+            65));
+
+        Assert.True(viewModel.IsGenerating);
+        Assert.Equal(65, viewModel.ProgressPulse);
+        Assert.Equal("正在生成日报摘要", viewModel.StatusMessage);
+
+        await repository.AppendAsync(
+            date,
+            "# 已完成",
+            "{}",
+            "fake",
+            ModelEndpointTier.LocalOffline,
+            true,
+            ReportTriggerSource.ScheduledDaily,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        progress.Raise(new ReportProgress(
+            "job-1",
+            date,
+            ReportJobKind.Daily,
+            ReportTriggerSource.ScheduledDaily,
+            ReportJobStatus.Completed,
+            ReportProgressStage.Completed,
+            "日报已生成",
+            100));
+
+        Assert.False(viewModel.IsGenerating);
+        Assert.Equal(100, viewModel.ProgressPulse);
+        await WaitUntilAsync(() => viewModel.Versions.Count == 1);
+        var notified = Assert.Single(notifications.Sent);
+        Assert.Contains("日报已生成", notified.Title + notified.Message, StringComparison.Ordinal);
+        Assert.Equal(1, jobsChanged);
+
+        // Replaying the same completion must not notify or refresh again.
+        progress.Raise(new ReportProgress(
+            "job-1",
+            date,
+            ReportJobKind.Daily,
+            ReportTriggerSource.ScheduledDaily,
+            ReportJobStatus.Completed,
+            ReportProgressStage.Completed,
+            "日报已生成",
+            100));
+        Assert.Single(notifications.Sent);
+
+        // A manual run is already visible in the page; it must not create a system notification.
+        progress.Raise(new ReportProgress(
+            "job-manual",
+            date,
+            ReportJobKind.Daily,
+            ReportTriggerSource.Manual,
+            ReportJobStatus.Completed,
+            ReportProgressStage.Completed,
+            "日报已生成",
+            100));
+        Assert.Single(notifications.Sent);
+    });
+
+    [Fact]
     public Task ReportsPanel_ExposesScheduleTimePickerAndToggle() => RunInHeadlessSession(async () =>
     {
         var store = new RecordingScheduleSettingsStore(
@@ -1130,6 +1215,30 @@ public sealed partial class DesktopViewModelTests
             if (update.Embedding.ApiKey is { Length: > 0 })
             {
                 _embeddingSecret = "embedding-endpoint-key";
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeReportProgressSource : IReportProgressSource
+    {
+        public event EventHandler<ReportProgress>? ProgressChanged;
+
+        public void Raise(ReportProgress progress) => ProgressChanged?.Invoke(this, progress);
+    }
+
+    private sealed class FakeNotificationService : IDesktopNotificationService
+    {
+        private readonly object _sync = new();
+
+        public List<DesktopNotification> Sent { get; } = [];
+
+        public Task NotifyAsync(DesktopNotification notification, CancellationToken ct = default)
+        {
+            lock (_sync)
+            {
+                Sent.Add(notification);
             }
 
             return Task.CompletedTask;
