@@ -83,7 +83,8 @@ public static class Program
                 var launchContext = new Desktop.DesktopLaunchContext(
                     runtime.CreateShellViewModel,
                     runtime.InstanceSocketPath,
-                    runtime.IsSystemTraySupported);
+                    runtime.IsSystemTraySupported,
+                    ShowWindowOnStart: CliSupport.HasOption(args, "--show-window"));
                 return OperatingSystem.IsLinux() && runtime.LinuxBackendState is { } linuxBackend
                     ? CliSupport.StartLinuxDesktop(linuxBackend, args, launchContext)
                     : BuildAvaloniaApp(launchContext).StartWithClassicDesktopLifetime(args);

@@ -1,6 +1,6 @@
 # 环境变量
 
-> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量、改默认值或调整 UI 入口时
+> **状态**：living ｜ **最后更新**：2026-12-08 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量、改默认值或调整 UI 入口时
 
 本文件是全部环境变量的唯一权威。代码只能通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，禁止字面量散落（审计 R9）。
 
@@ -99,18 +99,18 @@
 
 | 变量 | 作用 | 默认 | UI 入口 |
 |---|---|---|---|
-| `AIASSISTANT_MODEL_BASE_URL` | 本机/内网端点 | 未配置 | 本地诊断 → 模型配置 → 接口地址 |
-| `AIASSISTANT_CHAT_MODEL` | 对话模型 | 未配置 | 本地诊断 → 模型配置 → 模型名 |
-| `AIASSISTANT_EMBEDDING_MODEL` | 向量模型 | 未配置 | 本地诊断 → 模型配置 → 向量模型名 |
+| `AIASSISTANT_MODEL_BASE_URL` | 本机/内网端点 | 未配置 | 设置 → 模型配置 → 接口地址 |
+| `AIASSISTANT_CHAT_MODEL` | 对话模型 | 未配置 | 设置 → 模型配置 → 模型名 |
+| `AIASSISTANT_EMBEDDING_MODEL` | 向量模型 | 未配置 | 设置 → 模型配置 → 向量模型名（可选） |
 | `AIASSISTANT_EMBEDDING_QUERY_PREFIX` | 查询指令前缀 | 按模型内置 | 无；属于模型档案适配 |
 | `AIASSISTANT_EMBEDDING_DOCUMENT_STYLE` | 文档向量格式 | 按模型内置 | 无；属于模型档案适配 |
-| `AIASSISTANT_MODEL_THINK` | 思考开关 | 关 | 本地诊断 → 模型配置 → 允许思考 |
-| `AIASSISTANT_MODEL_THINKING_LEVEL` | 思考强度 | 按配置 | 本地诊断 → 模型配置 → 思考强度 |
-| `AIASSISTANT_MODEL_API_KEY` | 端点密钥（也可走加密库） | 空 | 本地诊断 → 模型配置 → 接口密钥 |
-| `AIASSISTANT_MODEL_ALLOW_REMOTE` | 允许公网端点 | 关 | 本地诊断 → 模型配置 → 选择“企业内网/公网 API”时自动写入 |
+| `AIASSISTANT_MODEL_THINK` | 思考开关 | 关 | 设置 → 模型配置 → 允许思考 |
+| `AIASSISTANT_MODEL_THINKING_LEVEL` | 思考强度 | 按配置 | 设置 → 模型配置 → 思考强度 |
+| `AIASSISTANT_MODEL_API_KEY` | 端点密钥（也可走加密库） | 空 | 设置 → 模型配置 → 接口密钥 |
+| `AIASSISTANT_MODEL_ALLOW_REMOTE` | 允许公网端点 | 关 | 设置 → 模型配置 → 选择“企业内网/公网 API”时自动写入 |
 | `AIASSISTANT_PUBLIC_CLOUD_CONSENT` | `true` 为当前进程授予公网外发同意（CLI/无人值守）；仅本进程有效，不写入偏好 | 未授权 | 设置 → 模型配置 → 公网模型授权（交互授权优先） |
 
-> 安装后不带任何模型配置：诊断页的「模型配置」不会预填地址或模型名。保存后应用会自动重启，`models.json` 存在时上述环境变量不再参与解析。
+> 安装后不带任何模型配置：设置页的「模型配置」不会预填地址或模型名。保存后应用会自动重启，`models.json` 存在时上述环境变量不再参与解析。
 > 公网档位每次启动默认未授权：桌面需在设置页显式授予，撤销或重启后失效；CLI/无人值守不能点击界面，才使用 `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true` 授权当前进程。
 > 仅用环境变量配置时，诊断页会显示变量解析出的实际值（不标注来源）；按保存会把变量值固化进 `models.json`，之后再改环境变量不会生效。
 

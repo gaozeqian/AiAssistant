@@ -46,7 +46,7 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
         var model = options?.ModelId ?? _options.ChatModel;
         if (string.IsNullOrWhiteSpace(model))
         {
-            throw new ModelGatewayException("No chat model is configured.");
+            throw new ModelGatewayException("尚未配置对话模型：请在「设置 → 模型配置」中填写模型名。");
         }
 
         var payload = new JsonObject
@@ -69,17 +69,27 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
             payload["reasoning_effort"] = reasoningEffort;
         }
 
-        using var response = await _http.PostAsJsonAsync("/v1/chat/completions", payload, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        using var response = await SendAsync(
+            () => _http.PostAsJsonAsync("/v1/chat/completions", payload, cancellationToken),
+            cancellationToken);
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var text = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
-
-        return new ChatResponse(new ChatMessage(ChatRole.Assistant, text ?? string.Empty))
+        try
         {
-            ModelId = model
-        };
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var text = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, text ?? string.Empty))
+            {
+                ModelId = model
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
+        {
+            throw new ModelGatewayException(
+                "模型响应格式不正确：端点可能不是 OpenAI 兼容服务，请检查接口地址。",
+                ex);
+        }
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -102,8 +112,9 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
         var model = options?.ModelId ?? _options.EmbeddingModel;
         if (string.IsNullOrWhiteSpace(model))
         {
-            // A fresh install has no model: fail with a readable reason instead of a vendor 400.
-            throw new ModelGatewayException("No embedding model is configured.");
+            // A fresh install or a chat-only setup: fail with a readable reason instead of a vendor 400.
+            throw new ModelGatewayException(
+                "尚未配置向量模型：检索将改用关键词；如需语义检索，请在「设置 → 模型配置」中填写向量模型名。");
         }
 
         var inputs = values.ToArray();
@@ -113,19 +124,29 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
             ["input"] = new JsonArray(inputs.Select(input => (JsonNode)input!).ToArray())
         };
 
-        using var response = await _http.PostAsJsonAsync("/v1/embeddings", payload, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        using var response = await SendAsync(
+            () => _http.PostAsJsonAsync("/v1/embeddings", payload, cancellationToken),
+            cancellationToken);
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var embeddings = new List<Embedding<float>>(inputs.Length);
-        foreach (var item in document.RootElement.GetProperty("data").EnumerateArray())
+        try
         {
-            embeddings.Add(new Embedding<float>(
-                item.GetProperty("embedding").EnumerateArray().Select(v => v.GetSingle()).ToArray()));
-        }
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var embeddings = new List<Embedding<float>>(inputs.Length);
+            foreach (var item in document.RootElement.GetProperty("data").EnumerateArray())
+            {
+                embeddings.Add(new Embedding<float>(
+                    item.GetProperty("embedding").EnumerateArray().Select(v => v.GetSingle()).ToArray()));
+            }
 
-        return new GeneratedEmbeddings<Embedding<float>>(embeddings);
+            return new GeneratedEmbeddings<Embedding<float>>(embeddings);
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new ModelGatewayException(
+                "向量响应格式不正确：端点可能不是 OpenAI 兼容服务，请检查接口地址。",
+                ex);
+        }
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)
@@ -143,13 +164,12 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
     {
         if (string.IsNullOrWhiteSpace(_options.ChatModel))
         {
-            return new ModelEndpointProbeResult(false, false, [], "Chat model is not configured.");
+            return new ModelEndpointProbeResult(false, false, [], "尚未配置对话模型。");
         }
 
         try
         {
-            using var response = await _http.GetAsync("/v1/models", ct);
-            await EnsureSuccessAsync(response, ct);
+            using var response = await SendAsync(() => _http.GetAsync("/v1/models", ct), ct);
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
 
@@ -170,9 +190,13 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
                 models,
                 chat ? "模型端点已就绪。" : "配置的对话模型未安装。");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return new ModelEndpointProbeResult(false, false, [], $"端点探测失败（{ex.GetType().Name}）。");
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new ModelEndpointProbeResult(false, false, [], ModelErrorMessages.ForException(ex));
         }
     }
 
@@ -180,14 +204,34 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
         string.Equals(installed, configured, StringComparison.OrdinalIgnoreCase) ||
         installed.StartsWith($"{configured}:", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>
+    /// Sends one request and maps transport/status failures to actionable Chinese messages.
+    /// A caller-requested cancellation is rethrown untouched; only the HTTP timeout is translated.
+    /// </summary>
+    private static async Task<HttpResponseMessage> SendAsync(
+        Func<Task<HttpResponseMessage>> send,
+        CancellationToken ct)
     {
-        if (!response.IsSuccessStatusCode)
+        try
         {
-            throw new ModelGatewayException($"Model endpoint returned HTTP {(int)response.StatusCode}.");
-        }
+            var response = await send();
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = response.StatusCode;
+                response.Dispose();
+                throw new ModelGatewayException(ModelErrorMessages.ForStatus(status));
+            }
 
-        await Task.CompletedTask;
+            return response;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new ModelGatewayException(ModelErrorMessages.ForException(new TaskCanceledException()));
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ModelGatewayException(ModelErrorMessages.ForException(ex), ex);
+        }
     }
 
     private static string ToOpenAiRole(ChatRole role) =>

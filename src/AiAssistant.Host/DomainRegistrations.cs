@@ -326,10 +326,10 @@ internal static class DomainRegistrations
             configuration.Policy.DefaultTier,
             documentStyle,
             provider.GetRequiredService<IRebuildCheckpointStore>()));
-        // The reconciler is registered for every configured embedding tier. A public-cloud endpoint
-        // additionally requires runtime consent, checked before each batch, so revoking it stops
-        // outbound event text immediately instead of waiting for a restart.
-        if (configuration.IsConfigured)
+        // The reconciler is registered only when an embedding model exists; a chat-only setup uses
+        // keyword retrieval. A public-cloud endpoint additionally requires runtime consent, checked
+        // before each batch, so revoking it stops outbound event text immediately.
+        if (configuration.IsConfigured && !string.IsNullOrWhiteSpace(configuration.Embedding.EmbeddingModel))
         {
             services.AddSingleton(new EventIndexOptions { EmbeddingTier = configuration.Embedding.Tier });
             services.AddSingleton<EventIndexWorker>();

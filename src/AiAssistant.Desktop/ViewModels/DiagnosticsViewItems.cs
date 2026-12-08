@@ -129,3 +129,11 @@ public sealed class DiagnosticLogItem(DiagnosticLogEntry entry)
 public sealed record ModelTierOption(string Value, string Label);
 
 public sealed record ModelThinkingLevelOption(string Value, string Label);
+
+/// <summary>Quick-fill hint for a local runtime or an OpenAI-compatible service. Never fills a model name.</summary>
+public sealed record ModelPresetOption(
+    string Label,
+    string Tier,
+    string BaseUrl,
+    string ModelPlaceholder,
+    string BaseUrlPlaceholder);

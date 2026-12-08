@@ -221,7 +221,7 @@ public sealed class ReportJobWorker : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            job.RecordFailure($"{ex.GetType().Name}: {ex.Message}", _clock.UtcNow);
+            job.RecordFailure(ex.Message, _clock.UtcNow);
             await _queue.UpdateAsync(job, ct);
             Raise(job, "周报生成失败");
         }

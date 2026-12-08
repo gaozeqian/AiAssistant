@@ -175,7 +175,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         catch (Exception ex)
         {
             _logger.LogWarning("Daily report generation failed with {ExceptionType}.", ex.GetType().Name);
-            return new ReportGenerationOutcome(null, false, $"日报生成失败（{ex.GetType().Name}）。");
+            return new ReportGenerationOutcome(null, false, $"日报生成失败：{ex.Message}");
         }
     }
 

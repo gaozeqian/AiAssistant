@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
+using Microsoft.Extensions.Logging;
 
 namespace AiAssistant.Models;
 
@@ -13,7 +14,8 @@ namespace AiAssistant.Models;
 public sealed class ModelConfigurationAdmin(
     string modelsConfigPath,
     ModelsConfiguration current,
-    IModelSecretAdmin? secrets = null) : IModelConfigurationAdmin
+    IModelSecretAdmin? secrets = null,
+    ILogger<ModelConfigurationAdmin>? logger = null) : IModelConfigurationAdmin
 {
     /// <summary>Stable secret names so re-saving a key overwrites the same encrypted entry.</summary>
     public const string ChatSecretName = "chat-endpoint-key";
@@ -63,14 +65,23 @@ public sealed class ModelConfigurationAdmin(
     public async Task SaveAsync(ModelConfigurationView update, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(update);
+        // Metadata only: no addresses, model names or keys in the log.
+        logger?.LogInformation("Model configuration save started.");
 
         var chatTier = ParseTier(update.Chat.Tier);
         ValidateEndpoint(update.Chat, chatTier, isEmbedding: false);
-        var embeddingTier = ParseTier(update.Embedding.Tier);
-        ValidateEndpoint(update.Embedding, embeddingTier, isEmbedding: true);
-
         var chatBaseUrl = ParseUri(update.Chat.BaseUrl).TrimEnd('/');
-        var embeddingBaseUrl = ParseUri(update.Embedding.BaseUrl).TrimEnd('/');
+
+        // The embedding endpoint is optional: an empty model means "keyword retrieval only".
+        // Its endpoint fields are ignored in that case, so the UI may hide them entirely.
+        var embeddingEnabled = !string.IsNullOrWhiteSpace(update.Embedding.Model);
+        var embeddingTier = embeddingEnabled ? ParseTier(update.Embedding.Tier) : chatTier;
+        var embeddingBaseUrl = chatBaseUrl;
+        if (embeddingEnabled)
+        {
+            ValidateEndpoint(update.Embedding, embeddingTier, isEmbedding: true);
+            embeddingBaseUrl = ParseUri(update.Embedding.BaseUrl).TrimEnd('/');
+        }
 
         var chatSecret = await ApplySecretAsync(
             update.Chat,
@@ -78,12 +89,26 @@ public sealed class ModelConfigurationAdmin(
             _current.Chat.ApiKeySecret,
             _current.Chat.ApiKey,
             ct);
-        var embeddingSecret = await ApplySecretAsync(
-            update.Embedding,
-            EmbeddingSecretName,
-            _current.Embedding.ApiKeySecret,
-            _current.Embedding.ApiKey,
-            ct);
+
+        var sameEndpoint = embeddingEnabled &&
+                           embeddingTier == chatTier &&
+                           string.Equals(embeddingBaseUrl, chatBaseUrl, StringComparison.OrdinalIgnoreCase);
+        (string? SecretReference, string? ApiKey) embeddingSecret = (null, null);
+        if (embeddingEnabled)
+        {
+            // Same endpoint and no embedding-specific key: reuse the chat secret instead of asking
+            // the user to type the same key twice.
+            embeddingSecret = sameEndpoint &&
+                              !update.Embedding.ClearApiKey &&
+                              string.IsNullOrWhiteSpace(update.Embedding.ApiKey)
+                ? chatSecret
+                : await ApplySecretAsync(
+                    update.Embedding,
+                    EmbeddingSecretName,
+                    _current.Embedding.ApiKeySecret,
+                    _current.Embedding.ApiKey,
+                    ct);
+        }
 
         var chat = _current.Chat with
         {
@@ -99,27 +124,38 @@ public sealed class ModelConfigurationAdmin(
             ApiKey = chatSecret.ApiKey,
             ApiKeySecret = chatSecret.SecretReference
         };
-        var embedding = _current.Embedding with
-        {
-            Tier = embeddingTier,
-            BaseAddress = new Uri(embeddingBaseUrl),
-            ChatModel = string.Empty,
-            EmbeddingModel = update.Embedding.Model.Trim(),
-            Think = false,
-            ThinkingLevel = null,
-            AllowRemoteEndpoint = embeddingTier != ModelEndpointTier.LocalOffline || _current.Embedding.AllowRemoteEndpoint,
-            ApiKey = embeddingSecret.ApiKey,
-            ApiKeySecret = embeddingSecret.SecretReference
-        };
+        var embedding = embeddingEnabled
+            ? _current.Embedding with
+            {
+                Tier = embeddingTier,
+                BaseAddress = new Uri(embeddingBaseUrl),
+                ChatModel = string.Empty,
+                EmbeddingModel = update.Embedding.Model.Trim(),
+                Think = false,
+                ThinkingLevel = null,
+                AllowRemoteEndpoint = embeddingTier != ModelEndpointTier.LocalOffline || _current.Embedding.AllowRemoteEndpoint,
+                ApiKey = embeddingSecret.ApiKey,
+                ApiKeySecret = embeddingSecret.SecretReference
+            }
+            : chat with
+            {
+                ChatModel = string.Empty,
+                EmbeddingModel = string.Empty,
+                Think = false,
+                ThinkingLevel = null
+            };
 
         var document = new ModelsFileDocument
         {
             SchemaVersion = ModelsConfigurationLoader.SupportedSchemaVersion,
             Chat = ToDocument(chat, chat.ChatModel),
-            Embedding = ToDocument(embedding, embedding.EmbeddingModel)
+            Embedding = embeddingEnabled ? ToDocument(embedding, embedding.EmbeddingModel) : null
         };
 
         await SaveDocumentAsync(document, ct);
+        logger?.LogInformation(
+            "Model configuration save succeeded (embeddingEnabled={EmbeddingEnabled}).",
+            embeddingEnabled);
 
         // Keep the in-memory snapshot in sync so a second save in the same session starts from
         // what was just written instead of the configuration loaded at startup.
