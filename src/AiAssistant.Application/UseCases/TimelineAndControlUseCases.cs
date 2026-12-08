@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
@@ -15,6 +16,12 @@ namespace AiAssistant.Application.UseCases;
 public sealed record TimelinePage(IReadOnlyList<ActivityEvent> Events, bool HasMore);
 
 /// <summary>
+/// A merge derived from one contiguous run of same-app events. <see cref="Sources"/> is ordered
+/// newest→oldest, matching the timeline page; all sources stay recoverable until Undo.
+/// </summary>
+public sealed record TimelineMergePlan(ActivityEvent MergedEvent, IReadOnlyList<ActivityEvent> Sources);
+
+/// <summary>
 /// Application use case for querying timeline events, on-demand decrypted media, and deleting user data.
 /// Desktop ViewModels depend only on this and sibling use cases—never directly on Storage or Platform.
 /// </summary>
@@ -26,6 +33,16 @@ public sealed class TimelineUseCase(
 {
     /// <summary>Default page size; a busy day can exceed ten thousand events, so the list pages instead of truncating.</summary>
     public const int DefaultPageSize = 200;
+
+    /// <summary>
+    /// Two neighboring events may merge only when they belong to the same app/source and their
+    /// gap is at most this long. The bound keeps "merge adjacent" from swallowing a whole day
+    /// when the user filters the timeline down to a single app.
+    /// </summary>
+    public static readonly TimeSpan DefaultMergeGap = TimeSpan.FromMinutes(5);
+
+    /// <summary>Merged summaries/texts keep at most this many characters, same budget as captured text.</summary>
+    private const int MergeTextLimit = 4_000;
 
     public DateOnly GetTodayLocalDate() => clock.Now().LocalDate;
 
@@ -101,8 +118,191 @@ public sealed class TimelineUseCase(
         return restored;
     }
 
+    /// <summary>
+    /// Plans a merge around <paramref name="selectedEventId"/>. Expansion stops at the first
+    /// different app/source or at a gap wider than <paramref name="maxGap"/>, so the result is
+    /// always one contiguous run in the page the user is looking at.
+    /// </summary>
+    public TimelineMergePlan? PlanAdjacentMerge(
+        IReadOnlyList<ActivityEvent> eventsNewestFirst,
+        string selectedEventId,
+        TimeSpan? maxGap = null)
+    {
+        ArgumentNullException.ThrowIfNull(eventsNewestFirst);
+        ArgumentException.ThrowIfNullOrWhiteSpace(selectedEventId);
+        var selectedIndex = -1;
+        for (var index = 0; index < eventsNewestFirst.Count; index++)
+        {
+            if (string.Equals(eventsNewestFirst[index].Id, selectedEventId, StringComparison.Ordinal))
+            {
+                selectedIndex = index;
+                break;
+            }
+        }
+
+        if (selectedIndex < 0)
+        {
+            return null;
+        }
+
+        var gap = maxGap ?? DefaultMergeGap;
+        var first = selectedIndex;
+        var last = selectedIndex;
+        while (first > 0 && AreAdjacent(eventsNewestFirst[first - 1], eventsNewestFirst[first], gap))
+        {
+            first--;
+        }
+
+        while (last < eventsNewestFirst.Count - 1 && AreAdjacent(eventsNewestFirst[last], eventsNewestFirst[last + 1], gap))
+        {
+            last++;
+        }
+
+        if (last - first + 1 < 2)
+        {
+            return null;
+        }
+
+        var sources = new ActivityEvent[last - first + 1];
+        for (var index = 0; index < sources.Length; index++)
+        {
+            sources[index] = eventsNewestFirst[first + index];
+        }
+
+        return new TimelineMergePlan(BuildMergedEvent(sources), sources);
+    }
+
+    /// <summary>Persists the planned merge. Returns null when the plan is stale or no longer merges.</summary>
+    public async Task<TimelineMergePlan?> MergeAdjacentAsync(
+        IReadOnlyList<ActivityEvent> eventsNewestFirst,
+        string selectedEventId,
+        CancellationToken ct = default)
+    {
+        var plan = PlanAdjacentMerge(eventsNewestFirst, selectedEventId);
+        if (plan is null)
+        {
+            return null;
+        }
+
+        var sourceIds = plan.Sources.Select(source => source.Id).ToArray();
+        if (!await eventRepository.MergeEventsAsync(plan.MergedEvent, sourceIds, ct))
+        {
+            return null;
+        }
+
+        logger?.LogInformation(
+            "Timeline events merged (mergedId={MergedId}, sources={SourceCount}).",
+            plan.MergedEvent.Id,
+            sourceIds.Length);
+        return plan;
+    }
+
+    public async Task<bool> UndoMergeAsync(string mergedEventId, CancellationToken ct = default)
+    {
+        var restored = await eventRepository.UndoMergeAsync(mergedEventId, ct);
+        if (restored)
+        {
+            logger?.LogInformation("Timeline merge undone (mergedId={MergedId}).", mergedEventId);
+        }
+
+        return restored;
+    }
+
     public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct = default) =>
         eventRepository.PurgeDateAsync(localDate, ct);
+
+    private static bool AreAdjacent(ActivityEvent newer, ActivityEvent older, TimeSpan maxGap)
+    {
+        if (newer.Source != older.Source ||
+            !string.Equals(newer.AppName, older.AppName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var olderEnd = older.EndedAtUtc ?? older.Timestamp.OccurredAtUtc;
+        return newer.Timestamp.OccurredAtUtc - olderEnd <= maxGap;
+    }
+
+    /// <summary>
+    /// Builds the surviving row: earliest start, latest end, combined evidence text, most
+    /// restrictive privacy, and no media reference. Media stays on the original rows so a
+    /// conservative merge never duplicates or re-encrypts blobs.
+    /// </summary>
+    private ActivityEvent BuildMergedEvent(ActivityEvent[] newestFirst)
+    {
+        var latest = newestFirst[0];
+        var earliest = newestFirst[^1];
+        var endedAtUtc = newestFirst.Max(source => source.EndedAtUtc ?? source.Timestamp.OccurredAtUtc);
+        var spanSeconds = Math.Max(0, (int)Math.Round((endedAtUtc - earliest.Timestamp.OccurredAtUtc).TotalSeconds));
+        var chronological = newestFirst.Reverse().ToArray();
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [EventMergeMetadata.VersionKey] = EventMergeMetadata.CurrentVersion,
+            [EventMergeMetadata.SourceIdsKey] = string.Join(',', newestFirst.Select(source => source.Id)),
+            [EventMergeMetadata.SourceCountKey] = newestFirst.Length.ToString(CultureInfo.InvariantCulture),
+            [EventMergeMetadata.SpanSecondsKey] = spanSeconds.ToString(CultureInfo.InvariantCulture)
+        };
+
+        return new ActivityEvent(
+            StableId.NewEventId(clock.UtcNow),
+            earliest.Timestamp,
+            latest.Source,
+            latest.AppName,
+            ChronologicalTitle(latest, chronological),
+            CombineDistinctText(chronological.Select(source => source.ExtractedText)),
+            CombineDistinctText(chronological.Select(source => source.Summary)),
+            mediaRef: null,
+            perceptualHash: null,
+            privacy: newestFirst.Max(source => source.Privacy),
+            endedAtUtc: endedAtUtc,
+            metadata: metadata);
+    }
+
+    private static string ChronologicalTitle(ActivityEvent latest, ActivityEvent[] chronological)
+    {
+        if (!string.IsNullOrWhiteSpace(latest.WindowTitle))
+        {
+            return latest.WindowTitle;
+        }
+
+        return chronological
+                   .Select(source => source.WindowTitle)
+                   .LastOrDefault(title => !string.IsNullOrWhiteSpace(title))
+               ?? latest.AppName;
+    }
+
+    private static string? CombineDistinctText(IEnumerable<string?> values)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var builder = new StringBuilder();
+        foreach (var value in values)
+        {
+            var trimmed = value?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || !seen.Add(trimmed))
+            {
+                continue;
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.Append('\n');
+            }
+
+            var remaining = MergeTextLimit - builder.Length;
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            builder.Append(trimmed.Length <= remaining ? trimmed : trimmed[..remaining]);
+            if (trimmed.Length > remaining)
+            {
+                break;
+            }
+        }
+
+        return builder.Length == 0 ? null : builder.ToString();
+    }
 }
 
 public sealed class CaptureControlUseCase(

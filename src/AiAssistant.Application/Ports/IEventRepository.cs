@@ -27,5 +27,18 @@ public interface IEventRepository
     Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<string>>([]);
 
+    /// <summary>
+    /// Atomically inserts <paramref name="mergedEvent"/> and hides the source rows behind it.
+    /// Sources stay recoverable so <see cref="UndoMergeAsync"/> can restore the exact originals.
+    /// Returns false when any source is missing or no longer visible.
+    /// </summary>
+    Task<bool> MergeEventsAsync(
+        ActivityEvent mergedEvent,
+        IReadOnlyList<string> sourceEventIds,
+        CancellationToken ct) => Task.FromResult(false);
+
+    /// <summary>Removes the merged row and restores every source hidden behind it.</summary>
+    Task<bool> UndoMergeAsync(string mergedEventId, CancellationToken ct) => Task.FromResult(false);
+
     Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct);
 }

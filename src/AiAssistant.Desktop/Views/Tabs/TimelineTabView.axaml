@@ -112,6 +112,8 @@
               <TextBlock Text="{Binding AppName}" FontSize="{DynamicResource FontSizeLabel}" Foreground="{DynamicResource AccentTextBrush}" FontWeight="SemiBold" />
               <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,4" />
               <TextBlock Text="{Binding CapturedTimeText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Text="{Binding DurationText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                         IsVisible="{Binding HasDuration}" />
               <TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
                          IsVisible="{Binding HasDisplayText}" />
             </StackPanel>
@@ -129,6 +131,12 @@
                 <Button Classes="secondary" Content="{Binding UndoDeleteText}"
                         Command="{Binding UndoDeleteCommand}" IsVisible="{Binding CanUndoDelete}"
                         automation:AutomationProperties.Name="撤销删除活动记录" />
+                <Button Classes="secondary" Content="{Binding MergeButtonText}"
+                        Command="{Binding MergeSelectedEventCommand}"
+                        automation:AutomationProperties.Name="合并选中的相邻活动记录" />
+                <Button Classes="secondary" Content="{Binding UndoMergeText}"
+                        Command="{Binding UndoMergeCommand}" IsVisible="{Binding CanUndoMerge}"
+                        automation:AutomationProperties.Name="撤销合并活动记录" />
                 <Button Classes="secondary" Content="{Binding ExcludeButtonText}"
                         Command="{Binding ExcludeSelectedAppCommand}"
                         automation:AutomationProperties.Name="排除选中事件的应用" />
@@ -142,6 +150,9 @@
                   <TextBlock Text="{Binding DetailText}" TextWrapping="Wrap" IsVisible="{Binding HasDetailText}" />
                   <TextBlock Text="该事件没有提取文本或摘要。" Foreground="{DynamicResource MutedBrush}"
                              IsVisible="{Binding !HasDetailText}" />
+                  <TextBlock Text="{Binding MergeInfoText}" Foreground="{DynamicResource MutedBrush}"
+                             FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
+                             IsVisible="{Binding HasMergeInfo}" />
                 </StackPanel>
               </Border>
 

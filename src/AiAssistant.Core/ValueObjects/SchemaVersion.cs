@@ -6,7 +6,7 @@ namespace AiAssistant.Core.ValueObjects;
 public readonly record struct SchemaVersion(int Number, string Name) : IComparable<SchemaVersion>
 {
     public static readonly SchemaVersion Empty = new(0, "Uninitialized");
-    public static readonly SchemaVersion Current = new(8, "S13_EventSoftDelete");
+    public static readonly SchemaVersion Current = new(9, "S14_EventMerge");
 
     public int CompareTo(SchemaVersion other) => Number.CompareTo(other.Number);
 

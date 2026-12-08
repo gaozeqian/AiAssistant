@@ -203,6 +203,110 @@ public sealed class N3SearchIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task Merge_HidesSourcesAndDropsTheirVectors_AndUndoRestoresEverything()
+    {
+        var fixture = await CreateFixtureAsync("merge");
+        var date = new DateOnly(2026, 12, 9);
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var riderOld = Event("evt_rider_old", "2026-12-09", "Rider", "迁移方案 v1", "迁移方案 v1") with
+        {
+            EndedAtUtc = start.AddMinutes(5)
+        };
+        var riderNew = Event("evt_rider_new", "2026-12-09", "Rider", "迁移方案 v2", "迁移方案 v2") with
+        {
+            EndedAtUtc = start.AddMinutes(8)
+        };
+        await fixture.Repository.AppendBatchAsync(
+        [
+            riderOld,
+            riderNew,
+            Event("evt_chrome", "2026-12-09", "Chrome", "周会", "周会")
+        ], CancellationToken.None);
+
+        using (var vectors = new HybridSqliteVectorIndex(fixture.Factory))
+        {
+            var model = new VectorModelDescriptor("merge-test", "1.0", 4);
+            await vectors.UpsertAsync("evt_rider_old", new float[] { 1.0f, 0.0f, 0.0f, 0.0f }, model, CancellationToken.None);
+            await vectors.UpsertAsync("evt_rider_new", new float[] { 0.9f, 0.1f, 0.0f, 0.0f }, model, CancellationToken.None);
+        }
+
+        var merged = new ActivityEvent(
+            "evt_merged",
+            riderOld.Timestamp,
+            SourceKind.WindowActivity,
+            "Rider",
+            "迁移方案 v2",
+            extractedText: "迁移方案 v1\n迁移方案 v2",
+            endedAtUtc: riderNew.EndedAtUtc,
+            metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [EventMergeMetadata.VersionKey] = EventMergeMetadata.CurrentVersion,
+                [EventMergeMetadata.SourceIdsKey] = "evt_rider_new,evt_rider_old",
+                [EventMergeMetadata.SourceCountKey] = "2"
+            });
+
+        Assert.True(await fixture.Repository.MergeEventsAsync(
+            merged,
+            ["evt_rider_new", "evt_rider_old"],
+            CancellationToken.None));
+
+        Assert.Null(await fixture.Repository.GetByIdAsync("evt_rider_old", CancellationToken.None));
+        Assert.Null(await fixture.Repository.GetByIdAsync("evt_rider_new", CancellationToken.None));
+        Assert.NotNull(await fixture.Repository.GetByIdAsync("evt_merged", CancellationToken.None));
+        Assert.Equal(["Chrome", "Rider"], await fixture.Repository.ListAppNamesAsync(date, CancellationToken.None));
+
+        var riderEvents = new List<ActivityEvent>();
+        await foreach (var item in fixture.Repository.QueryAsync(
+                           new EventQuery(LocalDate: date, AppName: "Rider", Limit: 10),
+                           CancellationToken.None))
+        {
+            riderEvents.Add(item);
+        }
+
+        Assert.Single(riderEvents);
+        Assert.Equal("evt_merged", riderEvents[0].Id);
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors"));
+
+        Assert.True(await fixture.Repository.UndoMergeAsync("evt_merged", CancellationToken.None));
+        Assert.Null(await fixture.Repository.GetByIdAsync("evt_merged", CancellationToken.None));
+        Assert.NotNull(await fixture.Repository.GetByIdAsync("evt_rider_old", CancellationToken.None));
+        Assert.NotNull(await fixture.Repository.GetByIdAsync("evt_rider_new", CancellationToken.None));
+        Assert.Equal(3L, await CountAsync(fixture.Factory, "events"));
+    }
+
+    [Fact]
+    public async Task Merge_RefusesAStalePageWithoutWritingTheMergedRow()
+    {
+        var fixture = await CreateFixtureAsync("merge-stale");
+        var timestamp = OccurredTimestamp.FromInstant(
+            new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero),
+            TimeZoneInfo.Utc);
+        await fixture.Repository.AppendBatchAsync(
+        [
+            new ActivityEvent("evt_only", timestamp, SourceKind.WindowActivity, "Rider", "迁移方案")
+        ], CancellationToken.None);
+        var merged = new ActivityEvent(
+            "evt_merged_stale",
+            timestamp,
+            SourceKind.WindowActivity,
+            "Rider",
+            "迁移方案",
+            metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [EventMergeMetadata.VersionKey] = EventMergeMetadata.CurrentVersion
+            });
+
+        var mergedOk = await fixture.Repository.MergeEventsAsync(
+            merged,
+            ["evt_only", "evt_missing"],
+            CancellationToken.None);
+
+        Assert.False(mergedOk);
+        Assert.Null(await fixture.Repository.GetByIdAsync("evt_merged_stale", CancellationToken.None));
+        Assert.NotNull(await fixture.Repository.GetByIdAsync("evt_only", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Migration_AdvancesSchemaToFullTextAndVectorMetadataVersion()
     {
         var fixture = await CreateFixtureAsync("schema");

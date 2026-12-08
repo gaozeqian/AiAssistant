@@ -1,5 +1,6 @@
 using System.Globalization;
 using AiAssistant.Core.Domain;
+using AiAssistant.Core.ValueObjects;
 
 namespace AiAssistant.Desktop.ViewModels;
 
@@ -52,5 +53,44 @@ public sealed class TimelineEventItem(ActivityEvent activityEvent)
 
     public string CapturedTimeText => Event.Timestamp.ToCapturedLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.CurrentCulture);
 
+    /// <summary>
+    /// Human-readable duration for events that carry an explicit end. A merged row spans the
+    /// earliest start to the latest end of its originals; ordinary captures usually have none.
+    /// </summary>
+    public string? DurationText => Event.EndedAtUtc is not { } ended
+        ? null
+        : $"持续 {FormatDuration(ended - Event.Timestamp.OccurredAtUtc)}";
+
+    public bool HasDuration => DurationText is not null;
+
+    public bool IsMerged => Event.Metadata.ContainsKey(EventMergeMetadata.VersionKey);
+
+    /// <summary>Explains where the original evidence went; shown only on derived merge rows.</summary>
+    public string? MergeInfoText => !IsMerged
+        ? null
+        : Event.Metadata.TryGetValue(EventMergeMetadata.SourceCountKey, out var count) &&
+          int.TryParse(count, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? $"由 {parsed} 条相邻记录合并；原文与媒体仍保留在原记录中，撤销合并即可查看。"
+            : "由相邻记录合并；原文与媒体仍保留在原记录中，撤销合并即可查看。";
+
+    public bool HasMergeInfo => MergeInfoText is not null;
+
     public string MediaSizeText => Event.MediaRef is null ? string.Empty : $"{Event.MediaRef.PlaintextLength / 1024d:F1} KB · 仅在选中时解密";
+
+    private static string FormatDuration(TimeSpan span)
+    {
+        if (span <= TimeSpan.Zero)
+        {
+            return "不足 1 秒";
+        }
+
+        if (span.TotalMinutes < 1)
+        {
+            return $"{Math.Max(1, (int)Math.Round(span.TotalSeconds))} 秒";
+        }
+
+        return span.TotalHours < 1
+            ? $"{Math.Round(span.TotalMinutes)} 分钟"
+            : $"{(int)span.TotalHours} 小时 {span.Minutes} 分钟";
+    }
 }
