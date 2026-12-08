@@ -653,15 +653,20 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal("数据边界：公网未授权", shell.DataBoundaryStatus);
 
         var model = shell.Diagnostics.ModelConfig;
+        Assert.Contains("正在采集", shell.TrayStatusText, StringComparison.Ordinal);
+        Assert.Contains("公网未授权", shell.TrayStatusText, StringComparison.Ordinal);
+
         model.PublicCloudConsentAcknowledged = true;
         model.GrantPublicCloudConsentCommand.Execute(null);
         Assert.Equal("数据边界：公网已授权", shell.DataBoundaryStatus);
+        Assert.True(model.HasConsentHistory);
 
         model.RevokePublicCloudConsentCommand.Execute(null);
         Assert.Equal("数据边界：公网未授权", shell.DataBoundaryStatus);
 
         await coordinator.PauseAsync("test", CancellationToken.None);
         Assert.Equal("数据边界：已暂停", shell.DataBoundaryStatus);
+        Assert.Contains("已暂停采集", shell.TrayStatusText, StringComparison.Ordinal);
     });
 
     [Fact]
@@ -1434,10 +1439,17 @@ public sealed partial class DesktopViewModelTests
         Assert.True(editor.IsPublicCloudConsentGranted);
         Assert.False(editor.PublicCloudConsentAcknowledged);
         Assert.Contains("已授权本会话", editor.PublicCloudConsentStatus, StringComparison.Ordinal);
+        Assert.True(editor.HasConsentHistory);
+        Assert.Single(editor.ConsentHistory);
+        Assert.Equal("授予", editor.ConsentHistory[0].ActionText);
+        Assert.Contains("本会话已授权", editor.DataMapModelDestinationText, StringComparison.Ordinal);
 
         editor.RevokePublicCloudConsentCommand.Execute(null);
         Assert.False(consent.IsGranted);
         Assert.Contains("尚未授权", editor.PublicCloudConsentStatus, StringComparison.Ordinal);
+        Assert.Equal(2, editor.ConsentHistory.Count);
+        Assert.Equal("撤销", editor.ConsentHistory[0].ActionText);
+        Assert.Contains("未授权", editor.DataMapModelDestinationText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1535,11 +1547,17 @@ public sealed partial class DesktopViewModelTests
 
     private sealed class FakePublicCloudConsentAdmin : IPublicCloudConsentAdmin
     {
+        private readonly List<PublicCloudConsentAuditEntry> _history = [];
+
         public bool IsGranted { get; private set; }
 
         public DateTimeOffset? ConfirmedAtUtc { get; private set; }
 
         public string? Confirmation { get; private set; }
+
+        public IReadOnlyList<PublicCloudConsentAuditEntry> History => _history;
+
+        public event EventHandler? Changed;
 
         public void Grant(string confirmation)
         {
@@ -1547,6 +1565,8 @@ public sealed partial class DesktopViewModelTests
             IsGranted = true;
             Confirmation = confirmation;
             ConfirmedAtUtc = new DateTimeOffset(2026, 12, 7, 9, 0, 0, TimeSpan.Zero);
+            _history.Insert(0, new PublicCloudConsentAuditEntry(ConfirmedAtUtc.Value, true, confirmation));
+            Changed?.Invoke(this, EventArgs.Empty);
         }
 
         public void Revoke()
@@ -1554,6 +1574,13 @@ public sealed partial class DesktopViewModelTests
             IsGranted = false;
             Confirmation = null;
             ConfirmedAtUtc = null;
+            _history.Insert(
+                0,
+                new PublicCloudConsentAuditEntry(
+                    new DateTimeOffset(2026, 12, 7, 9, 5, 0, TimeSpan.Zero),
+                    false,
+                    "测试撤销"));
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 

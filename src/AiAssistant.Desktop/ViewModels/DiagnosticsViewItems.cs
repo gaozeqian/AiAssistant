@@ -59,6 +59,19 @@ public sealed class CapabilityItem(
     public IRelayCommand? ActionCommand { get; } = executeCommand;
 }
 
+/// <summary>One row in the public-cloud consent audit trail; metadata only, never event content.</summary>
+public sealed class ConsentHistoryItem(PublicCloudConsentAuditEntry entry)
+{
+    public string TimeText => entry.OccurredAtUtc.ToLocalTime()
+        .ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
+
+    public bool Granted => entry.Granted;
+
+    public string ActionText => entry.Granted ? "授予" : "撤销";
+
+    public string Detail => entry.Detail;
+}
+
 public sealed class ReportJobItem(ReportJob job)
 {
     public string DateText => job.Kind == ReportJobKind.Weekly

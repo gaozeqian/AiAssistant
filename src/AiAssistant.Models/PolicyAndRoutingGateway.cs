@@ -41,12 +41,23 @@ public sealed class SplitChatEmbeddingGateway(
 }
 
 /// <summary>Explicit runtime consent for public-cloud use; configuration alone is never sufficient.</summary>
-public sealed class PublicCloudConsentGate(IClock? clock = null) : IPublicCloudConsentAdmin
+public sealed class PublicCloudConsentGate : IPublicCloudConsentAdmin
 {
+    private const int MaxHistoryEntries = 20;
+
     private readonly Lock _sync = new();
-    private readonly IClock _clock = clock ?? new SystemClock();
+    private readonly IClock _clock;
+    private readonly List<PublicCloudConsentAuditEntry> _history;
     private string? _confirmation;
     private DateTimeOffset? _confirmedAtUtc;
+
+    public PublicCloudConsentGate(IClock? clock = null, IReadOnlyList<PublicCloudConsentAuditEntry>? history = null)
+    {
+        _clock = clock ?? new SystemClock();
+        _history = history?.Take(MaxHistoryEntries).ToList() ?? [];
+    }
+
+    public event EventHandler? Changed;
 
     public bool IsGranted
     {
@@ -81,22 +92,67 @@ public sealed class PublicCloudConsentGate(IClock? clock = null) : IPublicCloudC
         }
     }
 
+    public IReadOnlyList<PublicCloudConsentAuditEntry> History
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _history.ToArray();
+            }
+        }
+    }
+
     public void Grant(string confirmation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(confirmation);
+        var changed = false;
         lock (_sync)
         {
-            _confirmation = confirmation;
-            _confirmedAtUtc = _clock.UtcNow;
+            if (_confirmation is null)
+            {
+                _confirmation = confirmation;
+                _confirmedAtUtc = _clock.UtcNow;
+                _history.Insert(0, new PublicCloudConsentAuditEntry(_confirmedAtUtc.Value, true, confirmation));
+                if (_history.Count > MaxHistoryEntries)
+                {
+                    _history.RemoveAt(_history.Count - 1);
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
     public void Revoke()
     {
+        var changed = false;
         lock (_sync)
         {
-            _confirmation = null;
-            _confirmedAtUtc = null;
+            if (_confirmation is not null)
+            {
+                _confirmation = null;
+                _confirmedAtUtc = null;
+                _history.Insert(
+                    0,
+                    new PublicCloudConsentAuditEntry(_clock.UtcNow, false, "用户在应用内撤销公网模型授权"));
+                if (_history.Count > MaxHistoryEntries)
+                {
+                    _history.RemoveAt(_history.Count - 1);
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 }

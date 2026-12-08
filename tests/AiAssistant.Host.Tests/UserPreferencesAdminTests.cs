@@ -68,6 +68,16 @@ public sealed class UserPreferencesAdminTests
         await admin.SetOnboardingStateAsync(OnboardingState.Skipped, CancellationToken.None);
         Assert.Equal(OnboardingState.Skipped, admin.Current.OnboardingState);
 
+        var consentHistory = new[]
+        {
+            new PublicCloudConsentAuditEntry(
+                new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero),
+                true,
+                "测试授权")
+        };
+        await admin.SetPublicCloudConsentHistoryAsync(consentHistory, CancellationToken.None);
+        Assert.Equal(consentHistory, admin.Current.PublicCloudConsentHistory);
+
         // A fresh admin reads the same choices back from preferences.json.
         var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
         Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
@@ -79,6 +89,7 @@ public sealed class UserPreferencesAdminTests
         Assert.True(reloaded.Current.VoiceEnabled);
         Assert.Equal(["AcmeCRM", "Secret Notes"], reloaded.Current.CaptureBlacklist);
         Assert.Equal(OnboardingState.Skipped, reloaded.Current.OnboardingState);
+        Assert.Equal(consentHistory, reloaded.Current.PublicCloudConsentHistory);
     }
 
     [Fact]

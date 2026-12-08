@@ -158,6 +158,18 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         return UpdateAsync(_data with { OnboardingState = state }, ct);
     }
 
+    public Task SetPublicCloudConsentHistoryAsync(
+        IReadOnlyList<PublicCloudConsentAuditEntry> entries,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var normalized = entries
+            .OrderByDescending(entry => entry.OccurredAtUtc)
+            .Take(20)
+            .ToArray();
+        return UpdateAsync(_data with { PublicCloudConsentHistory = normalized }, ct);
+    }
+
     private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
     {
         await _store.SaveAsync(next, ct);
@@ -182,7 +194,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             // Existing installations predate onboarding: a dismissed tray notice means the user
             // already ran the app, so do not interrupt them with a first-run wizard after upgrade.
             OnboardingState: _data.OnboardingState
-                             ?? (_data.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted));
+                             ?? (_data.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted),
+            PublicCloudConsentHistory: _data.PublicCloudConsentHistory ?? []);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {
