@@ -20,5 +20,12 @@ public interface IEventRepository
 
     Task<bool> DeleteEventAsync(string eventId, CancellationToken ct);
 
+    /// <summary>Restores a soft-deleted event; returns false when it was not deleted or does not exist.</summary>
+    Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct) => Task.FromResult(false);
+
+    /// <summary>Distinct app names with visible activity on a date, for the timeline filter.</summary>
+    Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
     Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct);
 }

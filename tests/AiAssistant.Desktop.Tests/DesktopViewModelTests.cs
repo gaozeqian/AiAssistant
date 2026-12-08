@@ -264,6 +264,8 @@ public sealed partial class DesktopViewModelTests
 
     private sealed class InMemoryEventRepository : IEventRepository
     {
+        private readonly HashSet<string> _deleted = new(StringComparer.Ordinal);
+
         public List<ActivityEvent> Events { get; } = [];
 
         public Task AppendBatchAsync(IReadOnlyList<ActivityEvent> events, CancellationToken ct)
@@ -280,7 +282,18 @@ public sealed partial class DesktopViewModelTests
             [EnumeratorCancellation] CancellationToken ct)
         {
             await Task.Yield();
-            var matches = Events.Where(item => item.Timestamp.LocalDate == query.LocalDate);
+            var matches = Events.Where(item =>
+                item.Timestamp.LocalDate == query.LocalDate && !_deleted.Contains(item.Id));
+            if (query.AppName is { Length: > 0 } app)
+            {
+                matches = matches.Where(item => string.Equals(item.AppName, app, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (query.Source is { } source)
+            {
+                matches = matches.Where(item => item.Source == source);
+            }
+
             if (query.Before is { } cursor)
             {
                 matches = matches.Where(item =>
@@ -301,12 +314,30 @@ public sealed partial class DesktopViewModelTests
         }
 
         public Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct) =>
-            Task.FromResult(Events.FirstOrDefault(item => item.Id == eventId));
+            Task.FromResult(_deleted.Contains(eventId)
+                ? null
+                : Events.FirstOrDefault(item => item.Id == eventId));
 
         public Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<DateOnly>>(Events.Select(item => item.Timestamp.LocalDate).Distinct().ToArray());
+            Task.FromResult<IReadOnlyList<DateOnly>>(Events
+                .Where(item => !_deleted.Contains(item.Id))
+                .Select(item => item.Timestamp.LocalDate)
+                .Distinct()
+                .ToArray());
 
-        public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) =>
+            Task.FromResult(_deleted.Add(eventId));
+
+        public Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct) =>
+            Task.FromResult(_deleted.Remove(eventId));
+
+        public Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(Events
+                .Where(item => !_deleted.Contains(item.Id) && item.Timestamp.LocalDate == localDate)
+                .Select(item => item.AppName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(app => app, StringComparer.OrdinalIgnoreCase)
+                .ToArray());
 
         public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct) => Task.FromResult(0);
     }

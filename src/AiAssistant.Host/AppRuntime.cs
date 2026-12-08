@@ -692,8 +692,9 @@ public sealed class AppRuntime : IAsyncDisposable
     public ShellViewModel CreateShellViewModel()
     {
         var preferences = _services.GetRequiredService<IUserPreferencesAdmin>();
+        var captureControl = _services.GetRequiredService<CaptureControlUseCase>();
         var capture = new CaptureControlViewModel(
-            _services.GetRequiredService<CaptureControlUseCase>(),
+            captureControl,
             _services.GetRequiredService<IPrivacyChannelControl>(),
             preferences);
         var diagnostics = new DiagnosticsViewModel(
@@ -713,7 +714,7 @@ public sealed class AppRuntime : IAsyncDisposable
             diagnostics.ModelConfig,
             StartCaptureAsync);
         return new ShellViewModel(
-            new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>()),
+            new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>(), preferences, captureControl),
             capture,
             diagnostics,
             new ReportsViewModel(

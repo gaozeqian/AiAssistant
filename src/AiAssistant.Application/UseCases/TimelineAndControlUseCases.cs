@@ -4,6 +4,7 @@ using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using Microsoft.Extensions.Logging;
 
 namespace AiAssistant.Application.UseCases;
 
@@ -20,7 +21,8 @@ public sealed record TimelinePage(IReadOnlyList<ActivityEvent> Events, bool HasM
 public sealed class TimelineUseCase(
     IEventRepository eventRepository,
     IMediaStore mediaStore,
-    IClock clock)
+    IClock clock,
+    ILogger<TimelineUseCase>? logger = null)
 {
     /// <summary>Default page size; a busy day can exceed ten thousand events, so the list pages instead of truncating.</summary>
     public const int DefaultPageSize = 200;
@@ -36,6 +38,8 @@ public sealed class TimelineUseCase(
         string? keyword = null,
         EventCursor? before = null,
         int pageSize = DefaultPageSize,
+        string? appName = null,
+        SourceKind? source = null,
         CancellationToken ct = default)
     {
         var size = Math.Clamp(pageSize, 1, 2_000);
@@ -45,7 +49,9 @@ public sealed class TimelineUseCase(
             SearchKeyword: keyword,
             Limit: size + 1,
             Descending: true,
-            Before: before);
+            Before: before,
+            AppName: appName,
+            Source: source);
 
         var list = new List<ActivityEvent>(size + 1);
         await foreach (var item in eventRepository.QueryAsync(query, ct))
@@ -69,8 +75,31 @@ public sealed class TimelineUseCase(
     public Task<byte[]?> LoadDecryptedMediaAsync(string contentId, CancellationToken ct = default) =>
         mediaStore.ReadDecryptedAsync(contentId, ct);
 
-    public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct = default) =>
-        eventRepository.DeleteEventAsync(eventId, ct);
+    public Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct = default) =>
+        eventRepository.ListAppNamesAsync(localDate, ct);
+
+    public async Task<bool> DeleteEventAsync(string eventId, CancellationToken ct = default)
+    {
+        var deleted = await eventRepository.DeleteEventAsync(eventId, ct);
+        if (deleted)
+        {
+            // Metadata only: the event row and its text stay in the encrypted store for Undo.
+            logger?.LogInformation("Event soft-deleted (id={EventId}).", eventId);
+        }
+
+        return deleted;
+    }
+
+    public async Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct = default)
+    {
+        var restored = await eventRepository.UndoDeleteEventAsync(eventId, ct);
+        if (restored)
+        {
+            logger?.LogInformation("Event deletion undone (id={EventId}).", eventId);
+        }
+
+        return restored;
+    }
 
     public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct = default) =>
         eventRepository.PurgeDateAsync(localDate, ct);

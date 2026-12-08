@@ -14,6 +14,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 {
     private readonly TimelineUseCase _timeline;
     private readonly TimelinePreviewLoader _previewLoader;
+    private readonly IUserPreferencesAdmin? _preferences;
+    private readonly CaptureControlUseCase? _capture;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly ProgressPulseController _progressPulse;
     private CancellationTokenSource? _queryCts;
@@ -32,16 +34,40 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private bool _isPreviewZoomed;
     private bool _hasMore;
     private bool _suppressDateSelection;
+    private bool _suppressFilterReload;
+    private bool _isMutating;
+    private bool _isDeleteArmed;
+    private bool _isExcludeArmed;
+    private string? _undoEventId;
+    private string? _undoEventLabel;
+    private AppFilterOption _selectedAppFilter = AppFilterOption.All;
+    private SourceFilterOption _selectedSourceFilter = SourceFilterOption.All;
     private bool _disposed;
     private double _progressPulseValue;
 
-    public TimelineViewModel(TimelineUseCase timeline)
+    public TimelineViewModel(
+        TimelineUseCase timeline,
+        IUserPreferencesAdmin? preferences = null,
+        CaptureControlUseCase? capture = null)
     {
         _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
+        _preferences = preferences;
+        _capture = capture;
         _previewLoader = new TimelinePreviewLoader(_timeline);
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         LoadMoreCommand = new AsyncRelayCommand(LoadEarlierAsync);
+        DeleteSelectedEventCommand = new AsyncRelayCommand(DeleteSelectedEventAsync, CanMutateSelectedEvent);
+        UndoDeleteCommand = new AsyncRelayCommand(UndoDeleteAsync, () => CanUndoDelete && !IsMutating);
+        ExcludeSelectedAppCommand = new AsyncRelayCommand(ExcludeSelectedAppAsync, CanMutateSelectedEvent);
+        OpenReportsCommand = new RelayCommand(() => ReportRefreshRequested?.Invoke(this, EventArgs.Empty));
+        AppFilterOptions.Add(AppFilterOption.All);
+        SourceFilterOptions.Add(SourceFilterOption.All);
+        foreach (var source in Enum.GetValues<SourceKind>())
+        {
+            SourceFilterOptions.Add(new SourceFilterOption(source, SourceLabel(source)));
+        }
+
         // 放大预览只对已解密并解码完成的位图开放：加载中、加载失败、无媒体时都不该弹出黑屏。
         OpenPreviewZoomCommand = new RelayCommand(OpenPreviewZoom, () => HasPreview);
         ClosePreviewZoomCommand = new RelayCommand(ClosePreviewZoom);
@@ -58,7 +84,97 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<TimelineEventItem> Events { get; } = [];
 
+    public ObservableCollection<AppFilterOption> AppFilterOptions { get; } = [];
+
+    public ObservableCollection<SourceFilterOption> SourceFilterOptions { get; } = [];
+
     public IAsyncRelayCommand RefreshCommand { get; }
+
+    public IAsyncRelayCommand DeleteSelectedEventCommand { get; }
+
+    public IAsyncRelayCommand UndoDeleteCommand { get; }
+
+    public IAsyncRelayCommand ExcludeSelectedAppCommand { get; }
+
+    public IRelayCommand OpenReportsCommand { get; }
+
+    /// <summary>Raised after a correction so the shell can jump to the reports page.</summary>
+    public event EventHandler? ReportRefreshRequested;
+
+    public AppFilterOption SelectedAppFilter
+    {
+        get => _selectedAppFilter;
+        set
+        {
+            if (!SetProperty(ref _selectedAppFilter, value) || _suppressFilterReload)
+            {
+                return;
+            }
+
+            _ = LoadSelectedDateSafelyAsync();
+        }
+    }
+
+    public SourceFilterOption SelectedSourceFilter
+    {
+        get => _selectedSourceFilter;
+        set
+        {
+            if (!SetProperty(ref _selectedSourceFilter, value) || _suppressFilterReload)
+            {
+                return;
+            }
+
+            _ = LoadSelectedDateSafelyAsync();
+        }
+    }
+
+    public bool IsMutating
+    {
+        get => _isMutating;
+        private set
+        {
+            if (SetProperty(ref _isMutating, value))
+            {
+                NotifyMutationCommands();
+            }
+        }
+    }
+
+    /// <summary>Two-click confirmation for destructive timeline edits.</summary>
+    public bool IsDeleteArmed
+    {
+        get => _isDeleteArmed;
+        private set
+        {
+            if (SetProperty(ref _isDeleteArmed, value))
+            {
+                OnPropertyChanged(nameof(DeleteButtonText));
+            }
+        }
+    }
+
+    public bool IsExcludeArmed
+    {
+        get => _isExcludeArmed;
+        private set
+        {
+            if (SetProperty(ref _isExcludeArmed, value))
+            {
+                OnPropertyChanged(nameof(ExcludeButtonText));
+            }
+        }
+    }
+
+    public string DeleteButtonText => IsDeleteArmed ? "确认删除此记录" : "删除此记录";
+
+    public string ExcludeButtonText => IsExcludeArmed ? "确认排除此应用" : "排除此应用";
+
+    public bool CanUndoDelete => _undoEventId is not null;
+
+    public string UndoDeleteText => _undoEventLabel is null
+        ? "撤销删除"
+        : $"撤销删除（{_undoEventLabel}）";
 
     /// <summary>Loads the next (older) page and appends it below the list, keeping the current selection.</summary>
     public IAsyncRelayCommand LoadMoreCommand { get; }
@@ -94,6 +210,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedDate, value) && !_suppressDateSelection)
             {
+                _suppressFilterReload = true;
+                SelectedAppFilter = AppFilterOption.All;
+                _suppressFilterReload = false;
                 _ = LoadSelectedDateSafelyAsync();
             }
         }
@@ -108,9 +227,12 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             {
                 // 大图层属于"当前这张图"，换事件就收起：旧位图随后会被 PreviewImage 释放。
                 ClosePreviewZoom();
+                IsDeleteArmed = false;
+                IsExcludeArmed = false;
                 OnPropertyChanged(nameof(HasSelectedEvent));
                 OnPropertyChanged(nameof(ShowSelectionHint));
                 OnPropertyChanged(nameof(HasNoMedia));
+                NotifyMutationCommands();
                 _ = LoadPreviewSafelyAsync(value);
             }
         }
@@ -263,6 +385,11 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         _suppressDateSelection = true;
         SelectedDate = target;
         _suppressDateSelection = false;
+        SearchText = string.Empty;
+        _suppressFilterReload = true;
+        SelectedAppFilter = AppFilterOption.All;
+        SelectedSourceFilter = SourceFilterOption.All;
+        _suppressFilterReload = false;
         try
         {
             await LoadEventsAsync();
@@ -397,8 +524,11 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 SearchText,
                 before: null,
                 TimelineUseCase.DefaultPageSize,
-                ct);
+                appName: SelectedAppFilter.Value,
+                source: SelectedSourceFilter.Value,
+                ct: ct);
             ct.ThrowIfCancellationRequested();
+            await RefreshAppFilterOptionsAsync(SelectedDate.Date, ct);
             Events.Clear();
             foreach (var item in page.Events)
             {
@@ -465,7 +595,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 SearchText,
                 cursor,
                 TimelineUseCase.DefaultPageSize,
-                ct);
+                appName: SelectedAppFilter.Value,
+                source: SelectedSourceFilter.Value,
+                ct: ct);
             ct.ThrowIfCancellationRequested();
 
             foreach (var item in page.Events)
@@ -481,6 +613,184 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             IsLoadingMore = false;
         }
     }
+
+    private async Task RefreshAppFilterOptionsAsync(DateOnly date, CancellationToken ct)
+    {
+        var apps = await _timeline.ListAppNamesAsync(date, ct);
+        var selected = SelectedAppFilter.Value;
+        _suppressFilterReload = true;
+        try
+        {
+            AppFilterOptions.Clear();
+            AppFilterOptions.Add(AppFilterOption.All);
+            foreach (var app in apps)
+            {
+                AppFilterOptions.Add(new AppFilterOption(app, app));
+            }
+
+            if (selected is not null &&
+                apps.All(app => !string.Equals(app, selected, StringComparison.OrdinalIgnoreCase)))
+            {
+                AppFilterOptions.Add(new AppFilterOption(selected, selected));
+            }
+
+            SelectedAppFilter = AppFilterOptions.FirstOrDefault(option =>
+                                    string.Equals(option.Value, selected, StringComparison.OrdinalIgnoreCase))
+                                ?? AppFilterOption.All;
+        }
+        finally
+        {
+            _suppressFilterReload = false;
+        }
+    }
+
+    private bool CanMutateSelectedEvent() => SelectedEvent is not null && !IsMutating;
+
+    private void NotifyMutationCommands()
+    {
+        DeleteSelectedEventCommand.NotifyCanExecuteChanged();
+        ExcludeSelectedAppCommand.NotifyCanExecuteChanged();
+        UndoDeleteCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanUndoDelete));
+        OnPropertyChanged(nameof(UndoDeleteText));
+    }
+
+    private async Task DeleteSelectedEventAsync()
+    {
+        if (SelectedEvent is null || IsMutating)
+        {
+            return;
+        }
+
+        if (!IsDeleteArmed)
+        {
+            IsDeleteArmed = true;
+            StatusMessage = "再次点击「确认删除此记录」才会删除；删除后可撤销。";
+            return;
+        }
+
+        var item = SelectedEvent;
+        IsMutating = true;
+        try
+        {
+            if (!await _timeline.DeleteEventAsync(item.Event.Id, _disposeCts.Token))
+            {
+                StatusMessage = "该记录已不存在，可能已被其他操作删除。";
+                return;
+            }
+
+            _undoEventId = item.Event.Id;
+            _undoEventLabel = $"{item.AppName} · {item.TimeText}";
+            Events.Remove(item);
+            SelectedEvent = Events.FirstOrDefault();
+            IsDeleteArmed = false;
+            StatusMessage = "记录已删除（可在本地撤销）。如需反映到日报，请重新生成。";
+            OnPropertyChanged(nameof(CanUndoDelete));
+            OnPropertyChanged(nameof(UndoDeleteText));
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "删除失败，请检查本地存储权限。";
+            StatusMessage = "删除失败";
+        }
+        finally
+        {
+            IsMutating = false;
+        }
+    }
+
+    private async Task UndoDeleteAsync()
+    {
+        if (_undoEventId is null || IsMutating)
+        {
+            return;
+        }
+
+        var eventId = _undoEventId;
+        IsMutating = true;
+        try
+        {
+            if (await _timeline.UndoDeleteEventAsync(eventId, _disposeCts.Token))
+            {
+                _undoEventId = null;
+                _undoEventLabel = null;
+                await LoadEventsAsync();
+                SelectedEvent = Events.FirstOrDefault(item => item.Event.Id == eventId) ?? SelectedEvent;
+                StatusMessage = "已撤销删除，记录已恢复。";
+            }
+            else
+            {
+                StatusMessage = "撤销失败：记录已过期或被清理。";
+            }
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "撤销失败，请检查本地存储权限。";
+            StatusMessage = "撤销失败";
+        }
+        finally
+        {
+            IsMutating = false;
+            OnPropertyChanged(nameof(CanUndoDelete));
+            OnPropertyChanged(nameof(UndoDeleteText));
+        }
+    }
+
+    private async Task ExcludeSelectedAppAsync()
+    {
+        if (SelectedEvent is null || IsMutating)
+        {
+            return;
+        }
+
+        if (!IsExcludeArmed)
+        {
+            IsExcludeArmed = true;
+            StatusMessage = $"再次点击「确认排除此应用」后，{SelectedEvent.AppName} 将不再被采集。";
+            return;
+        }
+
+        if (_preferences is null || _capture is null)
+        {
+            StatusMessage = "当前环境不支持修改排除名单。";
+            return;
+        }
+
+        var app = SelectedEvent.AppName;
+        IsMutating = true;
+        try
+        {
+            var patterns = _preferences.Current.CaptureBlacklist
+                .Append(app)
+                .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            await _preferences.SetCaptureBlacklistAsync(patterns, CancellationToken.None);
+            await _capture.UpdateBlacklistAsync(patterns, CancellationToken.None);
+            IsExcludeArmed = false;
+            StatusMessage = $"已排除 {app}：后续采集会跳过该应用；可在「隐私与控制」页撤销。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or AiAssistantDomainException)
+        {
+            ErrorMessage = "排除应用失败，请检查本地存储权限。";
+            StatusMessage = "排除失败";
+        }
+        finally
+        {
+            IsMutating = false;
+        }
+    }
+
+    private static string SourceLabel(SourceKind source) => source switch
+    {
+        SourceKind.WindowActivity => "前台窗口",
+        SourceKind.ScreenFrame => "屏幕截帧",
+        SourceKind.FileActivity => "文件活动",
+        SourceKind.MicrophoneAudio => "麦克风",
+        SourceKind.BrowserTab => "浏览器标签",
+        SourceKind.SystemControl => "系统控制",
+        _ => source.ToString()
+    };
 
     private void UpdateStatusMessage()
     {

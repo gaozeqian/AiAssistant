@@ -24,12 +24,32 @@
               </DataTemplate>
             </ComboBox.ItemTemplate>
           </ComboBox>
-          <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
-            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索应用、标题或正文"
-                     automation:AutomationProperties.Name="搜索应用、标题或正文" />
-            <Button Grid.Column="1" Classes="secondary" Command="{Binding RefreshCommand}" Content="刷新" Margin="8,0,0,0"
-                    automation:AutomationProperties.Name="刷新时间线" />
-          </Grid>
+          <StackPanel Grid.Row="2" Spacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索应用、标题或正文"
+                       automation:AutomationProperties.Name="搜索应用、标题或正文" />
+              <Button Grid.Column="1" Classes="secondary" Command="{Binding RefreshCommand}" Content="刷新" Margin="8,0,0,0"
+                      automation:AutomationProperties.Name="刷新时间线" />
+            </Grid>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <ComboBox ItemsSource="{Binding AppFilterOptions}" SelectedItem="{Binding SelectedAppFilter}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="按应用筛选">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:AppFilterOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <ComboBox Grid.Column="1" ItemsSource="{Binding SourceFilterOptions}" SelectedItem="{Binding SelectedSourceFilter}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="按来源筛选">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SourceFilterOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+          </StackPanel>
 
           <DockPanel Grid.Row="3" Margin="0,14,0,0" LastChildFill="True">
             <!-- 错误贴近操作区：放在卡片最底部时，实测会被状态行挤出可视区。 -->
@@ -102,6 +122,20 @@
 
           <ScrollViewer Grid.Row="1" Margin="0,20,0,0">
             <StackPanel Spacing="{DynamicResource SpacingLg}">
+              <WrapPanel IsVisible="{Binding HasSelectedEvent}">
+                <Button Classes="secondary" Content="{Binding DeleteButtonText}"
+                        Command="{Binding DeleteSelectedEventCommand}"
+                        automation:AutomationProperties.Name="删除选中的活动记录" />
+                <Button Classes="secondary" Content="{Binding UndoDeleteText}"
+                        Command="{Binding UndoDeleteCommand}" IsVisible="{Binding CanUndoDelete}"
+                        automation:AutomationProperties.Name="撤销删除活动记录" />
+                <Button Classes="secondary" Content="{Binding ExcludeButtonText}"
+                        Command="{Binding ExcludeSelectedAppCommand}"
+                        automation:AutomationProperties.Name="排除选中事件的应用" />
+                <Button Classes="secondary" Content="去日报页重新生成"
+                        Command="{Binding OpenReportsCommand}"
+                        automation:AutomationProperties.Name="去日报页重新生成" />
+              </WrapPanel>
               <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasSelectedEvent}">
                 <StackPanel DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" Spacing="{DynamicResource SpacingSm}">
                   <TextBlock Text="活动内容" FontWeight="SemiBold" />
