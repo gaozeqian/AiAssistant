@@ -120,6 +120,7 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
     private static readonly string[] EmbeddingProbeInput = ["capability probe"];
     private readonly ModelProbeTarget[] _targets;
     private readonly ModelCapabilityCache _cache;
+    private readonly Func<ModelEndpointTier, string?>? _outboundGuard;
     private readonly ILogger<ModelCapabilityProber> _logger;
     private readonly IClock _clock;
     private readonly Lock _sync = new();
@@ -137,13 +138,15 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         ModelCapabilityCache cache,
         ILogger<ModelCapabilityProber> logger,
         Func<ModelEndpointSettings, HttpClient>? clientFactory = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        Func<ModelEndpointTier, string?>? outboundGuard = null)
     {
         // An endpoint without a model name has nothing to probe. A fresh install ships no model,
         // and probing /v1/chat/completions with an empty model would only cache a fake failure.
         _targets = targets.Where(HasProbeableModel).ToArray();
         _cache = cache;
         _logger = logger;
+        _outboundGuard = outboundGuard;
         _clock = clock ?? new SystemClock();
         foreach (var target in _targets)
         {
@@ -180,6 +183,14 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         var results = new List<ModelEndpointCapability>(_targets.Length);
         foreach (var target in _targets)
         {
+            // A blocked endpoint is reported without waiting for a sweep: the guard is local state,
+            // so the diagnostics page can explain the consent requirement immediately.
+            if (CreateBlockedProbe(target) is { } blocked)
+            {
+                results.Add(ToCapability(blocked));
+                continue;
+            }
+
             var match = cached.FirstOrDefault(item => IsSameEndpoint(item, target));
             if (match is not null && IsFresh(match))
             {
@@ -274,6 +285,14 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
         foreach (var target in _targets)
         {
             ct.ThrowIfCancellationRequested();
+            if (CreateBlockedProbe(target) is { } blocked)
+            {
+                // Do not cache a blocked result: after consent is granted, the next sweep must be
+                // able to probe for real instead of reusing "blocked" for the failure TTL.
+                results.Add(blocked);
+                continue;
+            }
+
             var existing = forceRefresh
                 ? null
                 : entries.FirstOrDefault(item => IsSameEndpoint(item, target) && IsFresh(item));
@@ -306,6 +325,30 @@ public sealed class ModelCapabilityProber : IModelCapabilityProber, IDisposable
     /// <summary>The capability the endpoint exists for; that is the flag the retry window is about.</summary>
     private static bool IsUsable(DetailedEndpointProbe probe) =>
         probe.Role == ModelEndpointRole.Embedding ? probe.EmbeddingsAvailable : probe.ChatAvailable;
+
+    /// <summary>
+    /// Returns a synthetic blocked result when the host's outbound guard rejects the target's tier.
+    /// No HTTP request is built or sent, so a public endpoint is never contacted without consent.
+    /// </summary>
+    private DetailedEndpointProbe? CreateBlockedProbe(ModelProbeTarget target)
+    {
+        var reason = _outboundGuard?.Invoke(target.Endpoint.Tier);
+        return reason is null
+            ? null
+            : new DetailedEndpointProbe(
+                target.Role,
+                target.Endpoint.Tier,
+                target.Endpoint.BaseAddress.ToString(),
+                target.Endpoint.ChatModel,
+                target.Endpoint.EmbeddingModel,
+                ChatAvailable: false,
+                StreamingAvailable: false,
+                EmbeddingsAvailable: false,
+                StructuredOutputAvailable: false,
+                ToolCallingAvailable: false,
+                Diagnostic: reason,
+                ProbedAtUtc: _clock.UtcNow);
+    }
 
     private static bool IsSameEndpoint(DetailedEndpointProbe probe, ModelProbeTarget target) =>
         probe.Role == target.Role &&

@@ -77,6 +77,10 @@
             <TextBlock Text="{Binding CaptureStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}" />
           </Border>
           <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
+            <TextBlock Text="{Binding DataBoundaryStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}"
+                       automation:AutomationProperties.Name="数据边界状态" />
+          </Border>
+          <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
             <TextBlock Text="{Binding Voice.StatusText}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}" />
           </Border>
           <!-- 退出是破坏性操作：第一次点击只进入待确认态，5 秒内再点一次才真正退出。 -->

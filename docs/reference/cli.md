@@ -1,6 +1,6 @@
 # 命令行参数与退出码
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：增删参数、默认值或退出码语义变化时
+> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：增删参数、默认值或退出码语义变化时
 
 本文件是发布态可执行文件 `AiAssistant.exe` / `AiAssistant` / `aiassistant` 的 CLI 权威清单。命令实现位于 `src/AiAssistant.Host/Commands/`。
 
@@ -46,6 +46,8 @@
 | `--import-model-secret <名称>` | 从标准输入读取密钥并加密存储 |
 | `--list-model-secrets` | 列出密钥名（不显示值） |
 | `--delete-model-secret <名称> --confirm-delete-secret` | 删除密钥 |
+
+> 使用公网端点时，CLI 进程默认未授权：运行报告、问答、基准、探测或重建向量前需设置 `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true`。未授权时调用被策略拒绝并返回退出码 1；桌面端请在「设置 → 模型配置 → 公网模型授权」授权。
 
 ## 5. 本地 MCP
 

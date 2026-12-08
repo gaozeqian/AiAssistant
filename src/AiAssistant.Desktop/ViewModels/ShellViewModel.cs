@@ -301,6 +301,33 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Always-visible data-boundary badge: paused, local-only, intranet, or public with or without
+    /// this session's consent. It is derived so a revoke on the settings page updates the header.
+    /// </summary>
+    public string DataBoundaryStatus
+    {
+        get
+        {
+            if (Capture.IsPaused)
+            {
+                return "数据边界：已暂停";
+            }
+
+            var model = Diagnostics.ModelConfig;
+            if (model.IsPublicCloudEndpointSelected)
+            {
+                return model.IsPublicCloudConsentGranted
+                    ? "数据边界：公网已授权"
+                    : "数据边界：公网未授权";
+            }
+
+            return model.IsIntranetEndpointSelected
+                ? "数据边界：企业内网"
+                : "数据边界：仅本机";
+        }
+    }
+
+    /// <summary>
     /// True until the user has acknowledged that closing the window keeps capture running in the
     /// tray. A fresh install has no preferences file, so it also doubles as the first-run signal
     /// the host uses to show the window instead of starting tray-only.
@@ -548,6 +575,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private void OnCaptureStateChanged(object? sender, EventArgs e)
     {
         CaptureStatus = Capture.CaptureStateText;
+        OnPropertyChanged(nameof(DataBoundaryStatus));
     }
 
     private void OnPlatformColorValuesChanged(object? sender, PlatformColorValues values) =>
@@ -568,6 +596,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(NeedsModelSetup));
             OnPropertyChanged(nameof(IsModelConfigured));
         }
+
+        OnPropertyChanged(nameof(DataBoundaryStatus));
     }
 
     private void OnTimelineRequested(object? sender, EventArgs e) => RunOnUiThread(ShowTimeline);

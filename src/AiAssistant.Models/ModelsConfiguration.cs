@@ -274,11 +274,11 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
 
     private static ModelPolicy BuildPolicy(ModelEndpointTier chatTier, ModelEndpointTier embeddingTier)
     {
-        // Schema 3 has no policy block: selecting a tier in the UI is the explicit decision, so the
-        // corresponding gate opens and public-cloud consent is satisfied by that choice.
+        // Schema 3 has no policy block. Selecting a public tier makes the endpoint available, but
+        // configuration is not consent: the runtime gate still requires an explicit, revocable grant.
         var intranet = chatTier == ModelEndpointTier.CorporateIntranet || embeddingTier == ModelEndpointTier.CorporateIntranet;
         var publicCloud = chatTier == ModelEndpointTier.PublicCloud || embeddingTier == ModelEndpointTier.PublicCloud;
-        return new ModelPolicy(intranet, publicCloud, chatTier, AllowLocalFallback: false, RequirePublicCloudConsent: false);
+        return new ModelPolicy(intranet, publicCloud, chatTier, AllowLocalFallback: false, RequirePublicCloudConsent: publicCloud);
     }
 
     private static ModelPolicy ParseLegacyPolicy(
@@ -305,7 +305,7 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
             publicCloud,
             chatTier,
             document.AllowLocalFallback,
-            publicCloud ? false : document.RequirePublicCloudConsent);
+            publicCloud || document.RequirePublicCloudConsent);
     }
 
     private async Task<ModelEndpointSettings> ParseLegacyEmbeddingAsync(EmbeddingEndpointDocumentV1 document, CancellationToken ct)

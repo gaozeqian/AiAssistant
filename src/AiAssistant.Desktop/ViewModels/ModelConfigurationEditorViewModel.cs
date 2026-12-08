@@ -1,3 +1,4 @@
+using System.Globalization;
 using AiAssistant.Application.Ports;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -13,6 +14,9 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     private const string UnconfiguredStatus = "尚未配置模型：选择来源，填写接口地址与模型名后保存。";
 
     private readonly IModelConfigurationAdmin? _modelConfiguration;
+    private readonly IPublicCloudConsentAdmin? _publicCloudConsent;
+    private bool _publicCloudConsentAcknowledged;
+    private string _publicCloudConsentStatus = string.Empty;
     private string _chatBaseUrl = string.Empty;
     private string _chatModel = string.Empty;
     private ModelTierOption _chatTier = new("LocalOffline", "本机");
@@ -31,9 +35,12 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     private bool _isModelConfigured;
     private string _savedSnapshot = string.Empty;
 
-    public ModelConfigurationEditorViewModel(IModelConfigurationAdmin? modelConfiguration)
+    public ModelConfigurationEditorViewModel(
+        IModelConfigurationAdmin? modelConfiguration,
+        IPublicCloudConsentAdmin? publicCloudConsent = null)
     {
         _modelConfiguration = modelConfiguration;
+        _publicCloudConsent = publicCloudConsent;
         if (modelConfiguration is not null)
         {
             var view = modelConfiguration.Current;
@@ -56,6 +63,9 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         }
 
         SaveModelConfigurationCommand = new AsyncRelayCommand(SaveAsync);
+        GrantPublicCloudConsentCommand = new RelayCommand(GrantPublicCloudConsent);
+        RevokePublicCloudConsentCommand = new RelayCommand(RevokePublicCloudConsent);
+        _publicCloudConsentStatus = BuildPublicCloudConsentStatus();
         _savedSnapshot = Snapshot();
     }
 
@@ -126,6 +136,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             if (SetProperty(ref _chatTier, value))
             {
                 ChatBaseUrl = SuggestBaseUrl(value.Value, ChatBaseUrl);
+                OnPublicCloudSelectionChanged();
             }
         }
     }
@@ -167,6 +178,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             if (SetProperty(ref _embeddingTier, value))
             {
                 EmbeddingBaseUrl = SuggestBaseUrl(value.Value, EmbeddingBaseUrl);
+                OnPublicCloudSelectionChanged();
             }
         }
     }
@@ -223,6 +235,119 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     }
 
     public IAsyncRelayCommand SaveModelConfigurationCommand { get; }
+
+    /// <summary>True when the form (and therefore the saved configuration after a save) targets a public endpoint.</summary>
+    public bool IsPublicCloudEndpointSelected =>
+        ChatTier.Value == "PublicCloud" || EmbeddingTier.Value == "PublicCloud";
+
+    public bool IsIntranetEndpointSelected =>
+        ChatTier.Value == "CorporateIntranet" || EmbeddingTier.Value == "CorporateIntranet";
+
+    /// <summary>False when the host did not wire consent administration (headless tests).</summary>
+    public bool HasPublicCloudConsentSurface =>
+        _publicCloudConsent is not null && IsPublicCloudEndpointSelected;
+
+    /// <summary>
+    /// Session-scoped consent. It is deliberately not persisted: every launch starts with public
+    /// endpoints locked until the user confirms again on this page.
+    /// </summary>
+    public bool IsPublicCloudConsentGranted => _publicCloudConsent?.IsGranted == true;
+
+    /// <summary>Explicit acknowledgement required before the grant command is enabled.</summary>
+    public bool PublicCloudConsentAcknowledged
+    {
+        get => _publicCloudConsentAcknowledged;
+        set
+        {
+            if (SetProperty(ref _publicCloudConsentAcknowledged, value))
+            {
+                OnPropertyChanged(nameof(CanGrantPublicCloudConsent));
+            }
+        }
+    }
+
+    public bool CanGrantPublicCloudConsent =>
+        HasPublicCloudConsentSurface &&
+        !IsPublicCloudConsentGranted &&
+        PublicCloudConsentAcknowledged;
+
+    public bool CanRevokePublicCloudConsent => IsPublicCloudConsentGranted;
+
+    public string PublicCloudConsentStatus
+    {
+        get => _publicCloudConsentStatus;
+        private set => SetProperty(ref _publicCloudConsentStatus, value);
+    }
+
+    public IRelayCommand GrantPublicCloudConsentCommand { get; }
+
+    public IRelayCommand RevokePublicCloudConsentCommand { get; }
+
+    private void GrantPublicCloudConsent()
+    {
+        if (_publicCloudConsent is null)
+        {
+            return;
+        }
+
+        if (!IsPublicCloudEndpointSelected)
+        {
+            PublicCloudConsentStatus = "当前没有选择公网端点，无需授权。";
+            return;
+        }
+
+        if (!PublicCloudConsentAcknowledged)
+        {
+            PublicCloudConsentStatus = "请先勾选确认，再授予公网访问。";
+            return;
+        }
+
+        _publicCloudConsent.Grant("桌面设置页：用户确认将活动文本发送到所配置的公网模型端点");
+        PublicCloudConsentAcknowledged = false;
+        RaisePublicCloudConsentChanged();
+    }
+
+    private void RevokePublicCloudConsent()
+    {
+        _publicCloudConsent?.Revoke();
+        RaisePublicCloudConsentChanged();
+    }
+
+    /// <summary>Re-evaluates the consent surface after a tier edit or save.</summary>
+    private void OnPublicCloudSelectionChanged()
+    {
+        OnPropertyChanged(nameof(IsPublicCloudEndpointSelected));
+        OnPropertyChanged(nameof(IsIntranetEndpointSelected));
+        OnPropertyChanged(nameof(HasPublicCloudConsentSurface));
+        OnPropertyChanged(nameof(CanGrantPublicCloudConsent));
+        PublicCloudConsentStatus = BuildPublicCloudConsentStatus();
+    }
+
+    private void RaisePublicCloudConsentChanged()
+    {
+        OnPropertyChanged(nameof(IsPublicCloudConsentGranted));
+        OnPropertyChanged(nameof(CanGrantPublicCloudConsent));
+        OnPropertyChanged(nameof(CanRevokePublicCloudConsent));
+        PublicCloudConsentStatus = BuildPublicCloudConsentStatus();
+    }
+
+    private string BuildPublicCloudConsentStatus()
+    {
+        if (_publicCloudConsent is null || !IsPublicCloudEndpointSelected)
+        {
+            return string.Empty;
+        }
+
+        if (!_publicCloudConsent.IsGranted)
+        {
+            return "公网端点已选中，但本会话尚未授权；授权前所有公网模型调用（含后台向量索引）都会被拒绝。";
+        }
+
+        var confirmedAt = _publicCloudConsent.ConfirmedAtUtc;
+        var time = confirmedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)
+            ?? "本会话";
+        return $"已授权本会话访问公网端点（{time}）。重启应用后自动失效，需要重新授权。";
+    }
 
     /// <summary>
     /// Switching tiers must not leave an address that the chosen tier rejects (a loopback address on
@@ -282,9 +407,12 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
             OnPropertyChanged(nameof(ChatApiKeyHint));
             OnPropertyChanged(nameof(EmbeddingApiKeyHint));
             IsModelConfigured = _modelConfiguration.Current.IsConfigured;
+            OnPublicCloudSelectionChanged();
             _savedSnapshot = Snapshot();
             OnPropertyChanged(nameof(HasUnsavedChanges));
-            ModelConfigStatus = "已保存模型配置，正在重启应用…";
+            ModelConfigStatus = IsPublicCloudEndpointSelected && !IsPublicCloudConsentGranted
+                ? "已保存模型配置，正在重启应用…重启后需在设置页重新授权公网访问，否则公网调用会被拒绝。"
+                : "已保存模型配置，正在重启应用…";
             RestartRequested?.Invoke();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

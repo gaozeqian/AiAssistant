@@ -9,6 +9,7 @@ namespace AiAssistant.Application.Ports;
 public sealed record UserPreferencesSnapshot(
     string? Theme,
     IReadOnlyList<string> CaptureDirectories,
+    IReadOnlyList<string> CaptureBlacklist,
     int CaptureIdleSeconds,
     int CaptureMaxFrameSeconds,
     bool WakeChimeEnabled,
@@ -35,7 +36,8 @@ public sealed record UserPreferencesData(
     int? CaptureMaxFrameSeconds = null,
     int? McpPort = null,
     bool? VoiceEnabled = null,
-    bool? TrayNoticeSeen = null);
+    bool? TrayNoticeSeen = null,
+    IReadOnlyList<string>? CaptureBlacklist = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -70,6 +72,9 @@ public interface IUserPreferencesAdmin
         int idleSeconds,
         int maxFrameSeconds,
         CancellationToken ct = default);
+
+    /// <summary>Persists the user's custom blacklist patterns; the live policy is updated by the caller.</summary>
+    Task SetCaptureBlacklistAsync(IReadOnlyList<string> patterns, CancellationToken ct = default);
 
     /// <summary>Saves the two voice switches; both apply immediately.</summary>
     Task SetVoiceSwitchesAsync(

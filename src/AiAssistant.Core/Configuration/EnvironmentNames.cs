@@ -53,6 +53,12 @@ public static class EnvironmentNames
     public const string ModelApiKey = "AIASSISTANT_MODEL_API_KEY";
     public const string ModelAllowRemote = "AIASSISTANT_MODEL_ALLOW_REMOTE";
 
+    /// <summary>
+    /// Per-process consent for non-interactive runs (CLI, unattended jobs) that cannot click the
+    /// desktop consent card. Never persisted; the desktop revoke command still wins for the session.
+    /// </summary>
+    public const string PublicCloudConsent = "AIASSISTANT_PUBLIC_CLOUD_CONSENT";
+
     // 语音
     public const string AsrEngine = "AIASSISTANT_ASR_ENGINE";
     public const string KwsScore = "AIASSISTANT_KWS_SCORE";

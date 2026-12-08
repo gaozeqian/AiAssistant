@@ -16,6 +16,9 @@ public sealed class ServiceGraphTests
             [EnvironmentNames.DataDirectory] = directory.Path,
             [EnvironmentNames.McpEnabled] = "false"
         });
+        await File.WriteAllTextAsync(
+            Path.Combine(directory.Path, "preferences.json"),
+            """{"captureBlacklist":["AcmeCRM"]}""");
 
         await using var runtime = await AppRuntime.CreateAsync();
 
@@ -43,5 +46,8 @@ public sealed class ServiceGraphTests
         // proves both option objects and the persisted store are wired.
         Assert.True(shell.Capture.Channels.IsAvailable);
         Assert.False(shell.Capture.Channels.MeetingTranscriptionEnabled);
+
+        // A saved custom blacklist seeds the live policy at startup, so it survives a restart.
+        Assert.Contains("AcmeCRM", shell.Capture.BlacklistText, StringComparison.Ordinal);
     }
 }

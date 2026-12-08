@@ -59,6 +59,7 @@ public sealed class VoiceSessionController : IVoiceSession
     private readonly IClock _clock;
     private readonly VoiceSessionOptions _options;
     private readonly ILogger<VoiceSessionController> _logger;
+    private readonly ICaptureCoordinator? _captureCoordinator;
     private readonly VoiceCommandAudioRecorder _commandAudio;
     private readonly VoiceFeedbackPlayer _feedback;
     private readonly VoiceCommandLogWriter _commandLogWriter;
@@ -86,7 +87,8 @@ public sealed class VoiceSessionController : IVoiceSession
         IClock clock,
         VoiceSessionOptions options,
         ILogger<VoiceSessionController> logger,
-        IMediaStore? commandAudioStore = null)
+        IMediaStore? commandAudioStore = null,
+        ICaptureCoordinator? captureCoordinator = null)
     {
         _audioHub = audioHub;
         _wakeWordDetector = wakeWordDetector;
@@ -97,6 +99,7 @@ public sealed class VoiceSessionController : IVoiceSession
         _clock = clock;
         _options = options;
         _logger = logger;
+        _captureCoordinator = captureCoordinator;
         _commandAudio = new VoiceCommandAudioRecorder(commandAudioStore, options, clock, logger);
         _feedback = new VoiceFeedbackPlayer(tts, playback, logger);
         _commandLogWriter = new VoiceCommandLogWriter(commandLog, clock, logger);
@@ -461,6 +464,7 @@ public sealed class VoiceSessionController : IVoiceSession
     private async Task ProcessCommandAsync(CancellationToken ct)
     {
         SetState(VoiceSessionState.Processing);
+        var pausedAtStart = _captureCoordinator?.IsPaused == true;
         float[] samples;
         lock (_sync)
         {
@@ -491,13 +495,15 @@ public sealed class VoiceSessionController : IVoiceSession
         }
 
         // Opt-in only: the post-wake command audio is encrypted before any business action runs.
-        var audioContentId = await _commandAudio.PersistAsync(samples, ct);
+        // While capture is paused, neither the audio nor the transcript is persisted; the command
+        // still executes so "恢复采集" remains usable.
+        var audioContentId = pausedAtStart ? null : await _commandAudio.PersistAsync(samples, ct);
 
         var parsed = VoiceCommandParser.Parse(transcript, _clock);
         if (parsed.Kind == VoiceCommandKind.Cancel && _pendingConfirmation is not null)
         {
             _pendingConfirmation = null;
-            await FinishAsync("已取消。", transcript, parsed, audioContentId, ct);
+            await FinishAsync("已取消。", transcript, parsed, audioContentId, ct, logAllowed: !pausedAtStart);
             return;
         }
 
@@ -507,18 +513,22 @@ public sealed class VoiceSessionController : IVoiceSession
             {
                 var sensitive = _pendingConfirmation;
                 _pendingConfirmation = null;
-                await ExecuteAndFinishAsync(sensitive, transcript, audioContentId, ct);
+                await ExecuteAndFinishAsync(sensitive, transcript, audioContentId, ct, logAllowed: !pausedAtStart);
                 return;
             }
 
-            await FinishAsync("请说“确认”执行，或说“取消”。", transcript, parsed, audioContentId, ct);
+            await FinishAsync("请说“确认”执行，或说“取消”。", transcript, parsed, audioContentId, ct, logAllowed: !pausedAtStart);
             return;
         }
 
         if (parsed.RequiresConfirmation)
         {
             _pendingConfirmation = parsed;
-            await _commandLogWriter.WriteAsync(_wakeKeyword, transcript, parsed, audioContentId, ct);
+            if (!pausedAtStart)
+            {
+                await _commandLogWriter.WriteAsync(_wakeKeyword, transcript, parsed, audioContentId, ct);
+            }
+
             SetState(VoiceSessionState.Responding);
             EmitInteraction(transcript, parsed.Feedback);
             await PlayFeedbackBoundedAsync(parsed.Feedback, ct);
@@ -526,17 +536,18 @@ public sealed class VoiceSessionController : IVoiceSession
             return;
         }
 
-        await ExecuteAndFinishAsync(parsed, transcript, audioContentId, ct);
+        await ExecuteAndFinishAsync(parsed, transcript, audioContentId, ct, logAllowed: !pausedAtStart);
     }
 
     private async Task ExecuteAndFinishAsync(
         ParsedVoiceCommand command,
         string transcript,
         string? audioContentId,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool logAllowed = true)
     {
         var outcome = await _router.ExecuteAsync(command, ct);
-        await FinishAsync(outcome.Feedback, transcript, command, audioContentId, ct);
+        await FinishAsync(outcome.Feedback, transcript, command, audioContentId, ct, logAllowed);
     }
 
     private async Task FinishAsync(
@@ -544,12 +555,13 @@ public sealed class VoiceSessionController : IVoiceSession
         string? transcript,
         ParsedVoiceCommand? command,
         string? audioContentId,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool logAllowed = true)
     {
         SetState(VoiceSessionState.Responding);
         try
         {
-            if (!string.IsNullOrWhiteSpace(transcript))
+            if (logAllowed && !string.IsNullOrWhiteSpace(transcript))
             {
                 await _commandLogWriter.WriteAsync(_wakeKeyword, transcript, command, audioContentId, ct);
             }

@@ -162,6 +162,44 @@ public sealed class EmbeddingAndBenchmarkTests
         Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
     }
 
+    [Fact]
+    public async Task EventIndexWorker_PublicCloudTier_WaitsForRuntimeConsent()
+    {
+        var item = Event("e1", "Rider", "Main.cs");
+        var events = new FakeEventRepository([item]);
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex();
+        var indexer = new EventEmbeddingIndexer(events, vectors, model);
+        var consent = new PublicCloudConsentGate();
+        var options = new EventIndexOptions
+        {
+            BatchSize = 10,
+            EmbeddingTier = ModelEndpointTier.PublicCloud,
+            IdleDelay = TimeSpan.FromMilliseconds(10),
+            BusyDelay = TimeSpan.FromMilliseconds(10),
+            ErrorDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var worker = new EventIndexWorker(
+            new FakeBacklog([item]),
+            indexer,
+            model,
+            options,
+            NullLogger<EventIndexWorker>.Instance,
+            consent);
+
+        await worker.StartAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), CancellationToken.None);
+
+        // Without this session's consent, no event text may leave for the public endpoint.
+        Assert.Empty(model.Inputs);
+        Assert.Empty(vectors.Upserts);
+
+        consent.Grant("test consent");
+        await vectors.Upserted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+    }
+
     private static ActivityEvent Event(string id, string app, string title, int minute = 0) =>
         new(
             id,

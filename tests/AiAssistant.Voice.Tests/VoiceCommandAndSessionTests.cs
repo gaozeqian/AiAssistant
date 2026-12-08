@@ -198,6 +198,32 @@ public sealed class VoiceCommandAndSessionTests
     }
 
     [Fact]
+    public async Task Session_PausedCapture_ExecutesCommandButSuppressesAudioAndLog()
+    {
+        var harness = new Harness(recordCommandAudio: true, wireCaptureCoordinator: true);
+        await harness.Coordinator.PauseAsync("test", CancellationToken.None);
+        harness.Asr.Responses.Enqueue("恢复采集");
+        await harness.Session.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => harness.Hub.SubscriberCount == 1);
+
+        harness.Hub.Publish(DetectionFrame(harness.Clock));
+        await WaitUntilAsync(() => harness.Session.State == VoiceSessionState.Listening);
+        harness.Hub.Publish(CommandFrame(harness.Clock));
+        harness.Clock.Advance(TimeSpan.FromSeconds(9));
+        harness.Hub.Publish(CommandFrame(harness.Clock));
+
+        // The command still runs (resume must be reachable by voice), but a paused session writes
+        // neither the opt-in command audio nor a transcript row.
+        await WaitUntilAsync(
+            () => !harness.Coordinator.IsPaused && harness.Session.State == VoiceSessionState.Sleeping,
+            message: () => $"state={harness.Session.State}, paused={harness.Coordinator.IsPaused}, logs={harness.Log.Records.Count}");
+        Assert.Empty(harness.Media.Writes);
+        Assert.Empty(harness.Log.Records);
+
+        await harness.Session.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task Session_CommandAudioOptIn_PersistsEncryptedWavAndLinksLog()
     {
         var harness = new Harness(recordCommandAudio: true);
@@ -432,7 +458,10 @@ public sealed class VoiceCommandAndSessionTests
         public VoiceSessionOptions Options { get; }
         public VoiceSessionController Session { get; }
 
-        public Harness(bool recordCommandAudio = false, bool withMediaStore = true)
+        public Harness(
+            bool recordCommandAudio = false,
+            bool withMediaStore = true,
+            bool wireCaptureCoordinator = false)
         {
             Options = new VoiceSessionOptions
             {
@@ -457,7 +486,8 @@ public sealed class VoiceCommandAndSessionTests
                 Clock,
                 Options,
                 NullLogger<VoiceSessionController>.Instance,
-                withMediaStore ? Media : null);
+                withMediaStore ? Media : null,
+                wireCaptureCoordinator ? Coordinator : null);
             Session.StateChanged += (_, state) => States.Add(state);
         }
     }
