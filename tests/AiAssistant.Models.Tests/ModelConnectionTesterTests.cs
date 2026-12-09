@@ -211,17 +211,25 @@ public sealed class ModelConnectionTesterTests
 
     private sealed class FakeConsentAdmin : IPublicCloudConsentAdmin
     {
+        private readonly List<PublicCloudConsentAuditEntry> _history = [];
+
         public bool IsGranted { get; private set; }
 
         public DateTimeOffset? ConfirmedAtUtc { get; private set; }
 
         public string? Confirmation { get; private set; }
 
+        public IReadOnlyList<PublicCloudConsentAuditEntry> History => _history;
+
+        public event EventHandler? Changed;
+
         public void Grant(string confirmation)
         {
             IsGranted = true;
             Confirmation = confirmation;
             ConfirmedAtUtc = new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero);
+            _history.Insert(0, new PublicCloudConsentAuditEntry(ConfirmedAtUtc.Value, true, confirmation));
+            Changed?.Invoke(this, EventArgs.Empty);
         }
 
         public void Revoke()
@@ -229,6 +237,13 @@ public sealed class ModelConnectionTesterTests
             IsGranted = false;
             Confirmation = null;
             ConfirmedAtUtc = null;
+            _history.Insert(
+                0,
+                new PublicCloudConsentAuditEntry(
+                    new DateTimeOffset(2026, 12, 8, 9, 5, 0, TimeSpan.Zero),
+                    false,
+                    "测试撤销"));
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 }

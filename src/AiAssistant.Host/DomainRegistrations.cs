@@ -199,11 +199,13 @@ internal static class DomainRegistrations
         IServiceCollection services,
         ModelsConfiguration configuration,
         string dataDirectory,
-        IClock clock)
+        IClock clock,
+        IReadOnlyList<PublicCloudConsentAuditEntry>? consentHistory = null)
     {
         var auditSink = new InMemoryModelAuditSink();
         var redactor = new SensitiveDataRedactor();
-        var consent = new PublicCloudConsentGate(clock);
+        // History is metadata about grants/revokes; the consent itself stays session-scoped.
+        var consent = new PublicCloudConsentGate(clock, consentHistory);
         // Non-interactive runs cannot click the desktop consent card. Setting this variable is a
         // deliberate, per-process consent; it is never written to preferences.
         if (string.Equals(

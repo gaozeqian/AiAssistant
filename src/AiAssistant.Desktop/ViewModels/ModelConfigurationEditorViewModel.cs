@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using AiAssistant.Application.Ports;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -81,6 +82,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         GrantPublicCloudConsentCommand = new RelayCommand(GrantPublicCloudConsent);
         RevokePublicCloudConsentCommand = new RelayCommand(RevokePublicCloudConsent);
         _publicCloudConsentStatus = BuildPublicCloudConsentStatus();
+        RefreshConsentHistory();
         _savedSnapshot = Snapshot();
     }
 
@@ -442,6 +444,20 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
 
     public IRelayCommand RevokePublicCloudConsentCommand { get; }
 
+    /// <summary>Newest-first grant/revoke trail shown under the consent card.</summary>
+    public ObservableCollection<ConsentHistoryItem> ConsentHistory { get; } = [];
+
+    public bool HasConsentHistory => ConsentHistory.Count > 0;
+
+    /// <summary>Where model requests go right now; part of the minimal local data map.</summary>
+    public string DataMapModelDestinationText => IsPublicCloudEndpointSelected
+        ? IsPublicCloudConsentGranted
+            ? "公网端点（本会话已授权）"
+            : "公网端点（未授权，调用会被拒绝）"
+        : IsIntranetEndpointSelected
+            ? "企业内网端点"
+            : "仅本机端点";
+
     private void GrantPublicCloudConsent()
     {
         if (_publicCloudConsent is null)
@@ -479,6 +495,7 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         OnPropertyChanged(nameof(IsIntranetEndpointSelected));
         OnPropertyChanged(nameof(HasPublicCloudConsentSurface));
         OnPropertyChanged(nameof(CanGrantPublicCloudConsent));
+        OnPropertyChanged(nameof(DataMapModelDestinationText));
         PublicCloudConsentStatus = BuildPublicCloudConsentStatus();
     }
 
@@ -487,7 +504,23 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
         OnPropertyChanged(nameof(IsPublicCloudConsentGranted));
         OnPropertyChanged(nameof(CanGrantPublicCloudConsent));
         OnPropertyChanged(nameof(CanRevokePublicCloudConsent));
+        OnPropertyChanged(nameof(DataMapModelDestinationText));
+        RefreshConsentHistory();
         PublicCloudConsentStatus = BuildPublicCloudConsentStatus();
+    }
+
+    private void RefreshConsentHistory()
+    {
+        ConsentHistory.Clear();
+        if (_publicCloudConsent is not null)
+        {
+            foreach (var entry in _publicCloudConsent.History)
+            {
+                ConsentHistory.Add(new ConsentHistoryItem(entry));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasConsentHistory));
     }
 
     private string BuildPublicCloudConsentStatus()

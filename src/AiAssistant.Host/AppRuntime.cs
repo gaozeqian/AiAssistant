@@ -216,7 +216,12 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton<IRebuildCheckpointStore>(new SqliteRebuildCheckpointStore(connectionFactory));
         services.AddSingleton(secretStore);
         services.AddSingleton(modelsConfiguration);
-        DomainRegistrations.RegisterReports(services, modelsConfiguration, dataDirectory, clock);
+        DomainRegistrations.RegisterReports(
+            services,
+            modelsConfiguration,
+            dataDirectory,
+            clock,
+            storedPreferences.PublicCloudConsentHistory);
         services.AddSingleton<IModelConnectionTester>(provider => new ModelConnectionTester(
             provider.GetRequiredService<IModelSecretResolver>(),
             provider.GetService<IPublicCloudConsentAdmin>(),
@@ -374,6 +379,7 @@ public sealed class AppRuntime : IAsyncDisposable
             storedPreferences.McpPort);
         var provider = services.BuildServiceProvider();
         SuppressedExceptionLog.Configure(provider.GetRequiredService<ILoggerFactory>());
+        WireConsentHistoryPersistence(provider);
         var onboardingState = storedPreferences.OnboardingState
                               ?? (storedPreferences.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted);
         return new AppRuntime(provider, dataDirectory)
@@ -381,6 +387,41 @@ public sealed class AppRuntime : IAsyncDisposable
             LinuxBackendState = linuxBackendState,
             IsOnboardingPending = onboardingState.DelaysCapture()
         };
+    }
+
+    /// <summary>
+    /// Consent changes can come from the settings page or the non-interactive environment grant.
+    /// Persisting the metadata trail here keeps both paths on one writer without letting an
+    /// already-granted session write secrets or event content into preferences.
+    /// </summary>
+    private static void WireConsentHistoryPersistence(IServiceProvider provider)
+    {
+        var consent = provider.GetRequiredService<IPublicCloudConsentAdmin>();
+        var preferences = provider.GetRequiredService<IUserPreferencesAdmin>();
+        var logger = provider.GetRequiredService<ILogger<AppRuntime>>();
+        consent.Changed += (_, _) => _ = PersistConsentHistoryAsync(consent, preferences, logger);
+        if (consent.IsGranted)
+        {
+            // The environment grant happens before the service provider exists; persist that
+            // startup event once here so the audit trail covers non-interactive runs too.
+            _ = PersistConsentHistoryAsync(consent, preferences, logger);
+        }
+    }
+
+    private static async Task PersistConsentHistoryAsync(
+        IPublicCloudConsentAdmin consent,
+        IUserPreferencesAdmin preferences,
+        ILogger logger)
+    {
+        try
+        {
+            await preferences.SetPublicCloudConsentHistoryAsync(consent.History, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Consent remains effective for this process; the next grant/revoke retries the trail.
+            logger.LogWarning(ex, "Failed to persist public-cloud consent history.");
+        }
     }
 
     private static void RegisterSearchAndLocalApi(

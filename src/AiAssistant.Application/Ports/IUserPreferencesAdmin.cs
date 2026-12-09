@@ -19,7 +19,8 @@ public sealed record UserPreferencesSnapshot(
     int McpPort,
     bool VoiceEnabled = false,
     bool TrayNoticeSeen = false,
-    OnboardingState OnboardingState = OnboardingState.NotStarted);
+    OnboardingState OnboardingState = OnboardingState.NotStarted,
+    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -39,7 +40,8 @@ public sealed record UserPreferencesData(
     bool? VoiceEnabled = null,
     bool? TrayNoticeSeen = null,
     IReadOnlyList<string>? CaptureBlacklist = null,
-    OnboardingState? OnboardingState = null);
+    OnboardingState? OnboardingState = null,
+    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -112,4 +114,9 @@ public interface IUserPreferencesAdmin
 
     /// <summary>Persists the first-run step so a restart resumes the wizard; Done/Skipped stop it.</summary>
     Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default);
+
+    /// <summary>Persists the newest-first public-cloud consent audit trail (capped by the caller).</summary>
+    Task SetPublicCloudConsentHistoryAsync(
+        IReadOnlyList<PublicCloudConsentAuditEntry> entries,
+        CancellationToken ct = default);
 }

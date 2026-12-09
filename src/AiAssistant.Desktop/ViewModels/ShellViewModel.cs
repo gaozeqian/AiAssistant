@@ -371,6 +371,28 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Tray tooltip: capture state plus the current data boundary, so pausing or switching to a
+    /// public endpoint is visible without reopening the window.
+    /// </summary>
+    public string TrayStatusText
+    {
+        get
+        {
+            if (Capture.IsPaused)
+            {
+                return "时光 · 已暂停采集";
+            }
+
+            const string prefix = "数据边界：";
+            var boundary = DataBoundaryStatus;
+            var destination = boundary.StartsWith(prefix, StringComparison.Ordinal)
+                ? boundary[prefix.Length..]
+                : boundary;
+            return $"时光 · 正在采集（{destination}）";
+        }
+    }
+
+    /// <summary>
     /// True until the user has acknowledged that closing the window keeps capture running in the
     /// tray. A fresh install has no preferences file, so it also doubles as the first-run signal
     /// the host uses to show the window instead of starting tray-only.
@@ -629,6 +651,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     {
         CaptureStatus = Capture.CaptureStateText;
         OnPropertyChanged(nameof(DataBoundaryStatus));
+        OnPropertyChanged(nameof(TrayStatusText));
     }
 
     private void OnReportJobsChanged(object? sender, EventArgs e) =>
@@ -684,6 +707,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(DataBoundaryStatus));
+        OnPropertyChanged(nameof(TrayStatusText));
     }
 
     private void OnTimelineRequested(object? sender, EventArgs e) => RunOnUiThread(ShowTimeline);

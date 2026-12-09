@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using AiAssistant.Core.Configuration;
 using AiAssistant.Desktop.ViewModels;
@@ -16,6 +17,8 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
 {
     private readonly DesktopLaunchContext _context;
     private TrayIcon? _trayIcon;
+    private NativeMenuItem? _trayPauseMenuItem;
+    private ShellViewModel? _shell;
     private SingleInstance? _singleInstance;
 
     public ShellApp(DesktopLaunchContext context)
@@ -266,11 +269,12 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 window.ShowFromTray();
             })
         });
-        menu.Items.Add(new NativeMenuItem
+        _trayPauseMenuItem = new NativeMenuItem
         {
-            Header = "暂停 / 恢复采集",
+            Header = shell.Capture.IsPaused ? "恢复采集" : "暂停采集",
             Command = shell.Capture.TogglePauseCommand
-        });
+        };
+        menu.Items.Add(_trayPauseMenuItem);
         menu.Items.Add(new NativeMenuItem
         {
             Header = "立即快照",
@@ -308,16 +312,48 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         _trayIcon = new TrayIcon
         {
             Icon = icon,
-            ToolTipText = "时光 · 本机活动追踪",
+            ToolTipText = shell.TrayStatusText,
             Menu = menu,
             IsVisible = true,
             Command = new RelayCommand(window.ShowFromTray)
         };
         TrayIcon.SetIcons(this, [_trayIcon]);
+        _shell = shell;
+        _shell.PropertyChanged += OnShellPropertyChanged;
+    }
+
+    private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(ShellViewModel.CaptureStatus) or nameof(ShellViewModel.DataBoundaryStatus)))
+        {
+            return;
+        }
+
+        if (_shell is null)
+        {
+            return;
+        }
+
+        if (_trayIcon is not null)
+        {
+            _trayIcon.ToolTipText = _shell.TrayStatusText;
+        }
+
+        if (_trayPauseMenuItem is not null)
+        {
+            _trayPauseMenuItem.Header = _shell.Capture.IsPaused ? "恢复采集" : "暂停采集";
+        }
     }
 
     public void Dispose()
     {
+        if (_shell is not null)
+        {
+            _shell.PropertyChanged -= OnShellPropertyChanged;
+            _shell = null;
+        }
+
+        _trayPauseMenuItem = null;
         _trayIcon?.Dispose();
         _trayIcon = null;
         _singleInstance?.Dispose();

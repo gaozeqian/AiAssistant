@@ -1049,5 +1049,13 @@ public sealed partial class DesktopViewModelTests
             Current = Current with { McpPort = port };
             return Task.CompletedTask;
         }
+
+        public Task SetPublicCloudConsentHistoryAsync(
+            IReadOnlyList<PublicCloudConsentAuditEntry> entries,
+            CancellationToken ct = default)
+        {
+            Current = Current with { PublicCloudConsentHistory = entries };
+            return Task.CompletedTask;
+        }
     }
 }

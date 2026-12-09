@@ -1,6 +1,6 @@
 # 配置
 
-> **状态**：living ｜ **最后更新**：2026-12-08 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
+> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
 
 本文件是数据目录、`models.json` 与默认值的唯一权威；环境变量见 [environment-variables.md](environment-variables.md)，命令行见 [cli.md](cli.md)。
 
@@ -16,7 +16,7 @@
 
 ### 桌面偏好
 
-`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口与首启向导进度（`onboardingState`：`NotStarted` / `Permissions` / `Model` / `Privacy` / `Done` / `Skipped`）。语音命令开关为 `true` 时应用启动即进入待唤醒状态，不需要每次重启后手动开启。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
+`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口、首启向导进度（`onboardingState`：`NotStarted` / `Permissions` / `Model` / `Privacy` / `Done` / `Skipped`）与公网授权审计历史（`publicCloudConsentHistory`：时间、授予/撤销、说明，仅元数据）。授权本身仍按会话生效，历史不会让下次启动自动获得授权。语音命令开关为 `true` 时应用启动即进入待唤醒状态，不需要每次重启后手动开启。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
 
 ## 2. 加密与保留
 
