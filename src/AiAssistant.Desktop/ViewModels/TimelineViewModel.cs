@@ -67,6 +67,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         MergeSelectedEventCommand = new AsyncRelayCommand(MergeSelectedEventAsync, CanMergeSelectedEvent);
         UndoMergeCommand = new AsyncRelayCommand(UndoMergeAsync, () => CanUndoMerge && !IsMutating);
         ExcludeSelectedAppCommand = new AsyncRelayCommand(ExcludeSelectedAppAsync, CanMutateSelectedEvent);
+        ToggleMeetingMarkerCommand = new AsyncRelayCommand(ToggleMeetingMarkerAsync, () => CanToggleMeetingMarker);
         OpenReportsCommand = new RelayCommand(() => ReportRefreshRequested?.Invoke(this, EventArgs.Empty));
         AppFilterOptions.Add(AppFilterOption.All);
         SourceFilterOptions.Add(SourceFilterOption.All);
@@ -106,6 +107,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand UndoMergeCommand { get; }
 
     public IAsyncRelayCommand ExcludeSelectedAppCommand { get; }
+
+    public IAsyncRelayCommand ToggleMeetingMarkerCommand { get; }
 
     public IRelayCommand OpenReportsCommand { get; }
 
@@ -196,6 +199,14 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
     public string MergeButtonText => IsMergeArmed ? "确认合并相邻记录" : "合并相邻记录";
 
+    public bool ShowMeetingMarkerButton => SelectedEvent is { CanBeMeetingAnchor: true };
+
+    public bool CanToggleMeetingMarker => ShowMeetingMarkerButton && !IsMutating;
+
+    public string MeetingMarkerButtonText => SelectedEvent?.IsMeetingMarked == true
+        ? "取消会议标记"
+        : "标记为会议";
+
     public bool CanUndoDelete => _undoEventId is not null;
 
     public string UndoDeleteText => _undoEventLabel is null
@@ -266,6 +277,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(HasSelectedEvent));
                 OnPropertyChanged(nameof(ShowSelectionHint));
                 OnPropertyChanged(nameof(HasNoMedia));
+                OnPropertyChanged(nameof(ShowMeetingMarkerButton));
+                OnPropertyChanged(nameof(CanToggleMeetingMarker));
+                OnPropertyChanged(nameof(MeetingMarkerButtonText));
                 NotifyMutationCommands();
                 _ = LoadPreviewSafelyAsync(value);
             }
@@ -779,7 +793,45 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(UndoDeleteText));
         OnPropertyChanged(nameof(CanUndoMerge));
         OnPropertyChanged(nameof(UndoMergeText));
+        ToggleMeetingMarkerCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(ShowMeetingMarkerButton));
+        OnPropertyChanged(nameof(CanToggleMeetingMarker));
+        OnPropertyChanged(nameof(MeetingMarkerButtonText));
         MergeSelectedEventCommand.NotifyCanExecuteChanged();
+    }
+
+    private async Task ToggleMeetingMarkerAsync()
+    {
+        if (SelectedEvent is not { CanBeMeetingAnchor: true } item || IsMutating)
+        {
+            return;
+        }
+
+        var marked = !item.IsMeetingMarked;
+        IsMutating = true;
+        try
+        {
+            if (!await _timeline.SetMeetingMarkerAsync(item.Event.Id, marked, _disposeCts.Token))
+            {
+                StatusMessage = "该记录已不存在，无法修改会议标记。";
+                return;
+            }
+
+            item.SetMeetingMarked(marked);
+            StatusMessage = marked
+                ? "已标记为会议；到「会议」页刷新即可查看片段并生成摘要。"
+                : "已取消会议标记；自动识别仍可能根据窗口规则保留该片段。";
+            OnPropertyChanged(nameof(MeetingMarkerButtonText));
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "会议标记保存失败，请检查本地存储权限。";
+            StatusMessage = "会议标记失败";
+        }
+        finally
+        {
+            IsMutating = false;
+        }
     }
 
     private async Task DeleteSelectedEventAsync()

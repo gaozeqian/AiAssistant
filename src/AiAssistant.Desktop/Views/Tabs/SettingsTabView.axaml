@@ -46,6 +46,10 @@
                     Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
                     CommandParameter="7" Margin="0,0,8,8"
                     automation:AutomationProperties.Name="打开本地诊断" />
+            <Button Classes="secondary" Content="会议"
+                    Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
+                    CommandParameter="8" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="打开会议页" />
           </WrapPanel>
         </StackPanel>
       </Border>

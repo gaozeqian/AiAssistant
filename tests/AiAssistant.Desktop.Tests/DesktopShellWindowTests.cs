@@ -97,12 +97,12 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabItem>().Count() == 8);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabItem>().Count() == 9);
 
         var tabs = window.GetVisualDescendants().OfType<TabItem>().ToArray();
-        Assert.Equal(8, tabs.Length);
+        Assert.Equal(9, tabs.Length);
         Assert.Equal(
-            new[] { "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断" },
+            new[] { "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断", "会议" },
             tabs.Select(tab => AutomationProperties.GetName(tab)).ToArray());
         Assert.All(tabs, tab =>
         {
@@ -236,7 +236,9 @@ public sealed partial class DesktopViewModelTests
 
     private static ShellViewModel CreateShell() => CreateShell(out _);
 
-    private static ShellViewModel CreateShell(out DataManagementViewModel data)
+    private static ShellViewModel CreateShell(MeetingsViewModel? meetings) => CreateShell(out _, meetings);
+
+    private static ShellViewModel CreateShell(out DataManagementViewModel data, MeetingsViewModel? meetings = null)
     {
         var repository = new InMemoryEventRepository();
         var mediaStore = new FakeMediaStore();
@@ -260,7 +262,8 @@ public sealed partial class DesktopViewModelTests
             voice: null,
             voiceNavigation: null,
             search: null,
-            data: data);
+            data: data,
+            meetings: meetings);
     }
 
     // xunit.v3 下每次 StartNew + Dispose 会话会因 Dispatcher 停止等待而挂起；

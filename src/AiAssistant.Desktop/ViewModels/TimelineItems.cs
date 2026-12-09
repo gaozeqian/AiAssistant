@@ -65,6 +65,14 @@ public sealed class TimelineEventItem(ActivityEvent activityEvent)
 
     public bool IsMerged => Event.Metadata.ContainsKey(EventMergeMetadata.VersionKey);
 
+    /// <summary>An automatic meeting anchor only makes sense for window/browser/transcript rows.</summary>
+    public bool CanBeMeetingAnchor =>
+        Event.Source is SourceKind.WindowActivity or SourceKind.BrowserTab or SourceKind.MicrophoneAudio;
+
+    public bool IsMeetingMarked { get; private set; } = MeetingMetadata.IsManual(activityEvent.Metadata);
+
+    public void SetMeetingMarked(bool marked) => IsMeetingMarked = marked;
+
     /// <summary>Explains where the original evidence went; shown only on derived merge rows.</summary>
     public string? MergeInfoText => !IsMerged
         ? null

@@ -38,7 +38,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         SearchViewModel? search = null,
         DataManagementViewModel? data = null,
         IUserPreferencesAdmin? preferences = null,
-        OnboardingViewModel? onboarding = null)
+        OnboardingViewModel? onboarding = null,
+        MeetingsViewModel? meetings = null)
     {
         _preferences = preferences;
         Onboarding = onboarding;
@@ -49,6 +50,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Voice = voice;
         Search = search;
         Data = data;
+        Meetings = meetings;
         _voiceNavigation = voiceNavigation;
         SelectSectionCommand = new RelayCommand<string>(SelectSection);
         ShowSearchCommand = new RelayCommand(ShowSearch);
@@ -94,6 +96,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Search.NavigationRequested += OnEvidenceNavigationRequested;
         }
 
+        if (Meetings is not null)
+        {
+            Meetings.EvidenceNavigationRequested += OnEvidenceNavigationRequested;
+        }
+
         Diagnostics.ModelConfig.RestartRequested += OnRestartRequested;
         Diagnostics.ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
         Diagnostics.PropertyChanged += OnDiagnosticsPropertyChanged;
@@ -125,6 +132,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public SearchViewModel? Search { get; }
 
     public DataManagementViewModel? Data { get; }
+
+    public MeetingsViewModel? Meetings { get; }
 
     public OnboardingViewModel? Onboarding { get; }
 
@@ -289,7 +298,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public bool IsSectionSwitchWarningVisible => _sectionSwitchWarning.Length > 0;
 
     private static readonly string[] SectionNames =
-        ["时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断"];
+        ["时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断", "会议"];
 
     private IUnsavedChangesSource? UnsavedSourceFor(int section) => section switch
     {
@@ -528,6 +537,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         {
             await Voice.InitializeAsync();
         }
+
+        if (Meetings is not null)
+        {
+            await Meetings.InitializeAsync();
+        }
     }
 
     public void ShowTimeline() => NavigateTo(ShellSection.Timeline);
@@ -565,8 +579,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void SelectSection(string? value)
     {
+        var lastSection = Meetings is null ? ShellSection.Diagnostics : ShellSection.Meetings;
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) &&
-            index >= ShellSection.Timeline && index <= ShellSection.Diagnostics)
+            index >= ShellSection.Timeline && index <= lastSection)
         {
             SelectedSectionIndex = index;
         }
@@ -581,6 +596,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 break;
             case ShellSection.Reports:
                 await Reports.RefreshCommand.ExecuteAsync(null);
+                break;
+            case ShellSection.Meetings when Meetings is not null:
+                await Meetings.RefreshCommand.ExecuteAsync(null);
                 break;
             default:
                 await Timeline.RefreshCommand.ExecuteAsync(null);
@@ -612,6 +630,12 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         {
             Search.NavigationRequested -= OnEvidenceNavigationRequested;
             Search.Dispose();
+        }
+
+        if (Meetings is not null)
+        {
+            Meetings.EvidenceNavigationRequested -= OnEvidenceNavigationRequested;
+            Meetings.Dispose();
         }
 
         if (_platformSettings is not null)

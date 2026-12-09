@@ -21,4 +21,7 @@ public static class ShellSection
     public const int Settings = 6;
 
     public const int Diagnostics = 7;
+
+    /// <summary>Meeting review stays after diagnostics so existing Ctrl+1..8 deep links keep their meaning.</summary>
+    public const int Meetings = 8;
 }

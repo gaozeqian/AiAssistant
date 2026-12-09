@@ -19,7 +19,7 @@
   </Window.Styles>
 
   <!--
-    Ctrl+D1..D7 与无障碍播报的 Ctrl+1..7 是同一个物理按键（Avalonia 的 KeyGesture 只接受 D1..D9
+    Ctrl+D1..D9 与无障碍播报的 Ctrl+1..9 是同一个物理按键（Avalonia 的 KeyGesture 只接受 D1..D9
     写法）；播报用用户习惯的写法，绑定用框架能解析的写法。
   -->
   <Window.KeyBindings>
@@ -31,6 +31,7 @@
     <KeyBinding Gesture="Ctrl+D6" Command="{Binding SelectSectionCommand}" CommandParameter="5" />
     <KeyBinding Gesture="Ctrl+D7" Command="{Binding SelectSectionCommand}" CommandParameter="6" />
     <KeyBinding Gesture="Ctrl+D8" Command="{Binding SelectSectionCommand}" CommandParameter="7" />
+    <KeyBinding Gesture="Ctrl+D9" Command="{Binding SelectSectionCommand}" CommandParameter="8" />
     <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F5" Command="{Binding RefreshCurrentCommand}" />
     <KeyBinding Gesture="F1" Command="{Binding ToggleShortcutHelpCommand}" />
@@ -169,6 +170,10 @@
         <TabItem Header="本地诊断" automation:AutomationProperties.Name="本地诊断" automation:AutomationProperties.AcceleratorKey="Ctrl+8">
           <tabs:DiagnosticsTabView />
         </TabItem>
+        <!-- 会议放在最后：不挤占既有 Ctrl+1..8 的肌肉记忆。 -->
+        <TabItem Header="会议" automation:AutomationProperties.Name="会议" automation:AutomationProperties.AcceleratorKey="Ctrl+9">
+          <tabs:MeetingsTabView />
+        </TabItem>
       </TabControl>
     </Grid>
 
@@ -193,7 +198,7 @@
             </Grid>
 
             <Grid ColumnDefinitions="120,*"
-                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                   RowSpacing="{DynamicResource SpacingSm}" ColumnSpacing="{DynamicResource SpacingMd}">
               <TextBlock Text="Ctrl+1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Column="1" Text="时间线" />
@@ -211,14 +216,16 @@
               <TextBlock Grid.Row="6" Grid.Column="1" Text="设置" />
               <TextBlock Grid.Row="7" Text="Ctrl+8" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="7" Grid.Column="1" Text="本地诊断" />
-              <TextBlock Grid.Row="8" Text="Ctrl+F" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="8" Grid.Column="1" Text="跳到检索并聚焦输入框" />
-              <TextBlock Grid.Row="9" Text="F5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="9" Grid.Column="1" Text="刷新当前页" />
-              <TextBlock Grid.Row="10" Text="F1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="10" Grid.Column="1" Text="显示 / 关闭本帮助" />
-              <TextBlock Grid.Row="11" Text="Esc" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="11" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
+              <TextBlock Grid.Row="8" Text="Ctrl+9" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="8" Grid.Column="1" Text="会议" />
+              <TextBlock Grid.Row="9" Text="Ctrl+F" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="9" Grid.Column="1" Text="跳到检索并聚焦输入框" />
+              <TextBlock Grid.Row="10" Text="F5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="10" Grid.Column="1" Text="刷新当前页" />
+              <TextBlock Grid.Row="11" Text="F1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="11" Grid.Column="1" Text="显示 / 关闭本帮助" />
+              <TextBlock Grid.Row="12" Text="Esc" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="12" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
             </Grid>
           </StackPanel>
         </ScrollViewer>
