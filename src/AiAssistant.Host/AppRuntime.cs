@@ -185,6 +185,7 @@ public sealed class AppRuntime : IAsyncDisposable
             builder.AddProvider(structuredLogProvider);
         });
         services.AddSingleton<IClock>(clock);
+        services.AddSingleton<IRuntimeResourceProbe>(new SystemRuntimeResourceProbe(dataDirectory, clock));
         services.AddSingleton<IDesktopNotificationService, Desktop.DesktopNotificationService>();
         services.AddSingleton(options);
         services.AddSingleton<IDiagnosticLogReader>(structuredLogProvider);
@@ -760,7 +761,8 @@ public sealed class AppRuntime : IAsyncDisposable
             CreateRuntimeDiagnosticsSummary(),
             _services.GetRequiredService<IPublicCloudConsentAdmin>(),
             _services.GetRequiredService<IModelConnectionTester>(),
-            _services.GetService<IVectorRebuildProgressSource>());
+            _services.GetService<IVectorRebuildProgressSource>(),
+            _services.GetService<IRuntimeResourceProbe>());
         var onboarding = new OnboardingViewModel(
             preferences,
             _services.GetService<ICapabilityProvider>(),

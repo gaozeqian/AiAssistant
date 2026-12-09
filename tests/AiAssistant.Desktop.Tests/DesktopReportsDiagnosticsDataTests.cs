@@ -1419,6 +1419,31 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public Task Diagnostics_ShowsRuntimeResourceSample() => RunInHeadlessSession(async () =>
+    {
+        var probe = new FakeRuntimeResourceProbe(new RuntimeResourceSnapshot(
+            CpuPercent: 12.5,
+            WorkingSetBytes: 256L * 1024 * 1024,
+            DataDirectoryBytes: 1024L * 1024 * 1024,
+            DataDirectoryGrowthBytes: 2L * 1024 * 1024,
+            DiskFreeBytes: 50L * 1024 * 1024 * 1024,
+            SampledAtUtc: DateTimeOffset.UtcNow));
+        using var viewModel = new DiagnosticsViewModel(
+            new DiagnosticsUseCase(
+                new ActionCapabilityProvider(),
+                new FakeMaintenanceService(),
+                new FakeCaptureCoordinator(),
+                new TwentyJobsQueue()),
+            resourceProbe: probe);
+
+        await WaitUntilAsync(() => viewModel.HasRuntimeResource);
+
+        Assert.Contains("CPU 12.5%", viewModel.RuntimeResourceText, StringComparison.Ordinal);
+        Assert.Contains("内存 256.0 MB", viewModel.RuntimeResourceText, StringComparison.Ordinal);
+        Assert.Contains("磁盘剩余 50.00 GB", viewModel.RuntimeResourceText, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task Diagnostics_ShowsVectorRebuildProgress() => RunInHeadlessSession(async () =>
     {
         var progress = new FakeVectorRebuildProgressSource();
@@ -1540,6 +1565,12 @@ public sealed partial class DesktopViewModelTests
         public event EventHandler<ReportProgress>? ProgressChanged;
 
         public void Raise(ReportProgress progress) => ProgressChanged?.Invoke(this, progress);
+    }
+
+    private sealed class FakeRuntimeResourceProbe(RuntimeResourceSnapshot sample) : IRuntimeResourceProbe
+    {
+        public Task<RuntimeResourceSnapshot> SampleAsync(CancellationToken ct = default) =>
+            Task.FromResult(sample);
     }
 
     private sealed class FakeVectorRebuildProgressSource : IVectorRebuildProgressSource

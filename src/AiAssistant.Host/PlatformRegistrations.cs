@@ -101,6 +101,7 @@ internal static class PlatformRegistrations
         var autoStart = new LaunchAgentAutoStartService(executablePath);
 
         services.AddSingleton(helperOptions);
+        services.AddSingleton<IInputIdleProbe, MacInputIdleProbe>();
         services.AddSingleton<IMacHelperSupervisor>(provider => new MacHelperSupervisor(
             launcher,
             helperOptions,
@@ -159,6 +160,7 @@ internal static class PlatformRegistrations
         var autoStart = new XdgAutoStartService(executablePath);
 
         services.AddSingleton(backendState);
+        services.AddSingleton<IInputIdleProbe>(new LinuxInputIdleProbe(backendState));
         services.AddSingleton<IXdgPortalClient, TmdsXdgPortalClient>();
         services.AddSingleton<IPortalRestoreTokenStore>(
             new ProtectedPortalRestoreTokenStore(Path.Combine(options.DataDirectory, "portal"), keyStore));

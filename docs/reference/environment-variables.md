@@ -67,7 +67,7 @@
 | `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` | 无障碍文本稳定时仍保证截一帧的最大间隔（10–3600） | `90` | 隐私与控制 → 文件采集与节奏（即时生效） |
 
 > 关闭 `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` 会让每个窗口心跳都落一张截图，磁盘与 CPU 占用回到 0.1.10 的水平，仅建议排障时使用。
-> 键鼠空闲判定当前由 Windows `GetLastInputInfo` 提供；macOS / Linux 没有等价的免依赖探针，改用“无障碍文本在最大间隔内未变化”来近似停顿，因此这两个平台的抑制更保守。
+> 键鼠空闲判定：Windows 用 `GetLastInputInfo`，macOS 用 CoreGraphics `CGEventSourceSecondsSinceLastEventType`，Linux X11 用 XScreenSaver 扩展；macOS 与 X11 只读取“距上次输入的时间”，不接触按键内容。Wayland 不向应用暴露全局输入时间，该平台继续用“无障碍文本在最大间隔内未变化”近似停顿，抑制更保守。
 
 ## 浏览器标签页采集
 

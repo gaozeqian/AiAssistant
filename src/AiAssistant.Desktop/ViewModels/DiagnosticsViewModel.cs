@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
@@ -58,6 +59,10 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     private string _vectorRebuildStatus = string.Empty;
     private bool _hasVectorRebuildStatus;
     private readonly IVectorRebuildProgressSource? _vectorRebuild;
+    private readonly IRuntimeResourceProbe? _resourceProbe;
+    private CancellationTokenSource? _resourceCts = new();
+    private string _runtimeResourceText = "正在采样本机资源…";
+    private bool _hasRuntimeResource;
     private bool _isLoading;
 
     public DiagnosticsViewModel(
@@ -70,9 +75,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         RuntimeDiagnosticsSummary? runtimeStatus = null,
         IPublicCloudConsentAdmin? publicCloudConsent = null,
         IModelConnectionTester? connectionTester = null,
-        IVectorRebuildProgressSource? vectorRebuildProgress = null)
+        IVectorRebuildProgressSource? vectorRebuildProgress = null,
+        IRuntimeResourceProbe? resourceProbe = null)
     {
         _vectorRebuild = vectorRebuildProgress;
+        _resourceProbe = resourceProbe;
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
         _mcp = mcp;
@@ -110,6 +117,10 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         }
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
         RecentJobs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasFailedJobs));
+        if (_resourceProbe is not null && _resourceCts is { } resourceCts)
+        {
+            _ = RunResourceSamplingAsync(resourceCts.Token);
+        }
     }
 
     /// <summary>Read-only startup facts; null when the host did not wire them (headless tests).</summary>
@@ -151,6 +162,91 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     {
         get => _hasVectorRebuildStatus;
         private set => SetProperty(ref _hasVectorRebuildStatus, value);
+    }
+
+    /// <summary>Real CPU/RSS/data/disk sample, refreshed every five seconds while diagnostics is open.</summary>
+    public string RuntimeResourceText
+    {
+        get => _runtimeResourceText;
+        private set => SetProperty(ref _runtimeResourceText, value);
+    }
+
+    public bool HasRuntimeResource
+    {
+        get => _hasRuntimeResource;
+        private set => SetProperty(ref _hasRuntimeResource, value);
+    }
+
+    private async Task RunResourceSamplingAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            do
+            {
+                try
+                {
+                    var sample = await _resourceProbe!.SampleAsync(ct);
+                    ApplyResourceSample(sample);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    RuntimeResourceText = "资源采样暂时不可用；其他诊断项不受影响。";
+                    HasRuntimeResource = true;
+                    SuppressedExceptionLog.Trace("Desktop.DiagnosticsViewModel.ResourceSample", ex);
+                }
+            }
+            while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException ex)
+        {
+            SuppressedExceptionLog.Trace("Desktop.DiagnosticsViewModel.ResourceSampling", ex);
+        }
+    }
+
+    private void ApplyResourceSample(RuntimeResourceSnapshot sample)
+    {
+        void Apply()
+        {
+            RuntimeResourceText =
+                $"CPU {sample.CpuPercent:F1}% · 内存 {FormatBytes(sample.WorkingSetBytes)} · " +
+                $"数据 {FormatBytes(sample.DataDirectoryBytes)}（本次 +{FormatBytes(sample.DataDirectoryGrowthBytes)}） · " +
+                $"磁盘剩余 {FormatBytes(sample.DiskFreeBytes)}";
+            HasRuntimeResource = true;
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(Apply);
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return $"{bytes} B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return $"{bytes / 1024d:F0} KB";
+        }
+
+        if (bytes < 1024L * 1024 * 1024)
+        {
+            return $"{bytes / (1024d * 1024):F1} MB";
+        }
+
+        return $"{bytes / (1024d * 1024 * 1024):F2} GB";
     }
 
     public IAsyncRelayCommand RefreshCommand { get; }
@@ -779,6 +875,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         _modelProbePollCts?.Cancel();
         _modelProbePollCts?.Dispose();
         _modelProbePollCts = null;
+        if (_resourceCts is { } resourceCts)
+        {
+            _resourceCts = null;
+            resourceCts.Cancel();
+            resourceCts.Dispose();
+        }
+
         _progressPulse.Dispose();
     }
 }
