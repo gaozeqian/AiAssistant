@@ -29,6 +29,7 @@ public sealed class EventIndexWorker : IAsyncDisposable
     private readonly IModelGateway _model;
     private readonly EventIndexOptions _options;
     private readonly IPublicCloudConsentAdmin? _publicCloudConsent;
+    private readonly IRebuildCheckpointStore? _checkpointStore;
     private readonly ILogger<EventIndexWorker> _logger;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _workerTask;
@@ -40,7 +41,8 @@ public sealed class EventIndexWorker : IAsyncDisposable
         IModelGateway model,
         EventIndexOptions options,
         ILogger<EventIndexWorker> logger,
-        IPublicCloudConsentAdmin? publicCloudConsent = null)
+        IPublicCloudConsentAdmin? publicCloudConsent = null,
+        IRebuildCheckpointStore? checkpointStore = null)
     {
         ArgumentNullException.ThrowIfNull(backlog);
         ArgumentNullException.ThrowIfNull(indexer);
@@ -53,6 +55,7 @@ public sealed class EventIndexWorker : IAsyncDisposable
         _options = options;
         _logger = logger;
         _publicCloudConsent = publicCloudConsent;
+        _checkpointStore = checkpointStore;
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -93,6 +96,17 @@ public sealed class EventIndexWorker : IAsyncDisposable
         _options.EmbeddingTier != ModelEndpointTier.PublicCloud ||
         _publicCloudConsent?.IsGranted == true;
 
+    private async Task<bool> HasPendingRebuildAsync(CancellationToken ct)
+    {
+        if (_checkpointStore is null)
+        {
+            return false;
+        }
+
+        return await _checkpointStore.GetAsync(VectorIndexNames.Primary, ct) is not null ||
+               await _checkpointStore.GetAsync(VectorIndexNames.Staging, ct) is not null;
+    }
+
     private async Task RunAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -102,6 +116,16 @@ public sealed class EventIndexWorker : IAsyncDisposable
                 if (!_model.Capability.IsOperational || !IsEmbeddingTierAuthorized())
                 {
                     await Task.Delay(_options.IdleDelay, ct);
+                    continue;
+                }
+
+                // A previous run may have been interrupted mid-rebuild. Resume before consuming
+                // the backlog, otherwise the unfinished checkpoint would keep re-embedding only
+                // the newest slice while older pending events wait behind it.
+                var resumed = await _indexer.ResumePendingRebuildAsync(ct);
+                if (resumed > 0 || await HasPendingRebuildAsync(ct))
+                {
+                    await Task.Delay(_options.BusyDelay, ct);
                     continue;
                 }
 

@@ -307,6 +307,53 @@ public sealed class N3SearchIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task StagedRebuild_KeepsLiveVectorsUntilSwap_ThenServesTheNewModel()
+    {
+        var fixture = await CreateFixtureAsync("staged-rebuild");
+        var date = new DateOnly(2026, 12, 9);
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_old", "2026-12-09", "Rider", "迁移方案", "迁移方案"),
+            Event("evt_new", "2026-12-09", "Chrome", "周会", "周会")
+        ], CancellationToken.None);
+
+        using var vectors = new HybridSqliteVectorIndex(fixture.Factory);
+        var previous = new VectorModelDescriptor("previous-model", "1.0", 4);
+        await vectors.UpsertAsync("evt_old", new float[] { 1.0f, 0.0f, 0.0f, 0.0f }, previous, CancellationToken.None);
+        await vectors.UpsertAsync("evt_new", new float[] { 0.9f, 0.1f, 0.0f, 0.0f }, previous, CancellationToken.None);
+
+        var target = new VectorModelDescriptor("target-model", "1.0", 3);
+        await vectors.BeginStagedRebuildAsync(target, CancellationToken.None);
+        await vectors.UpsertStagedAsync("evt_old", new float[] { 1.0f, 0.0f, 0.0f }, target, CancellationToken.None);
+        await vectors.UpsertStagedAsync("evt_new", new float[] { 0.0f, 1.0f, 0.0f }, target, CancellationToken.None);
+
+        // The target model differs from the live one; mixing spaces would produce wrong
+        // neighbors, so vector recall stays off until the atomic swap.
+        Assert.Empty(await vectors.SearchAsync(
+            new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
+            topK: 2,
+            CancellationToken.None));
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors"));
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors_staging"));
+
+        await vectors.CommitStagedRebuildAsync(CancellationToken.None);
+
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors"));
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors_staging"));
+        var metadata = await vectors.GetMetadataAsync(CancellationToken.None);
+        Assert.Equal("target-model", metadata.ActiveModel?.ModelId);
+        Assert.Equal(3, metadata.ActiveModel?.Dimensions);
+
+        var hits = await vectors.SearchAsync(
+            new float[] { 1.0f, 0.0f, 0.0f },
+            topK: 2,
+            new VectorSearchFilter(date, date),
+            CancellationToken.None);
+        Assert.Equal(2, hits.Count);
+        Assert.Equal("evt_old", hits[0].EventId);
+    }
+
+    [Fact]
     public async Task Migration_AdvancesSchemaToFullTextAndVectorMetadataVersion()
     {
         var fixture = await CreateFixtureAsync("schema");

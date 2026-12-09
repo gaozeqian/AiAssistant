@@ -13,7 +13,8 @@ namespace AiAssistant.Storage.Vectors;
 /// Isolated IVectorIndex implementation supporting SQLite3MC + sqlite-vec (vec0) joint execution
 /// with guaranteed encrypted-table SIMD cosine similarity persistence and full index rebuild (ADR-0004).
 /// </summary>
-public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory connectionFactory) : IVectorIndex, IDisposable
+public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory connectionFactory)
+    : IVectorIndex, IStagedVectorIndex, IDisposable
 {
     private const string PrimaryIndexName = VectorIndexNames.Primary;
 
@@ -69,8 +70,21 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             (existingModel.Dimensions != model.Dimensions ||
              !string.Equals(existingModel.ModelId, model.ModelId, StringComparison.Ordinal)))
         {
-            throw new StorageIntegrityException(
-                $"Vector index is configured for '{existingModel.ModelId}' ({existingModel.Dimensions}d). Call RebuildAsync before writing '{model.ModelId}' ({model.Dimensions}d) vectors.");
+            // An empty index carries no vectors that could be misread, so a model switch is safe
+            // (for example after the user purged every event and then changed the embedding model).
+            long existingCount;
+            await using (var countCmd = conn.CreateCommand())
+            {
+                countCmd.Transaction = tx;
+                countCmd.CommandText = "SELECT count(*) FROM event_vectors;";
+                existingCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+            }
+
+            if (existingCount > 0)
+            {
+                throw new StorageIntegrityException(
+                    $"Vector index is configured for '{existingModel.ModelId}' ({existingModel.Dimensions}d). Call RebuildAsync before writing '{model.ModelId}' ({model.Dimensions}d) vectors.");
+            }
         }
 
         await UpsertModelMetaAsync(conn, tx, model, connectionFactory.VectorBackendDiagnostic, ct);
@@ -111,6 +125,14 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         var activeModel = await ReadActiveModelAsync(conn, ct);
         if (activeModel is null)
+        {
+            return [];
+        }
+
+        // A staged rebuild targets a different model. Until its atomic swap, returning live
+        // vectors would mix spaces and produce confidently wrong neighbors; degrade to keyword.
+        var stagingModel = await ReadModelAsync(conn, VectorIndexNames.Staging, tx: null, ct);
+        if (stagingModel is not null && !Matches(activeModel, stagingModel))
         {
             return [];
         }
@@ -485,6 +507,133 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await tx.CommitAsync(ct);
     }
 
+    public async Task BeginStagedRebuildAsync(VectorModelDescriptor targetModel, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(targetModel);
+        await using var conn = await connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        await using (var createCmd = conn.CreateCommand())
+        {
+            createCmd.Transaction = tx;
+            createCmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS event_vectors_staging (
+                    event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+                    embedding_blob BLOB NOT NULL,
+                    norm REAL NOT NULL
+                );
+                DELETE FROM event_vectors_staging;
+                """;
+            await createCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await UpsertModelMetaAsync(
+            conn,
+            tx,
+            VectorIndexNames.Staging,
+            targetModel,
+            connectionFactory.VectorBackendDiagnostic,
+            ct);
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task UpsertStagedAsync(
+        string eventId,
+        ReadOnlyMemory<float> embedding,
+        VectorModelDescriptor model,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        ArgumentNullException.ThrowIfNull(model);
+        if (embedding.Length != model.Dimensions)
+        {
+            throw new ArgumentException(
+                $"Embedding for '{eventId}' has {embedding.Length} dimensions; expected {model.Dimensions}.",
+                nameof(embedding));
+        }
+
+        var bytes = MemoryMarshal.AsBytes(embedding.Span).ToArray();
+        var norm = TensorPrimitives.Norm(embedding.Span);
+        await using var conn = await connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        var stagedModel = await ReadModelAsync(conn, VectorIndexNames.Staging, tx, ct);
+        if (stagedModel is null || !Matches(stagedModel, model))
+        {
+            throw new StorageIntegrityException(
+                "Staged vector rebuild target is missing or changed; restart the rebuild.");
+        }
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO event_vectors_staging(event_id, embedding_blob, norm)
+                VALUES ($id, $blob, $norm)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    embedding_blob = excluded.embedding_blob,
+                    norm = excluded.norm;
+                """;
+            cmd.Parameters.AddWithValue("$id", eventId);
+            cmd.Parameters.AddWithValue("$blob", bytes);
+            cmd.Parameters.AddWithValue("$norm", norm);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task CommitStagedRebuildAsync(CancellationToken ct)
+    {
+        await using var conn = await connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        var stagedModel = await ReadModelAsync(conn, VectorIndexNames.Staging, tx, ct)
+            ?? throw new StorageIntegrityException("Staged vector rebuild has no target model; nothing to commit.");
+
+        await using (var swapCmd = conn.CreateCommand())
+        {
+            swapCmd.Transaction = tx;
+            // The live table is replaced inside this transaction, so readers see either the old
+            // complete index or the new complete index, never a partially rebuilt one.
+            swapCmd.CommandText = """
+                DELETE FROM event_vectors;
+                INSERT INTO event_vectors(event_id, embedding_blob, norm)
+                SELECT event_id, embedding_blob, norm FROM event_vectors_staging;
+                DELETE FROM event_vectors_staging;
+                """;
+            await swapCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await UpsertModelMetaAsync(
+            conn,
+            tx,
+            PrimaryIndexName,
+            stagedModel,
+            connectionFactory.VectorBackendDiagnostic,
+            ct);
+
+        await using (var clearMetaCmd = conn.CreateCommand())
+        {
+            clearMetaCmd.Transaction = tx;
+            clearMetaCmd.CommandText = "DELETE FROM vector_index_meta WHERE index_name = $name;";
+            clearMetaCmd.Parameters.AddWithValue("$name", VectorIndexNames.Staging);
+            await clearMetaCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        if (connectionFactory.IsNativeSqliteVecLoaded)
+        {
+            // vec0 rows still carry the old model's vectors and no FK. Dropping the virtual table
+            // forces a lazy backfill from the new event_vectors on the next vector query.
+            await using var dropVecCmd = conn.CreateCommand();
+            dropVecCmd.Transaction = tx;
+            dropVecCmd.CommandText = "DROP TABLE IF EXISTS vec_events;";
+            await dropVecCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
     private static async Task<EventMetadata> ReadEventMetadataAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -503,10 +652,17 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
 
     private readonly record struct EventMetadata(string LocalDate, string AppName);
 
-    private static async Task<VectorModelDescriptor?> ReadActiveModelAsync(
+    private static Task<VectorModelDescriptor?> ReadActiveModelAsync(
         SqliteConnection conn,
         CancellationToken ct,
-        SqliteTransaction? tx = null)
+        SqliteTransaction? tx = null) =>
+        ReadModelAsync(conn, PrimaryIndexName, tx, ct);
+
+    private static async Task<VectorModelDescriptor?> ReadModelAsync(
+        SqliteConnection conn,
+        string indexName,
+        SqliteTransaction? tx,
+        CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -515,7 +671,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             FROM vector_index_meta
             WHERE index_name = $name;
             """;
-        cmd.Parameters.AddWithValue("$name", PrimaryIndexName);
+        cmd.Parameters.AddWithValue("$name", indexName);
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -526,9 +682,23 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         return new VectorModelDescriptor(reader.GetString(0), reader.GetString(1), reader.GetInt32(2));
     }
 
+    private static bool Matches(VectorModelDescriptor left, VectorModelDescriptor right) =>
+        left.Dimensions == right.Dimensions &&
+        string.Equals(left.ModelId, right.ModelId, StringComparison.Ordinal) &&
+        string.Equals(left.ModelVersion, right.ModelVersion, StringComparison.Ordinal);
+
+    private static Task UpsertModelMetaAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        VectorModelDescriptor model,
+        string backend,
+        CancellationToken ct) =>
+        UpsertModelMetaAsync(conn, tx, PrimaryIndexName, model, backend, ct);
+
     private static async Task UpsertModelMetaAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        string indexName,
         VectorModelDescriptor model,
         string backend,
         CancellationToken ct)
@@ -545,7 +715,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
                 backend = excluded.backend,
                 updated_at_utc = excluded.updated_at_utc;
             """;
-        cmd.Parameters.AddWithValue("$name", PrimaryIndexName);
+        cmd.Parameters.AddWithValue("$name", indexName);
         cmd.Parameters.AddWithValue("$modelId", model.ModelId);
         cmd.Parameters.AddWithValue("$version", model.ModelVersion);
         cmd.Parameters.AddWithValue("$dims", model.Dimensions);

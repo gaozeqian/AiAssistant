@@ -200,6 +200,15 @@ internal static class SchemaMigrator
             """
             ALTER TABLE events ADD COLUMN merged_into_event_id TEXT NULL;
             CREATE INDEX IF NOT EXISTS ix_events_merged_into_event_id ON events(merged_into_event_id);
+            """),
+        new(
+            new SchemaVersion(10, "S15_StagedVectorRebuild"),
+            """
+            CREATE TABLE IF NOT EXISTS event_vectors_staging (
+                event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+                embedding_blob BLOB NOT NULL,
+                norm REAL NOT NULL
+            );
             """)
     ];
 

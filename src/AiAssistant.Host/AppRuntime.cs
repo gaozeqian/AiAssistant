@@ -447,7 +447,16 @@ public sealed class AppRuntime : IAsyncDisposable
             configuredEmbeddingModel,
             Environment.GetEnvironmentVariable(EnvironmentNames.EmbeddingQueryPrefix));
 
-        services.AddSingleton(new HybridSearchOptions { EmbeddingQueryPrefix = queryPrefix });
+        var searchTopK = ParseBoundedInt(
+            Environment.GetEnvironmentVariable(EnvironmentNames.SearchTopK),
+            12,
+            1,
+            50);
+        services.AddSingleton(new HybridSearchOptions
+        {
+            EmbeddingQueryPrefix = queryPrefix,
+            TopK = searchTopK
+        });
         services.AddSingleton<IEvidenceSearch>(provider => new HybridSearchService(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IVectorIndex>(),

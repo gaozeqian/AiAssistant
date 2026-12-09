@@ -47,6 +47,7 @@ public static class EnvironmentNames
     public const string ChatModel = "AIASSISTANT_CHAT_MODEL";
     public const string EmbeddingModel = "AIASSISTANT_EMBEDDING_MODEL";
     public const string EmbeddingQueryPrefix = "AIASSISTANT_EMBEDDING_QUERY_PREFIX";
+    public const string SearchTopK = "AIASSISTANT_SEARCH_TOP_K";
     public const string EmbeddingDocumentStyle = "AIASSISTANT_EMBEDDING_DOCUMENT_STYLE";
     public const string ModelThink = "AIASSISTANT_MODEL_THINK";
     public const string ModelThinkingLevel = "AIASSISTANT_MODEL_THINKING_LEVEL";
