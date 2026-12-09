@@ -119,6 +119,28 @@ public sealed class TimelineUseCase(
     }
 
     /// <summary>
+    /// Manual meeting fallback: the row keeps its text/media and only gains (or loses) one metadata
+    /// marker. Detection treats it as authoritative over the automatic window/browser rules.
+    /// </summary>
+    public async Task<bool> SetMeetingMarkerAsync(
+        string eventId,
+        bool marked,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        var updated = await eventRepository.SetMeetingMarkerAsync(eventId, marked, ct);
+        if (updated)
+        {
+            logger?.LogInformation(
+                "Meeting marker {MarkerState} (id={EventId}).",
+                marked ? "set" : "cleared",
+                eventId);
+        }
+
+        return updated;
+    }
+
+    /// <summary>
     /// Plans a merge around <paramref name="selectedEventId"/>. Expansion stops at the first
     /// different app/source or at a gap wider than <paramref name="maxGap"/>, so the result is
     /// always one contiguous run in the page the user is looking at.

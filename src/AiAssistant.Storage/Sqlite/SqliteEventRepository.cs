@@ -509,6 +509,77 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         }
     }
 
+    public async Task<bool> SetMeetingMarkerAsync(string eventId, bool marked, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            string? metadataJson;
+            await using (var readCmd = conn.CreateCommand())
+            {
+                readCmd.Transaction = tx;
+                readCmd.CommandText = """
+                    SELECT metadata_json
+                    FROM events
+                    WHERE id = $id
+                      AND deleted_at_utc IS NULL
+                      AND merged_into_event_id IS NULL;
+                    """;
+                readCmd.Parameters.AddWithValue("$id", eventId);
+                metadataJson = await readCmd.ExecuteScalarAsync(ct) as string;
+            }
+
+            if (metadataJson is null)
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            var metadata = JsonSerializer.Deserialize<Dictionary<string, string>>(metadataJson)
+                           ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            if (marked)
+            {
+                metadata[MeetingMetadata.ManualKey] = MeetingMetadata.ManualValue;
+            }
+            else
+            {
+                metadata.Remove(MeetingMetadata.ManualKey);
+            }
+
+            int updated;
+            await using (var updateCmd = conn.CreateCommand())
+            {
+                updateCmd.Transaction = tx;
+                updateCmd.CommandText = """
+                    UPDATE events
+                    SET metadata_json = $meta
+                    WHERE id = $id
+                      AND deleted_at_utc IS NULL
+                      AND merged_into_event_id IS NULL;
+                    """;
+                updateCmd.Parameters.AddWithValue("$meta", JsonSerializer.Serialize(metadata));
+                updateCmd.Parameters.AddWithValue("$id", eventId);
+                updated = await updateCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            if (updated == 0)
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            await tx.CommitAsync(ct);
+            return true;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
     public async Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct)
     {
         var apps = new List<string>();

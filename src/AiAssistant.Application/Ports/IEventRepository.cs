@@ -40,5 +40,12 @@ public interface IEventRepository
     /// <summary>Removes the merged row and restores every source hidden behind it.</summary>
     Task<bool> UndoMergeAsync(string mergedEventId, CancellationToken ct) => Task.FromResult(false);
 
+    /// <summary>
+    /// Sets or clears the manual-meeting anchor on one visible row. Only the encrypted metadata
+    /// changes; the event text, media and derived vectors stay untouched.
+    /// </summary>
+    Task<bool> SetMeetingMarkerAsync(string eventId, bool marked, CancellationToken ct) =>
+        Task.FromResult(false);
+
     Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct);
 }
