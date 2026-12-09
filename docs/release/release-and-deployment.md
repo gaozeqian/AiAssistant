@@ -1,6 +1,6 @@
 # 发布与部署
 
-> **状态**：living ｜ **最后更新**：2026-11-24 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
+> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
 
 本文件合并原 `release/delivery-matrix.md`、`release/release-checklist.md`、`release/upgrade-and-uninstall.md` 与 `release/rollback.md`。
 
@@ -51,7 +51,7 @@
 1. restore → format 校验 → `build --warnaserror` → 全量测试（采样 + 覆盖率）。
 2. macOS：`build/native/mac-helper.sh smoke` 与 `test`。
 3. publish 验证：Swift Helper、Tmds.DBus 随包；覆盖率/浸泡/基准上传。
-4. 打包布局验证（跳过模型与签名）。
+4. 打包布局验证（跳过模型与签名），并从下载产物解压后运行包内二进制 `--smoke-check`；安装器/升级仍由发布前人工验收。
 5. SBOM/许可证与仓库规范审计。
 
 `release.yml`（tag 或手动）：
@@ -112,7 +112,44 @@ cd aiassistant-0.1.13-linux-x64 && ./aiassistant
 - [ ] `AiAssistant-<ver>-SHA256SUMS.txt` 覆盖全部分发包；SBOM 校验通过。
 - [ ] 安装、升级、回滚、卸载在干净环境各验证一次。
 
-## 8. 已知限制
+## 8. 发布 P0 人工验收
+
+签名密钥、真机权限与安装器行为无法由普通 CI 代替。每个候选版本至少在干净虚拟机/真机各执行一次；非签名开发包只验证启动，不进入正式发布。
+
+**Windows**
+
+```powershell
+msiexec /i AiAssistant-<ver>-windows-x64.msi /qn
+& "$env:ProgramFiles\AiAssistant\AiAssistant.exe" --smoke-check
+Get-AuthenticodeSignature "$env:ProgramFiles\AiAssistant\AiAssistant.exe" | Format-List Status,SignerCertificate
+# 启动 UI：完成首启向导 → 生成一份日报 → 关闭到托盘 → 二次启动唤回窗口
+msiexec /x AiAssistant-<ver>-windows-x64.msi /qn
+```
+
+**macOS**
+
+```bash
+sudo installer -pkg AiAssistant-<ver>-macos-arm64.pkg -target /
+codesign --verify --deep --strict --verbose=2 /Applications/AiAssistant.app
+spctl --assess --type execute --verbose=4 /Applications/AiAssistant.app
+xcrun stapler validate AiAssistant-<ver>-macos-arm64.pkg
+/Applications/AiAssistant.app/Contents/MacOS/AiAssistant --smoke-check
+# 真机授予屏幕录制/辅助功能/麦克风，确认 Helper 存活与时间线写入
+```
+
+**Linux**
+
+```bash
+sudo apt install ./aiassistant_<ver>_amd64.deb
+aiassistant --smoke-check
+dpkg -s aiassistant | grep -E 'Version|Architecture'
+# Wayland 与 X11 各启动一次；确认桌面项、单实例与无托盘环境关闭即退出
+sudo apt remove aiassistant
+```
+
+验收记录至少包含：平台/版本、安装包 SHA-256、签名校验结果、首启完成、首份日报、暂停/恢复、删除撤销、通知点击（Windows/Linux）、升级/回滚/卸载、数据目录保留情况。任何一项失败即阻断发布。
+
+## 9. 已知限制
 
 - macOS 仅 arm64 正式交付；Intel 需另出 `osx-x64`/universal。
 - Windows 未签名开发包会被 SmartScreen 拦截；正式版依赖 CA 证书。

@@ -161,6 +161,47 @@ jobs:
         if: matrix.rid == 'linux-x64'
         run: bash build/package/package-linux.sh --skip-models
 
+      # Clean-layout smoke: extract the artifact the user downloads and start that exact
+      # binary (not the build output). Installer/upgrade remains a release-time manual gate.
+      - name: Smoke packaged Windows zip
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem artifacts/dist -Recurse -Filter '*-windows-x64-portable.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'portable zip not found' }
+          $dest = Join-Path $env:RUNNER_TEMP 'clean-install-win'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+          $exe = Get-ChildItem $dest -Recurse -Filter 'AiAssistant.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'AiAssistant.exe not found in portable zip' }
+          # AiAssistant.exe is a GUI-subsystem app: "&" returns immediately and leaves
+          # $LASTEXITCODE empty, so wait for the process and inspect its exit code.
+          $process = Start-Process -FilePath $exe.FullName -ArgumentList '--smoke-check' -Wait -PassThru -NoNewWindow
+          if ($process.ExitCode -ne 0) { throw "packaged smoke-check failed: $($process.ExitCode)" }
+
+      - name: Smoke packaged macOS app
+        if: matrix.rid == 'osx-arm64'
+        run: |
+          set -euo pipefail
+          archive=$(find artifacts/dist -name '*-macos-arm64.app.zip' | head -n 1)
+          test -n "$archive"
+          dest="$RUNNER_TEMP/clean-install-macos"
+          rm -rf "$dest" && mkdir -p "$dest"
+          ditto -x -k "$archive" "$dest"
+          "$dest/AiAssistant.app/Contents/MacOS/AiAssistant" --smoke-check
+
+      - name: Smoke packaged Linux tar.gz
+        if: matrix.rid == 'linux-x64'
+        run: |
+          set -euo pipefail
+          archive=$(find artifacts/dist -name '*-linux-x64.tar.gz' | head -n 1)
+          test -n "$archive"
+          dest="$RUNNER_TEMP/clean-install-linux"
+          rm -rf "$dest" && mkdir -p "$dest"
+          tar -xzf "$archive" -C "$dest"
+          binary=$(find "$dest" -type f -name aiassistant -perm -111 | head -n 1)
+          test -n "$binary"
+          "$binary" --smoke-check
+
       - name: Upload package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
