@@ -18,6 +18,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private readonly RangeReportUseCase? _range;
     private readonly WeeklyReportUseCase? _weekly;
     private readonly ReportScheduleSettingsUseCase? _scheduleSettings;
+    private readonly IUserPreferencesAdmin? _preferences;
     private readonly IReportProgressSource? _progressSource;
     private readonly IDesktopNotificationService? _notifications;
     private readonly HashSet<string> _notifiedJobs = [];
@@ -35,10 +36,30 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private bool _isScheduleSaving;
     private bool _isBusy;
     private bool _isWeeklyView;
+    private bool _isRangeView;
     private WeeklyReport? _selectedWeekly;
     private WeeklyVersionItem? _selectedWeeklyVersion;
     private string _weeklyStatus = "尚未生成周报";
     private string _weeklyMarkdown = string.Empty;
+    private string _dailyCanonicalMarkdown = string.Empty;
+    private string _weeklyCanonicalMarkdown = string.Empty;
+    private string _rangeCanonicalMarkdown = string.Empty;
+    private IReadOnlyList<DailyActivityStat>? _weeklyStats;
+    private IReadOnlyList<DailyActivityStat>? _rangeStats;
+    private bool _isRangeReportDegraded;
+    private DateTimeOffset? _rangeFromDate;
+    private DateTimeOffset? _rangeToDate;
+    private RangeReportVersionItem? _selectedRangeVersion;
+    private string _rangeMarkdown = string.Empty;
+    private string _rangeStatus = "尚未生成区间报告";
+    private string _copyStatusMessage = string.Empty;
+    private string _templateStatusMessage = string.Empty;
+    private ReportTemplateOption _selectedTemplate;
+    private bool _includeSummary = true;
+    private bool _includeTimeline = true;
+    private bool _includeStats = true;
+    private bool _includeStandup = true;
+    private bool _suppressPresentationUpdates;
     private bool _isDailyScheduleExpanded;
     private bool _isWeeklyScheduleExpanded;
     private bool _weeklyScheduleEnabled;
@@ -56,17 +77,30 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         RangeReportUseCase? range = null,
         WeeklyReportUseCase? weekly = null,
         IReportProgressSource? progressSource = null,
-        IDesktopNotificationService? notifications = null)
+        IDesktopNotificationService? notifications = null,
+        IUserPreferencesAdmin? preferences = null)
     {
         _reports = reports ?? throw new ArgumentNullException(nameof(reports));
         _range = range;
         _weekly = weekly;
         _progressSource = progressSource;
         _notifications = notifications;
+        _preferences = preferences;
         _exportDirectory = exportDirectory ?? throw new ArgumentNullException(nameof(exportDirectory));
         _clock = clock ?? new SystemClock();
         _scheduleSettings = scheduleSettings;
         _selectedDate = _clock.LocalNow.Date;
+        var today = _clock.LocalNow.Date;
+        _rangeFromDate = new DateTimeOffset(today.AddDays(-6));
+        _rangeToDate = new DateTimeOffset(today);
+        var saved = preferences?.Current;
+        _selectedTemplate = TemplateOptions.FirstOrDefault(option =>
+                                option.Kind == (saved?.ReportTemplate ?? ReportTemplateKind.Daily))
+                            ?? TemplateOptions[0];
+        _includeSummary = saved?.ReportIncludeSummary ?? true;
+        _includeTimeline = saved?.ReportIncludeTimeline ?? true;
+        _includeStats = saved?.ReportIncludeStats ?? true;
+        _includeStandup = saved?.ReportIncludeStandup ?? true;
         if (_progressSource is not null)
         {
             _progressSource.ProgressChanged += OnReportProgress;
@@ -81,24 +115,43 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         WeeklyRefreshCommand = new AsyncRelayCommand(RefreshWeeklyAsync, () => _weekly is not null);
         ExportWeeklyCommand = new AsyncRelayCommand(ExportWeeklyAsync, () => _selectedWeekly is not null);
         SaveWeeklyScheduleCommand = new AsyncRelayCommand(SaveWeeklyScheduleAsync);
-        // 左栏只放一行「生成 / 强制重生成 / 刷新 / 导出」，由当前视图决定落到日报还是周报。
-        ActiveGenerateCommand = new AsyncRelayCommand(
-            async () => await (IsWeeklyView ? WeeklyReportCommand : GenerateCommand).ExecuteAsync(null));
-        ActiveRegenerateCommand = new AsyncRelayCommand(
-            async () => await (IsWeeklyView ? WeeklyRegenerateCommand : RegenerateCommand).ExecuteAsync(null));
-        ActiveRefreshCommand = new AsyncRelayCommand(
-            async () => await (IsWeeklyView ? WeeklyRefreshCommand : RefreshCommand).ExecuteAsync(null));
-        ActiveExportCommand = new AsyncRelayCommand(
-            async () => await (IsWeeklyView ? ExportWeeklyCommand : ExportCommand).ExecuteAsync(null));
+        RangeGenerateCommand = new AsyncRelayCommand(GenerateRangeAsync, () => _range?.HasHistory == true);
+        RangeRefreshCommand = new AsyncRelayCommand(RefreshRangeAsync, () => _range?.HasHistory == true);
+        RangeExportCommand = new AsyncRelayCommand(ExportRangeAsync, () => _selectedRangeVersion is not null);
+        RangeLast7DaysCommand = new RelayCommand(() => SetRangeDays(7));
+        RangeLast30DaysCommand = new RelayCommand(() => SetRangeDays(30));
+        CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
+        // 左栏只放一行「生成 / 强制重生成 / 刷新 / 导出」，由当前视图决定落到日报、周报还是区间报告。
+        ActiveGenerateCommand = new AsyncRelayCommand(async () => await (
+            IsRangeView ? RangeGenerateCommand :
+            IsWeeklyView ? WeeklyReportCommand : GenerateCommand).ExecuteAsync(null));
+        ActiveRegenerateCommand = new AsyncRelayCommand(async () => await (
+            IsRangeView ? RangeGenerateCommand :
+            IsWeeklyView ? WeeklyRegenerateCommand : RegenerateCommand).ExecuteAsync(null));
+        ActiveRefreshCommand = new AsyncRelayCommand(async () => await (
+            IsRangeView ? RangeRefreshCommand :
+            IsWeeklyView ? WeeklyRefreshCommand : RefreshCommand).ExecuteAsync(null));
+        ActiveExportCommand = new AsyncRelayCommand(async () => await (
+            IsRangeView ? RangeExportCommand :
+            IsWeeklyView ? ExportWeeklyCommand : ExportCommand).ExecuteAsync(null));
         ShowDailyCommand = new RelayCommand(() =>
         {
             IsWeeklyView = false;
+            IsRangeView = false;
             CollapseScheduleEditors();
         });
         ShowWeeklyCommand = new RelayCommand(() =>
         {
             IsWeeklyView = true;
+            IsRangeView = false;
             CollapseScheduleEditors();
+        });
+        ShowRangeCommand = new RelayCommand(() =>
+        {
+            IsWeeklyView = false;
+            IsRangeView = true;
+            CollapseScheduleEditors();
+            _ = RefreshRangeAsync();
         });
         Versions.CollectionChanged += (_, _) =>
         {
@@ -109,6 +162,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(HasWeeklyVersions));
             OnPropertyChanged(nameof(ShowWeeklyStatus));
+        };
+        RangeVersions.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasRangeVersions));
+            OnPropertyChanged(nameof(ShowRangeStatus));
         };
     }
 
@@ -141,6 +199,22 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public IAsyncRelayCommand SaveWeeklyScheduleCommand { get; }
 
+    public IAsyncRelayCommand RangeGenerateCommand { get; }
+
+    public IAsyncRelayCommand RangeRefreshCommand { get; }
+
+    public IAsyncRelayCommand RangeExportCommand { get; }
+
+    public IRelayCommand RangeLast7DaysCommand { get; }
+
+    public IRelayCommand RangeLast30DaysCommand { get; }
+
+    /// <summary>Copies the currently displayed (template-applied) Markdown.</summary>
+    public IAsyncRelayCommand CopyMarkdownCommand { get; }
+
+    /// <summary>Wired by the shell to Avalonia's clipboard; null in headless tests.</summary>
+    public Func<string, Task>? ClipboardWriter { get; set; }
+
     /// <summary>当前视图对应的四个操作：日报/周报共用同一组按钮。</summary>
     public IAsyncRelayCommand ActiveGenerateCommand { get; }
 
@@ -154,9 +228,15 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public IRelayCommand ShowWeeklyCommand { get; }
 
+    public IRelayCommand ShowRangeCommand { get; }
+
     public ObservableCollection<DailyBarItem> WeeklyBars { get; } = [];
 
+    public ObservableCollection<DailyBarItem> RangeBars { get; } = [];
+
     public ObservableCollection<WeeklyVersionItem> WeeklyVersions { get; } = [];
+
+    public ObservableCollection<RangeReportVersionItem> RangeVersions { get; } = [];
 
     public bool HasWeeklyVersions => WeeklyVersions.Count > 0;
 
@@ -169,18 +249,21 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _selectedWeeklyVersion, value))
             {
                 _selectedWeekly = value?.Report;
-                WeeklyMarkdown = value?.Report.Markdown ?? string.Empty;
+                _weeklyCanonicalMarkdown = value?.Report.Markdown ?? string.Empty;
+                _weeklyStats = null;
                 WeeklyBars.Clear();
                 if (value is not null &&
                     WeeklyReportUseCase.ToRangeReport(value.Report) is { } payload)
                 {
                     // 旧版本或损坏的 payload 可能缺 DailyStats：柱状图退化为空，不影响正文。
+                    _weeklyStats = payload.DailyStats;
                     foreach (var day in payload.DailyStats ?? [])
                     {
                         WeeklyBars.Add(new DailyBarItem(day, payload.MaxDailyEvents));
                     }
                 }
 
+                WeeklyMarkdown = RenderPresentation(_weeklyCanonicalMarkdown, _weeklyStats);
                 OnPropertyChanged(nameof(HasWeeklyReport));
                 OnPropertyChanged(nameof(WeeklyVersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -189,7 +272,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>日报/周报共用右侧阅读区，用分段按钮切换。</summary>
+    /// <summary>日报/周报/区间共用右侧阅读区，用分段按钮切换。</summary>
     public bool IsWeeklyView
     {
         get => _isWeeklyView;
@@ -202,13 +285,191 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(CanExport));
                 OnPropertyChanged(nameof(ShowDailyStatus));
                 OnPropertyChanged(nameof(ShowWeeklyStatus));
+                OnPropertyChanged(nameof(ShowRangeStatus));
+                NotifyCopyCommand();
             }
         }
     }
 
-    public bool ShowDailyView => !IsWeeklyView;
+    public bool IsRangeView
+    {
+        get => _isRangeView;
+        private set
+        {
+            if (SetProperty(ref _isRangeView, value))
+            {
+                OnPropertyChanged(nameof(ShowDailyView));
+                OnPropertyChanged(nameof(ContentTitle));
+                OnPropertyChanged(nameof(CanExport));
+                OnPropertyChanged(nameof(ShowDailyStatus));
+                OnPropertyChanged(nameof(ShowWeeklyStatus));
+                OnPropertyChanged(nameof(ShowRangeStatus));
+                NotifyCopyCommand();
+            }
+        }
+    }
 
-    public string ContentTitle => IsWeeklyView ? "周报正文" : "日报正文";
+    public bool ShowDailyView => !IsWeeklyView && !IsRangeView;
+
+    public string ContentTitle => IsRangeView ? "区间报告正文" : IsWeeklyView ? "周报正文" : "日报正文";
+
+    public DateTimeOffset? RangeFromDate
+    {
+        get => _rangeFromDate;
+        set => SetProperty(ref _rangeFromDate, value);
+    }
+
+    public DateTimeOffset? RangeToDate
+    {
+        get => _rangeToDate;
+        set => SetProperty(ref _rangeToDate, value);
+    }
+
+    public string RangeStatus
+    {
+        get => _rangeStatus;
+        private set => SetProperty(ref _rangeStatus, value);
+    }
+
+    public string RangeMarkdown
+    {
+        get => _rangeMarkdown;
+        private set
+        {
+            if (SetProperty(ref _rangeMarkdown, value))
+            {
+                OnPropertyChanged(nameof(HasRangeMarkdown));
+                NotifyCopyCommand();
+            }
+        }
+    }
+
+    public bool HasRangeMarkdown => !string.IsNullOrEmpty(RangeMarkdown);
+
+    public bool HasRangeVersions => RangeVersions.Count > 0;
+
+    public bool ShowRangeStatus => IsRangeView && (HasRangeVersions || IsGenerating);
+
+    public RangeReportVersionItem? SelectedRangeVersion
+    {
+        get => _selectedRangeVersion;
+        set
+        {
+            if (!SetProperty(ref _selectedRangeVersion, value))
+            {
+                return;
+            }
+
+            _rangeCanonicalMarkdown = value?.Record.Markdown ?? string.Empty;
+            _rangeStats = null;
+            var degraded = false;
+            RangeBars.Clear();
+            if (value is not null &&
+                RangeReportUseCase.ToRangeReport(value.Record) is { } payload)
+            {
+                _rangeStats = payload.DailyStats;
+                degraded = payload.Degraded;
+                foreach (var day in payload.DailyStats ?? [])
+                {
+                    RangeBars.Add(new DailyBarItem(day, payload.MaxDailyEvents));
+                }
+            }
+
+            if (_isRangeReportDegraded != degraded)
+            {
+                _isRangeReportDegraded = degraded;
+                OnPropertyChanged(nameof(IsRangeReportDegraded));
+            }
+
+            RangeMarkdown = RenderPresentation(_rangeCanonicalMarkdown, _rangeStats);
+            OnPropertyChanged(nameof(HasRangeReport));
+            OnPropertyChanged(nameof(RangeVersionText));
+            OnPropertyChanged(nameof(CanExport));
+            RangeExportCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    public bool HasRangeReport => _selectedRangeVersion is not null;
+
+    /// <summary>True when the selected range report used deterministic stats instead of a model overview.</summary>
+    public bool IsRangeReportDegraded => _isRangeReportDegraded;
+
+    public string RangeVersionText => _selectedRangeVersion is null
+        ? string.Empty
+        : $"v{_selectedRangeVersion.Record.Version} · {_selectedRangeVersion.Record.FromDate:MM-dd}~{_selectedRangeVersion.Record.ToDate:MM-dd} · {_selectedRangeVersion.Record.ModelId} · {_selectedRangeVersion.Record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}";
+
+    public string CopyStatusMessage
+    {
+        get => _copyStatusMessage;
+        private set
+        {
+            if (SetProperty(ref _copyStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasCopyStatus));
+            }
+        }
+    }
+
+    public bool HasCopyStatus => !string.IsNullOrEmpty(CopyStatusMessage);
+
+    /// <summary>Built-in presets; selecting one applies its default section toggles.</summary>
+    public IReadOnlyList<ReportTemplateOption> TemplateOptions { get; } =
+    [
+        new(ReportTemplateKind.Daily, "日报"),
+        new(ReportTemplateKind.Weekly, "周报"),
+        new(ReportTemplateKind.Standup, "站会")
+    ];
+
+    public ReportTemplateOption SelectedTemplate
+    {
+        get => _selectedTemplate;
+        set
+        {
+            if (value is null || !SetProperty(ref _selectedTemplate, value))
+            {
+                return;
+            }
+
+            ApplyTemplateDefaults(value.Kind);
+            OnPropertyChanged(nameof(IsStandupTemplate));
+            RefreshPresentation();
+            PersistPresentation();
+        }
+    }
+
+    public bool IsStandupTemplate => SelectedTemplate.Kind == ReportTemplateKind.Standup;
+
+    public string TemplateStatusMessage
+    {
+        get => _templateStatusMessage;
+        private set => SetProperty(ref _templateStatusMessage, value);
+    }
+
+    public bool IncludeSummary
+    {
+        get => _includeSummary;
+        set => SetPresentationToggle(ref _includeSummary, value, nameof(IncludeSummary));
+    }
+
+    public bool IncludeTimeline
+    {
+        get => _includeTimeline;
+        set => SetPresentationToggle(ref _includeTimeline, value, nameof(IncludeTimeline));
+    }
+
+    public bool IncludeStats
+    {
+        get => _includeStats;
+        set => SetPresentationToggle(ref _includeStats, value, nameof(IncludeStats));
+    }
+
+    public bool IncludeStandup
+    {
+        get => _includeStandup;
+        set => SetPresentationToggle(ref _includeStandup, value, nameof(IncludeStandup));
+    }
+
+    public bool HasCurrentMarkdown => IsRangeView ? HasRangeMarkdown : IsWeeklyView ? HasWeeklyMarkdown : HasMarkdown;
 
     public string WeeklyStatus
     {
@@ -224,6 +485,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _weeklyMarkdown, value))
             {
                 OnPropertyChanged(nameof(HasWeeklyMarkdown));
+                NotifyCopyCommand();
             }
         }
     }
@@ -374,7 +636,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedVersion, value))
             {
-                Markdown = value?.Report.Markdown ?? string.Empty;
+                _dailyCanonicalMarkdown = value?.Report.Markdown ?? string.Empty;
+                Markdown = RenderPresentation(_dailyCanonicalMarkdown);
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
@@ -391,6 +654,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _markdown, value))
             {
                 OnPropertyChanged(nameof(HasMarkdown));
+                NotifyCopyCommand();
             }
         }
     }
@@ -438,6 +702,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(ShowDailyStatus));
                 OnPropertyChanged(nameof(ShowWeeklyStatus));
+                OnPropertyChanged(nameof(ShowRangeStatus));
             }
         }
     }
@@ -457,7 +722,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool HasReport => SelectedVersion is not null;
 
     /// <summary>当前视图是否有可导出的版本；没有时「导出」应禁用而不是静默无响应。</summary>
-    public bool CanExport => IsWeeklyView ? _selectedWeekly is not null : SelectedVersion is not null;
+    public bool CanExport => IsRangeView
+        ? _selectedRangeVersion is not null
+        : IsWeeklyView
+            ? _selectedWeekly is not null
+            : SelectedVersion is not null;
 
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
@@ -622,7 +891,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
         try
         {
-            var report = SelectedVersion.Report;
+            var report = SelectedVersion.Report with
+            {
+                Markdown = string.IsNullOrWhiteSpace(Markdown) ? SelectedVersion.Report.Markdown : Markdown
+            };
             string path;
             string successMessage;
             if (SaveFilePicker is not null)
@@ -753,6 +1025,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        report = report with
+        {
+            Markdown = string.IsNullOrWhiteSpace(WeeklyMarkdown) ? report.Markdown : WeeklyMarkdown
+        };
+
         try
         {
             string path;
@@ -797,6 +1074,289 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             ErrorMessage = "周报导出失败，请检查目标目录权限。";
+        }
+    }
+
+    private void SetPresentationToggle(ref bool field, bool value, string propertyName)
+    {
+        if (field == value)
+        {
+            return;
+        }
+
+        field = value;
+        OnPropertyChanged(propertyName);
+        if (_suppressPresentationUpdates)
+        {
+            return;
+        }
+
+        RefreshPresentation();
+        PersistPresentation();
+    }
+
+    private void ApplyTemplateDefaults(ReportTemplateKind template)
+    {
+        _suppressPresentationUpdates = true;
+        try
+        {
+            var (summary, timeline, stats, standup) = template switch
+            {
+                ReportTemplateKind.Weekly => (true, true, true, false),
+                ReportTemplateKind.Standup => (false, false, false, true),
+                _ => (true, true, true, true)
+            };
+            IncludeSummary = summary;
+            IncludeTimeline = timeline;
+            IncludeStats = stats;
+            IncludeStandup = standup;
+        }
+        finally
+        {
+            _suppressPresentationUpdates = false;
+        }
+    }
+
+    private void RefreshPresentation()
+    {
+        Markdown = RenderPresentation(_dailyCanonicalMarkdown);
+        WeeklyMarkdown = RenderPresentation(_weeklyCanonicalMarkdown, _weeklyStats);
+        RangeMarkdown = RenderPresentation(_rangeCanonicalMarkdown, _rangeStats);
+        NotifyCopyCommand();
+    }
+
+    private string RenderPresentation(
+        string markdown,
+        IReadOnlyList<DailyActivityStat>? dailyStats = null) =>
+        ReportPresentationRenderer.Render(
+            markdown,
+            SelectedTemplate.Kind,
+            IncludeSummary,
+            IncludeTimeline,
+            IncludeStats,
+            IncludeStandup,
+            dailyStats);
+
+    private void PersistPresentation()
+    {
+        if (_preferences is null)
+        {
+            return;
+        }
+
+        _ = PersistPresentationAsync();
+    }
+
+    private async Task PersistPresentationAsync()
+    {
+        try
+        {
+            await _preferences!.SetReportPresentationAsync(
+                SelectedTemplate.Kind,
+                IncludeSummary,
+                IncludeTimeline,
+                IncludeStats,
+                IncludeStandup);
+            TemplateStatusMessage = "模板设置已保存";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            TemplateStatusMessage = "模板设置保存失败；本次运行仍会生效。";
+        }
+    }
+
+    private void NotifyCopyCommand()
+    {
+        CopyMarkdownCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasCurrentMarkdown));
+    }
+
+    private async Task CopyMarkdownAsync()
+    {
+        var markdown = IsRangeView ? RangeMarkdown : IsWeeklyView ? WeeklyMarkdown : Markdown;
+        if (string.IsNullOrWhiteSpace(markdown))
+        {
+            CopyStatusMessage = "当前视图还没有可复制的正文。";
+            return;
+        }
+
+        if (ClipboardWriter is null)
+        {
+            CopyStatusMessage = "当前环境不支持剪贴板，请使用「导出…」。";
+            return;
+        }
+
+        try
+        {
+            await ClipboardWriter(markdown);
+            CopyStatusMessage = $"已复制 Markdown（{markdown.Length} 字符）。";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            CopyStatusMessage = "复制失败，请使用「导出…」。";
+        }
+    }
+
+    private void SetRangeDays(int days)
+    {
+        var today = _clock.LocalNow.Date;
+        RangeFromDate = new DateTimeOffset(today.AddDays(-(Math.Max(1, days) - 1)));
+        RangeToDate = new DateTimeOffset(today);
+    }
+
+    private (DateOnly From, DateOnly To) NormalizeRange()
+    {
+        var today = _clock.LocalNow;
+        var from = DateOnly.FromDateTime((RangeFromDate ?? today).Date);
+        var to = DateOnly.FromDateTime((RangeToDate ?? today).Date);
+        if (to < from)
+        {
+            (from, to) = (to, from);
+            RangeFromDate = new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue));
+            RangeToDate = new DateTimeOffset(to.ToDateTime(TimeOnly.MinValue));
+        }
+
+        return (from, to);
+    }
+
+    private async Task GenerateRangeAsync()
+    {
+        if (_range is null || !_range.HasHistory || IsBusy)
+        {
+            ErrorMessage = "区间报告历史未配置，无法生成。";
+            return;
+        }
+
+        var (from, to) = NormalizeRange();
+        if (to.DayNumber - from.DayNumber + 1 > 366)
+        {
+            ErrorMessage = "区间报告最多支持 366 天，请缩小范围。";
+            return;
+        }
+
+        IsBusy = true;
+        IsGenerating = true;
+        ProgressPulse = 0;
+        ErrorMessage = string.Empty;
+        RangeStatus = "正在生成区间报告…";
+        try
+        {
+            var record = await _range.GenerateAndStoreAsync(
+                from,
+                to,
+                ReportTriggerSource.Manual,
+                CancellationToken.None);
+            await RefreshRangeAsync();
+            SelectedRangeVersion = RangeVersions.FirstOrDefault(item => item.Record.Id == record.Id)
+                ?? RangeVersions.FirstOrDefault();
+            RangeStatus = $"区间报告 v{record.Version} 已生成";
+            IsRangeView = true;
+        }
+        catch (Exception ex)
+        {
+            RangeStatus = "区间报告生成失败";
+            ErrorMessage = $"区间报告生成失败：{ex.Message}（原始活动数据未被修改）";
+        }
+        finally
+        {
+            IsBusy = false;
+            IsGenerating = false;
+        }
+    }
+
+    private async Task RefreshRangeAsync()
+    {
+        if (_range is null || !_range.HasHistory)
+        {
+            return;
+        }
+
+        var (from, to) = NormalizeRange();
+        try
+        {
+            var versions = await _range.ListVersionsAsync(from, to, CancellationToken.None);
+            var previous = SelectedRangeVersion?.Record.Id;
+            RangeVersions.Clear();
+            foreach (var record in versions)
+            {
+                RangeVersions.Add(new RangeReportVersionItem(record));
+            }
+
+            SelectedRangeVersion = RangeVersions.FirstOrDefault(item => item.Record.Id == previous)
+                ?? RangeVersions.FirstOrDefault();
+            RangeStatus = RangeVersions.Count == 0
+                ? "该区间还没有报告"
+                : $"该区间 {RangeVersions.Count} 个报告版本";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ErrorMessage = "读取区间报告失败，请检查加密数据库状态。";
+        }
+    }
+
+    private async Task ExportRangeAsync()
+    {
+        if (_range is null || _selectedRangeVersion is null || IsBusy)
+        {
+            return;
+        }
+
+        var report = RangeReportUseCase.ToRangeReport(_selectedRangeVersion.Record);
+        if (report is null)
+        {
+            ErrorMessage = "区间报告内容无法解析，无法导出。";
+            return;
+        }
+
+        var exportReport = report with
+        {
+            Markdown = string.IsNullOrWhiteSpace(RangeMarkdown) ? report.Markdown : RangeMarkdown
+        };
+
+        try
+        {
+            string path;
+            string successMessage;
+            if (SaveFilePicker is not null)
+            {
+                var types = new List<SaveFileType>
+                {
+                    new("Markdown", "md"),
+                    new("SVG 图表", "svg"),
+                    new("PNG 图片", "png"),
+                    new("PDF 文档", "pdf"),
+                    new("JSON", "json")
+                };
+                var picked = await SaveFilePicker.PickSaveFileAsync(
+                    $"AiAssistant-区间报告-{exportReport.FromDate:yyyyMMdd}-{exportReport.ToDate:yyyyMMdd}.md",
+                    types);
+                if (picked is null)
+                {
+                    return;
+                }
+
+                path = await _range.ExportSingleAsync(
+                    exportReport,
+                    ReportExportFormatExtensions.FromExtension(picked.Extension),
+                    picked.Path,
+                    CancellationToken.None);
+                successMessage = $"已导出区间报告：{path}";
+            }
+            else
+            {
+                var export = await _range.ExportAsync(exportReport, _exportDirectory, CancellationToken.None);
+                path = export.MarkdownPath;
+                successMessage = export.PngPath is null
+                    ? $"已导出区间报告（Markdown / SVG / JSON）：{path}"
+                    : $"已导出区间报告（Markdown / SVG / PNG / PDF / JSON）：{path}";
+            }
+
+            RangeStatus = successMessage;
+            ErrorMessage = string.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ErrorMessage = "区间报告导出失败，请检查目标目录权限。";
         }
     }
 
@@ -1093,6 +1653,19 @@ public sealed class WeeklyVersionItem(WeeklyReport report)
         _ => "其他"
     };
 }
+
+/// <summary>区间报告版本列表项。</summary>
+public sealed class RangeReportVersionItem(RangeReportRecord record)
+{
+    public RangeReportRecord Record { get; } = record;
+
+    public string DisplayText { get; } = string.Create(
+        CultureInfo.InvariantCulture,
+        $"v{record.Version} · {record.FromDate:MM-dd}~{record.ToDate:MM-dd} · {record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}");
+}
+
+/// <summary>内置报告模板选项（日报 / 周报 / 站会）。</summary>
+public sealed record ReportTemplateOption(ReportTemplateKind Kind, string Label);
 
 /// <summary>星期选项：自动周报的"周几"下拉框。</summary>
 public sealed record WeekdayOption(DayOfWeek Day, string Label)

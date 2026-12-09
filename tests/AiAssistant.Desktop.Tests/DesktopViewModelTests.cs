@@ -829,6 +829,54 @@ public sealed partial class DesktopViewModelTests
                 "no-evidence"));
     }
 
+    private sealed class FakeRangeReportRepository : IRangeReportRepository
+    {
+        private readonly List<RangeReportRecord> _records = [];
+
+        public Task<RangeReportRecord?> GetLatestAsync(
+            DateOnly fromDate,
+            DateOnly toDate,
+            CancellationToken ct) =>
+            Task.FromResult(_records
+                .Where(record => record.FromDate == fromDate && record.ToDate == toDate)
+                .OrderByDescending(record => record.Version)
+                .FirstOrDefault());
+
+        public Task<IReadOnlyList<RangeReportRecord>> ListVersionsAsync(
+            DateOnly fromDate,
+            DateOnly toDate,
+            CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<RangeReportRecord>>(_records
+                .Where(record => record.FromDate == fromDate && record.ToDate == toDate)
+                .OrderByDescending(record => record.Version)
+                .ToList());
+
+        public Task<RangeReportRecord> AppendAsync(
+            DateOnly fromDate,
+            DateOnly toDate,
+            string markdown,
+            string payloadJson,
+            string modelId,
+            ReportTriggerSource triggerSource,
+            DateTimeOffset generatedAtUtc,
+            CancellationToken ct)
+        {
+            var version = _records.Count(record => record.FromDate == fromDate && record.ToDate == toDate) + 1;
+            var record = new RangeReportRecord(
+                $"range-{_records.Count + 1}",
+                fromDate,
+                toDate,
+                version,
+                markdown,
+                payloadJson,
+                modelId,
+                triggerSource,
+                generatedAtUtc);
+            _records.Add(record);
+            return Task.FromResult(record);
+        }
+    }
+
     private sealed class FakeRetentionService : IRetentionService
     {
         public MediaRetentionMetrics GetMetricsSnapshot() => new(2, 3, DateTimeOffset.UtcNow);
@@ -1055,6 +1103,25 @@ public sealed partial class DesktopViewModelTests
             CancellationToken ct = default)
         {
             Current = Current with { PublicCloudConsentHistory = entries };
+            return Task.CompletedTask;
+        }
+
+        public Task SetReportPresentationAsync(
+            ReportTemplateKind template,
+            bool includeSummary,
+            bool includeTimeline,
+            bool includeStats,
+            bool includeStandup,
+            CancellationToken ct = default)
+        {
+            Current = Current with
+            {
+                ReportTemplate = template,
+                ReportIncludeSummary = includeSummary,
+                ReportIncludeTimeline = includeTimeline,
+                ReportIncludeStats = includeStats,
+                ReportIncludeStandup = includeStandup
+            };
             return Task.CompletedTask;
         }
     }

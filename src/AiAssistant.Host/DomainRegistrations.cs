@@ -315,6 +315,7 @@ internal static class DomainRegistrations
 
         services.AddSingleton<IReportRepository, SqliteReportRepository>();
         services.AddSingleton<IWeeklyReportRepository, SqliteWeeklyReportRepository>();
+        services.AddSingleton<IRangeReportRepository, SqliteRangeReportRepository>();
         services.AddSingleton<WeeklyReportUseCase>();
         services.AddSingleton(new ReportGenerationOptions { DefaultTier = configuration.Policy.DefaultTier });
         services.AddSingleton<IReportGenerationRunner, ReportGenerationRunner>();

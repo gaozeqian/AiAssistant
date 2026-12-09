@@ -6,6 +6,7 @@ using AiAssistant.Desktop.Views;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Styling;
@@ -51,7 +52,13 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
             // Wire the save-file dialog into export-capable view models once a TopLevel exists.
-            var storage = TopLevel.GetTopLevel(window)?.StorageProvider;
+            var topLevel = TopLevel.GetTopLevel(window);
+            if (topLevel?.Clipboard is { } clipboard)
+            {
+                shell.Reports.ClipboardWriter = text => clipboard.SetTextAsync(text);
+            }
+
+            var storage = topLevel?.StorageProvider;
             if (storage is not null)
             {
                 var picker = new AvaloniaSaveFilePicker(storage);

@@ -61,6 +61,7 @@ public sealed class ReleaseReadinessTests : IDisposable
                 ALTER TABLE voice_commands DROP COLUMN audio_cleared_at_utc;
                 -- v4/v5/v8 也要回退，否则重放迁移会撞上已存在的列/表。
                 DROP TABLE IF EXISTS event_vectors_staging;
+                DROP TABLE IF EXISTS range_reports;
                 DROP TABLE IF EXISTS weekly_reports;
                 ALTER TABLE report_jobs DROP COLUMN kind;
                 DROP INDEX IF EXISTS ix_events_merged_into_event_id;

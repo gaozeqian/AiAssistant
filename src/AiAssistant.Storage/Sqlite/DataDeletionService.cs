@@ -51,6 +51,12 @@ public sealed class DataDeletionService : IDataDeletionService
             "DELETE FROM weekly_reports WHERE week_start <= $date AND week_end >= $date;",
             date,
             ct);
+        reports += await ExecuteAsync(
+            connection,
+            tx,
+            "DELETE FROM range_reports WHERE from_date <= $date AND to_date >= $date;",
+            date,
+            ct);
         var jobs = await ExecuteAsync(connection, tx, "DELETE FROM report_jobs WHERE target_date = $date;", date, ct);
         await tx.CommitAsync(ct);
         await CheckpointAsync(connection, ct);
@@ -74,6 +80,7 @@ public sealed class DataDeletionService : IDataDeletionService
             events = await CountAsync(connection, tx, "SELECT COUNT(*) FROM events;", ct);
             reports = await CountAsync(connection, tx, "SELECT COUNT(*) FROM daily_reports;", ct);
             reports += await CountAsync(connection, tx, "SELECT COUNT(*) FROM weekly_reports;", ct);
+            reports += await CountAsync(connection, tx, "SELECT COUNT(*) FROM range_reports;", ct);
             jobs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM report_jobs;", ct);
             voiceCommands = await CountAsync(connection, tx, "SELECT COUNT(*) FROM voice_commands;", ct);
             mediaRefs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM content_refs;", ct);
@@ -84,6 +91,7 @@ public sealed class DataDeletionService : IDataDeletionService
             await ExecuteAsync(connection, tx, "DELETE FROM content_refs;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM daily_reports;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM weekly_reports;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM range_reports;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM report_jobs;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM voice_commands;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM vector_index_meta;", null, ct);

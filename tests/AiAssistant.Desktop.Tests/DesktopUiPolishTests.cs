@@ -325,6 +325,61 @@ public sealed partial class DesktopViewModelTests
         await Task.CompletedTask;
     });
 
+    [Fact]
+    public Task Reports_RangeReport_GeneratesStoresCopiesAndPersistsTemplate() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var history = new FakeRangeReportRepository();
+        var preferences = new FakeUserPreferencesAdmin();
+        var range = new RangeReportUseCase(new FakeRangeReportService(), clock, history: history);
+        using var reports = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+            TempArtifactDirectory.CreatePath("reports-range"),
+            clock,
+            range: range,
+            preferences: preferences);
+
+        reports.ShowRangeCommand.Execute(null);
+        Assert.True(reports.IsRangeView);
+        Assert.False(reports.ShowDailyView);
+
+        reports.RangeFromDate = new DateTimeOffset(DateTime.Today.AddDays(-2));
+        reports.RangeToDate = new DateTimeOffset(DateTime.Today);
+        await reports.RangeGenerateCommand.ExecuteAsync(null);
+
+        Assert.True(reports.HasRangeReport);
+        Assert.Single(reports.RangeVersions);
+        Assert.Equal(1, reports.SelectedRangeVersion!.Record.Version);
+        Assert.True(reports.HasRangeMarkdown);
+        Assert.Contains("v1", reports.RangeVersionText, StringComparison.Ordinal);
+        Assert.Contains("~", reports.RangeVersionText, StringComparison.Ordinal);
+
+        string? copied = null;
+        reports.ClipboardWriter = text =>
+        {
+            copied = text;
+            return Task.CompletedTask;
+        };
+        await reports.CopyMarkdownCommand.ExecuteAsync(null);
+        Assert.Equal(reports.RangeMarkdown, copied);
+        Assert.Contains("已复制", reports.CopyStatusMessage, StringComparison.Ordinal);
+
+        reports.SelectedTemplate = reports.TemplateOptions.First(option => option.Kind == ReportTemplateKind.Weekly);
+        Assert.False(reports.IncludeStandup);
+        await WaitUntilAsync(() => preferences.Current.ReportTemplate == ReportTemplateKind.Weekly);
+
+        await reports.RangeGenerateCommand.ExecuteAsync(null);
+        Assert.Equal(2, reports.RangeVersions.Count);
+
+        // 反向日期自动交换，而不是生成空白/报错。
+        reports.RangeFromDate = new DateTimeOffset(DateTime.Today);
+        reports.RangeToDate = new DateTimeOffset(DateTime.Today.AddDays(-2));
+        await reports.RangeGenerateCommand.ExecuteAsync(null);
+        Assert.True(reports.RangeFromDate <= reports.RangeToDate);
+        Assert.Equal(3, reports.RangeVersions.Count);
+        Assert.Equal(3, reports.SelectedRangeVersion!.Record.Version);
+    });
+
     private sealed class FakeWeeklyRepository : IWeeklyReportRepository
     {
         private readonly List<WeeklyReport> _reports = [];

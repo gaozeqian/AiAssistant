@@ -776,7 +776,8 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<RangeReportUseCase>(),
                 _services.GetRequiredService<WeeklyReportUseCase>(),
                 _services.GetRequiredService<IReportProgressSource>(),
-                _services.GetRequiredService<IDesktopNotificationService>()),
+                _services.GetRequiredService<IDesktopNotificationService>(),
+                preferences),
             new VoiceControlViewModel(
                 _services.GetRequiredService<IVoiceSession>(),
                 _services.GetRequiredService<IVoiceCommandLog>(),

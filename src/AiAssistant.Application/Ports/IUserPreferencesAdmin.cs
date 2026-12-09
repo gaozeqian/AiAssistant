@@ -20,7 +20,12 @@ public sealed record UserPreferencesSnapshot(
     bool VoiceEnabled = false,
     bool TrayNoticeSeen = false,
     OnboardingState OnboardingState = OnboardingState.NotStarted,
-    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null);
+    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null,
+    ReportTemplateKind ReportTemplate = ReportTemplateKind.Daily,
+    bool ReportIncludeSummary = true,
+    bool ReportIncludeTimeline = true,
+    bool ReportIncludeStats = true,
+    bool ReportIncludeStandup = true);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -41,7 +46,12 @@ public sealed record UserPreferencesData(
     bool? TrayNoticeSeen = null,
     IReadOnlyList<string>? CaptureBlacklist = null,
     OnboardingState? OnboardingState = null,
-    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null);
+    IReadOnlyList<PublicCloudConsentAuditEntry>? PublicCloudConsentHistory = null,
+    ReportTemplateKind? ReportTemplate = null,
+    bool? ReportIncludeSummary = null,
+    bool? ReportIncludeTimeline = null,
+    bool? ReportIncludeStats = null,
+    bool? ReportIncludeStandup = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -118,5 +128,14 @@ public interface IUserPreferencesAdmin
     /// <summary>Persists the newest-first public-cloud consent audit trail (capped by the caller).</summary>
     Task SetPublicCloudConsentHistoryAsync(
         IReadOnlyList<PublicCloudConsentAuditEntry> entries,
+        CancellationToken ct = default);
+
+    /// <summary>Persists the report template and section toggles shown on the reports page.</summary>
+    Task SetReportPresentationAsync(
+        ReportTemplateKind template,
+        bool includeSummary,
+        bool includeTimeline,
+        bool includeStats,
+        bool includeStandup,
         CancellationToken ct = default);
 }
