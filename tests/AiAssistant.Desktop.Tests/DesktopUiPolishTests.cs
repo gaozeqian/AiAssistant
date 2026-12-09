@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
@@ -378,6 +379,108 @@ public sealed partial class DesktopViewModelTests
         Assert.True(reports.RangeFromDate <= reports.RangeToDate);
         Assert.Equal(3, reports.RangeVersions.Count);
         Assert.Equal(3, reports.SelectedRangeVersion!.Record.Version);
+    });
+
+    [Fact]
+    public Task Timeline_InsightNavigationAppliesDateAppAndSourceFilters() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        var at = DateTime.Today.AddHours(9);
+        OccurredTimestamp Timestamp(int minutes) =>
+            OccurredTimestamp.FromInstant(at.AddMinutes(minutes), TimeZoneInfo.Local);
+        var repository = new InMemoryEventRepository();
+        repository.Events.Add(new ActivityEvent(
+            "rider-window", Timestamp(0), SourceKind.WindowActivity, "Rider", "迁移方案"));
+        repository.Events.Add(new ActivityEvent(
+            "rider-file", Timestamp(10), SourceKind.FileActivity, "Rider", "迁移方案.cs"));
+        repository.Events.Add(new ActivityEvent(
+            "chrome", Timestamp(20), SourceKind.WindowActivity, "Chrome", "周会"));
+        using var timeline = new TimelineViewModel(
+            new TimelineUseCase(repository, new FakeMediaStore(), clock));
+
+        await timeline.InitializeAsync();
+        await timeline.NavigateToDateAsync(date, "Rider", SourceKind.WindowActivity);
+
+        Assert.Equal("Rider", timeline.SelectedAppFilter.Value);
+        Assert.Equal(SourceKind.WindowActivity, timeline.SelectedSourceFilter.Value);
+        Assert.Single(timeline.Events);
+        Assert.Equal("rider-window", timeline.Events[0].Event.Id);
+    });
+
+    [Fact]
+    public Task Reports_WeeklyInsightsDrillDownToTimeline() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        var (weekStart, weekEnd) = RangeReportUseCase.WeekContaining(date);
+        var repository = new FakeWeeklyRepository();
+        var insight = new WeeklyInsight(
+            "deep-work",
+            "深度工作块",
+            "最长深度工作块 45 分钟（Rider）。",
+            date,
+            "Rider",
+            EvidenceCount: 45);
+        var rangeReport = new RangeReport(
+            weekStart,
+            weekEnd,
+            "# 周报\n\n## 周度洞察\n- **深度工作块**：45 分钟",
+            "{}",
+            [],
+            "fake",
+            false,
+            null,
+            null,
+            [insight]);
+        await repository.AppendAsync(
+            weekStart,
+            weekEnd,
+            rangeReport.Markdown,
+            JsonSerializer.Serialize(rangeReport),
+            "fake",
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var range = new RangeReportUseCase(new FakeRangeReportService(), clock);
+        var weekly = new WeeklyReportUseCase(range, repository, clock);
+        using var reports = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+            TempArtifactDirectory.CreatePath("reports-insights"),
+            clock,
+            range: range,
+            weekly: weekly);
+        await reports.InitializeAsync();
+
+        Assert.True(reports.HasWeeklyInsights);
+        Assert.Single(reports.WeeklyInsights);
+        InsightTimelineRequest? request = null;
+        reports.InsightNavigationRequested += (_, value) => request = value;
+        reports.OpenInsightTimelineCommand.Execute(reports.WeeklyInsights[0]);
+
+        Assert.NotNull(request);
+        Assert.Equal(date, request!.Date);
+        Assert.Equal("Rider", request.AppName);
+    });
+
+    [Fact]
+    public Task Reports_CategoryOverridesParseAndPersist() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var preferences = new FakeUserPreferencesAdmin();
+        using var reports = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+            TempArtifactDirectory.CreatePath("reports-categories"),
+            clock,
+            preferences: preferences);
+        reports.CategoryOverridesText = "Rider=文档\nSlack=沟通\n坏行";
+
+        await reports.SaveCategoryOverridesCommand.ExecuteAsync(null);
+
+        Assert.Equal("Documentation", preferences.Current.AppCategoryOverrides?["Rider"]);
+        Assert.Equal("Communication", preferences.Current.AppCategoryOverrides?["Slack"]);
+        Assert.Contains("忽略 1 行", reports.CategoryOverridesStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("Rider=文档", reports.CategoryOverridesText, StringComparison.Ordinal);
     });
 
     private sealed class FakeWeeklyRepository : IWeeklyReportRepository

@@ -54,6 +54,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _rangeStatus = "尚未生成区间报告";
     private string _copyStatusMessage = string.Empty;
     private string _templateStatusMessage = string.Empty;
+    private string _categoryOverridesText = string.Empty;
+    private string _categoryOverridesStatusMessage = string.Empty;
     private ReportTemplateOption _selectedTemplate;
     private bool _includeSummary = true;
     private bool _includeTimeline = true;
@@ -101,6 +103,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         _includeTimeline = saved?.ReportIncludeTimeline ?? true;
         _includeStats = saved?.ReportIncludeStats ?? true;
         _includeStandup = saved?.ReportIncludeStandup ?? true;
+        _categoryOverridesText = FormatCategoryOverrides(saved?.AppCategoryOverrides);
         if (_progressSource is not null)
         {
             _progressSource.ProgressChanged += OnReportProgress;
@@ -121,6 +124,19 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         RangeLast7DaysCommand = new RelayCommand(() => SetRangeDays(7));
         RangeLast30DaysCommand = new RelayCommand(() => SetRangeDays(30));
         CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
+        SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
+        OpenInsightTimelineCommand = new RelayCommand<WeeklyInsightItem?>(item =>
+        {
+            if (item is not null)
+            {
+                InsightNavigationRequested?.Invoke(
+                    this,
+                    new InsightTimelineRequest(
+                        item.Insight.EvidenceDate,
+                        item.Insight.AppName,
+                        item.Insight.Source));
+            }
+        });
         // 左栏只放一行「生成 / 强制重生成 / 刷新 / 导出」，由当前视图决定落到日报、周报还是区间报告。
         ActiveGenerateCommand = new AsyncRelayCommand(async () => await (
             IsRangeView ? RangeGenerateCommand :
@@ -212,8 +228,17 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// <summary>Copies the currently displayed (template-applied) Markdown.</summary>
     public IAsyncRelayCommand CopyMarkdownCommand { get; }
 
+    public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
+
+    public IRelayCommand<WeeklyInsightItem?> OpenInsightTimelineCommand { get; }
+
+    /// <summary>Raised when an insight asks to drill into the timeline.</summary>
+    public event EventHandler<InsightTimelineRequest>? InsightNavigationRequested;
+
     /// <summary>Wired by the shell to Avalonia's clipboard; null in headless tests.</summary>
     public Func<string, Task>? ClipboardWriter { get; set; }
+
+    public ObservableCollection<WeeklyInsightItem> WeeklyInsights { get; } = [];
 
     /// <summary>当前视图对应的四个操作：日报/周报共用同一组按钮。</summary>
     public IAsyncRelayCommand ActiveGenerateCommand { get; }
@@ -240,6 +265,20 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public bool HasWeeklyVersions => WeeklyVersions.Count > 0;
 
+    public bool HasWeeklyInsights => WeeklyInsights.Count > 0;
+
+    public string CategoryOverridesText
+    {
+        get => _categoryOverridesText;
+        set => SetProperty(ref _categoryOverridesText, value);
+    }
+
+    public string CategoryOverridesStatusMessage
+    {
+        get => _categoryOverridesStatusMessage;
+        private set => SetProperty(ref _categoryOverridesStatusMessage, value);
+    }
+
     /// <summary>周报版本选择：和日报版本列表行为一致，选中即切换正文。</summary>
     public WeeklyVersionItem? SelectedWeeklyVersion
     {
@@ -252,6 +291,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 _weeklyCanonicalMarkdown = value?.Report.Markdown ?? string.Empty;
                 _weeklyStats = null;
                 WeeklyBars.Clear();
+                WeeklyInsights.Clear();
                 if (value is not null &&
                     WeeklyReportUseCase.ToRangeReport(value.Report) is { } payload)
                 {
@@ -261,8 +301,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                     {
                         WeeklyBars.Add(new DailyBarItem(day, payload.MaxDailyEvents));
                     }
+
+                    foreach (var insight in payload.Insights ?? [])
+                    {
+                        WeeklyInsights.Add(new WeeklyInsightItem(insight, OpenInsightTimelineCommand));
+                    }
                 }
 
+                OnPropertyChanged(nameof(HasWeeklyInsights));
                 WeeklyMarkdown = RenderPresentation(_weeklyCanonicalMarkdown, _weeklyStats);
                 OnPropertyChanged(nameof(HasWeeklyReport));
                 OnPropertyChanged(nameof(WeeklyVersionText));
@@ -1137,6 +1183,72 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             IncludeStandup,
             dailyStats);
 
+    private static string FormatCategoryOverrides(IReadOnlyDictionary<string, string>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Join(
+            '\n',
+            overrides
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(pair => ActivityCategoryText.TryParse(pair.Value, out var category)
+                    ? $"{pair.Key}={ActivityCategoryText.Label(category)}"
+                    : $"{pair.Key}={pair.Value}"));
+    }
+
+    private async Task SaveCategoryOverridesAsync()
+    {
+        if (_preferences is null)
+        {
+            CategoryOverridesStatusMessage = "当前环境不支持修改分类覆盖。";
+            return;
+        }
+
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var invalid = 0;
+        foreach (var rawLine in CategoryOverridesText.Replace('＝', '=').Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf('=', StringComparison.Ordinal);
+            if (separator <= 0 || separator == line.Length - 1)
+            {
+                invalid++;
+                continue;
+            }
+
+            var appName = line[..separator].Trim();
+            if (appName.Length == 0 ||
+                !ActivityCategoryText.TryParse(line[(separator + 1)..], out var category))
+            {
+                invalid++;
+                continue;
+            }
+
+            overrides[appName] = ActivityCategoryText.ToStorageValue(category);
+        }
+
+        try
+        {
+            await _preferences.SetAppCategoryOverridesAsync(overrides, CancellationToken.None);
+            CategoryOverridesText = FormatCategoryOverrides(overrides);
+            CategoryOverridesStatusMessage = invalid == 0
+                ? $"已保存 {overrides.Count} 条应用分类覆盖；新报告生效。"
+                : $"已保存 {overrides.Count} 条，忽略 {invalid} 行格式错误。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            CategoryOverridesStatusMessage = "分类覆盖保存失败，请检查本地存储权限。";
+        }
+    }
+
     private void PersistPresentation()
     {
         if (_preferences is null)
@@ -1652,6 +1764,21 @@ public sealed class WeeklyVersionItem(WeeklyReport report)
         ReportTriggerSource.VoiceCommand => "语音",
         _ => "其他"
     };
+}
+
+/// <summary>Timeline drill-down request emitted by a weekly insight.</summary>
+public sealed record InsightTimelineRequest(DateOnly Date, string? AppName, SourceKind? Source);
+
+/// <summary>Weekly insight display row with its drill-down command.</summary>
+public sealed class WeeklyInsightItem(WeeklyInsight insight, IRelayCommand? openCommand)
+{
+    public WeeklyInsight Insight { get; } = insight;
+
+    public string Title { get; } = insight.Title;
+
+    public string Detail { get; } = insight.Detail;
+
+    public IRelayCommand? OpenCommand { get; } = openCommand;
 }
 
 /// <summary>区间报告版本列表项。</summary>

@@ -229,6 +229,41 @@ public sealed class RangeReportTests
     }
 
     [Fact]
+    public async Task WeekReport_AddsCategoryStatsAndThreeDrillableInsights()
+    {
+        var events = new QueryableEventRepository(
+        [
+            HybridSearchAndEvidenceTests.Event("prev", new DateTimeOffset(2026, 11, 9, 1, 0, 0, TimeSpan.Zero), "Rider", "上期开发"),
+            HybridSearchAndEvidenceTests.Event("e1", new DateTimeOffset(2026, 11, 16, 1, 0, 0, TimeSpan.Zero), "Rider", "开发"),
+            HybridSearchAndEvidenceTests.Event("e2", new DateTimeOffset(2026, 11, 16, 1, 10, 0, TimeSpan.Zero), "Rider", "继续开发"),
+            HybridSearchAndEvidenceTests.Event("e3", new DateTimeOffset(2026, 11, 16, 2, 0, 0, TimeSpan.Zero), "Google Chrome", "查资料"),
+            HybridSearchAndEvidenceTests.Event("e4", new DateTimeOffset(2026, 11, 16, 2, 10, 0, TimeSpan.Zero), "Slack", "同步")
+        ]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway("本周完成开发。"),
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance);
+
+        var report = await service.GenerateAsync(
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 22),
+            CancellationToken.None);
+
+        Assert.NotNull(report.CategoryStats);
+        Assert.Contains(report.CategoryStats, stat => stat.Category == ActivityCategory.Development);
+        Assert.NotNull(report.Insights);
+        Assert.Equal(3, report.Insights!.Count);
+        Assert.Contains(report.Insights, insight => insight.Kind == "time-shift");
+        Assert.Contains(report.Insights, insight => insight.Kind == "context-switch");
+        var deepWork = Assert.Single(report.Insights, insight => insight.Kind == "deep-work");
+        Assert.Equal("Rider", deepWork.AppName);
+        Assert.Contains("## 应用分类", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("## 周度洞察", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("\"CategoryStats\"", report.StatsJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WeekTimeline_GroupsByDay_AndShowsApplicationTitles()
     {
         // Regression: the weekly timeline was a flat "MM-dd HH:mm AppA、AppB" list with no content.

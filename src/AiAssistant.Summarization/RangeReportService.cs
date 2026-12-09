@@ -17,6 +17,7 @@ public sealed class ActivityRangeReportService : IRangeReportService
     private readonly ModelEndpointTier _tier;
     private readonly ReportGenerationOptions _options;
     private readonly ReportEventCollector _collector;
+    private readonly AppCategoryCatalog _categories;
 
     public ActivityRangeReportService(
         IEventRepository events,
@@ -24,7 +25,8 @@ public sealed class ActivityRangeReportService : IRangeReportService
         ITextRedactor redactor,
         ILogger<ActivityRangeReportService> logger,
         ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
-        ReportGenerationOptions? options = null)
+        ReportGenerationOptions? options = null,
+        AppCategoryCatalog? categories = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(model);
@@ -36,6 +38,7 @@ public sealed class ActivityRangeReportService : IRangeReportService
         _tier = tier;
         _options = options ?? new ReportGenerationOptions();
         _collector = new ReportEventCollector(events, _options.EventPageSize);
+        _categories = categories ?? new AppCategoryCatalog();
     }
 
     public async Task<RangeReport> GenerateAsync(
@@ -50,6 +53,14 @@ public sealed class ActivityRangeReportService : IRangeReportService
 
         var digest = await CollectAndAggregateAsync(fromDate, toDate, ct);
         var daily = BuildDailyStats(digest, fromDate, toDate);
+        var spanDays = toDate.DayNumber - fromDate.DayNumber + 1;
+        ActivityDigest? previous = null;
+        if (spanDays is > 0 and <= 31)
+        {
+            var previousTo = fromDate.AddDays(-1);
+            var previousFrom = previousTo.AddDays(-(spanDays - 1));
+            previous = await CollectAndAggregateAsync(previousFrom, previousTo, ct);
+        }
 
         if (digest.EventCount == 0)
         {
@@ -57,6 +68,8 @@ public sealed class ActivityRangeReportService : IRangeReportService
             return new RangeReport(fromDate, toDate, empty, "{}", daily, "none", true, "no-evidence");
         }
         var overview = BuildDeterministicOverview(daily, digest);
+        var categoryStats = BuildCategoryStats(digest);
+        var insights = BuildInsights(toDate, digest, previous);
         var modelId = "extractive";
         var degraded = false;
         string? degradedReason = null;
@@ -98,7 +111,16 @@ public sealed class ActivityRangeReportService : IRangeReportService
             degradedReason = "model-unavailable";
         }
 
-        var markdown = BuildMarkdown(fromDate, toDate, overview, daily, digest, modelId, degraded);
+        var markdown = BuildMarkdown(
+            fromDate,
+            toDate,
+            overview,
+            daily,
+            digest,
+            modelId,
+            degraded,
+            categoryStats,
+            insights);
         var redacted = _redactor.Redact(markdown);
         var statsJson = JsonSerializer.Serialize(
             new
@@ -108,7 +130,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
                 EventCount = digest.EventCount,
                 DailyStats = daily,
                 ModelId = modelId,
-                Degraded = degraded
+                Degraded = degraded,
+                CategoryStats = categoryStats,
+                Insights = insights
             },
             JsonOptions);
         return new RangeReport(
@@ -119,7 +143,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
             daily,
             modelId,
             degraded,
-            degradedReason);
+            degradedReason,
+            categoryStats,
+            insights);
     }
 
     private async Task<ActivityDigest> CollectAndAggregateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
@@ -214,6 +240,113 @@ public sealed class ActivityRangeReportService : IRangeReportService
         return builder.ToString();
     }
 
+    private List<CategoryStat> BuildCategoryStats(ActivityDigest digest)
+    {
+        var counts = new Dictionary<ActivityCategory, int>();
+        foreach (var (appName, count) in digest.AppCounts)
+        {
+            var category = _categories.Resolve(appName);
+            counts[category] = counts.GetValueOrDefault(category) + count;
+        }
+
+        return counts
+            .OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key)
+            .Select(pair => new CategoryStat(pair.Key, pair.Value))
+            .ToList();
+    }
+
+    private List<WeeklyInsight> BuildInsights(
+        DateOnly toDate,
+        ActivityDigest current,
+        ActivityDigest? previous)
+    {
+        var insights = new List<WeeklyInsight>(3);
+        var currentPeak = PeakWindow(current);
+        var previousPeak = previous is { EventCount: > 0 } ? PeakWindow(previous) : null;
+
+        string timeShiftDetail;
+        if (currentPeak is null)
+        {
+            timeShiftDetail = "本期没有足够的活动数据。";
+        }
+        else if (previousPeak is null)
+        {
+            timeShiftDetail = $"本期高峰时段 {FormatPeak(currentPeak.Value)}；无上一周期数据，未计算迁移。";
+        }
+        else if (previousPeak.Value.Start == currentPeak.Value.Start)
+        {
+            timeShiftDetail = $"高峰时段与上期一致（{FormatPeak(currentPeak.Value)}）。";
+        }
+        else
+        {
+            var shift = currentPeak.Value.Start - previousPeak.Value.Start;
+            var direction = shift > 0 ? "后移" : "前移";
+            timeShiftDetail = $"高峰时段 {FormatPeak(currentPeak.Value)}，上期 {FormatPeak(previousPeak.Value)}（{direction} {Math.Abs(shift)} 小时）。";
+        }
+
+        insights.Add(new WeeklyInsight("time-shift", "时段迁移", timeShiftDetail, toDate));
+
+        var switchDetail = previous is { EventCount: > 0 }
+            ? $"上下文切换 {current.ContextSwitchCount} 次（上期 {previous.ContextSwitchCount} 次）。"
+            : $"上下文切换 {current.ContextSwitchCount} 次（无上一周期数据）。";
+        insights.Add(new WeeklyInsight(
+            "context-switch",
+            "上下文切换",
+            switchDetail,
+            toDate,
+            EvidenceCount: current.ContextSwitchCount));
+
+        var deepBlock = current.LongestBlocksByApp.Values
+            .Where(block => AppCategoryCatalog.IsDeepWork(_categories.Resolve(block.AppName)))
+            .OrderByDescending(block => block.Minutes)
+            .ThenBy(block => block.AppName, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+        var deepDetail = deepBlock is null
+            ? "本期没有形成可识别的深度工作块。"
+            : $"最长深度工作块 {deepBlock.Minutes} 分钟（{deepBlock.AppName}，{deepBlock.Date:MM-dd}）。";
+        insights.Add(new WeeklyInsight(
+            "deep-work",
+            "深度工作块",
+            deepDetail,
+            deepBlock?.Date ?? toDate,
+            deepBlock?.AppName,
+            Source: null,
+            deepBlock?.Minutes ?? 0));
+
+        return insights;
+    }
+
+    private static (int Start, int End, int Count)? PeakWindow(ActivityDigest digest)
+    {
+        if (digest.EventCountByLocalHour.Count == 0)
+        {
+            return null;
+        }
+
+        var bestHour = -1;
+        var bestCount = -1;
+        for (var hour = 0; hour < 24; hour++)
+        {
+            var count = 0;
+            for (var offset = 0; offset < 3 && hour + offset < 24; offset++)
+            {
+                count += digest.EventCountByLocalHour.GetValueOrDefault(hour + offset);
+            }
+
+            if (count > bestCount)
+            {
+                bestCount = count;
+                bestHour = hour;
+            }
+        }
+
+        return bestHour < 0 ? null : (bestHour, Math.Min(23, bestHour + 2), bestCount);
+    }
+
+    private static string FormatPeak((int Start, int End, int Count) peak) =>
+        string.Create(CultureInfo.InvariantCulture, $"{peak.Start:00}:00–{peak.End + 1:00}:00");
+
     private static string BuildMarkdown(
         DateOnly fromDate,
         DateOnly toDate,
@@ -221,13 +354,38 @@ public sealed class ActivityRangeReportService : IRangeReportService
         IReadOnlyList<DailyActivityStat> daily,
         ActivityDigest digest,
         string modelId,
-        bool degraded)
+        bool degraded,
+        List<CategoryStat> categoryStats,
+        List<WeeklyInsight> insights)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"# {fromDate:yyyy年MM月dd日} – {toDate:yyyy年MM月dd日} 活动报告");
         builder.AppendLine();
         builder.AppendLine("## 总结");
         builder.AppendLine(overview);
+        if (insights.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine(toDate.DayNumber - fromDate.DayNumber == 6 ? "## 周度洞察" : "## 区间洞察");
+            foreach (var insight in insights)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture, $"- **{insight.Title}**：{insight.Detail}");
+            }
+        }
+
+        if (categoryStats.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 应用分类");
+            builder.AppendLine("| 类别 | 事件数 | 占比 |");
+            builder.AppendLine("|---|---|---|");
+            foreach (var stat in categoryStats)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture,
+                    $"| {ActivityCategoryText.Label(stat.Category)} | {stat.EventCount} | {stat.Percent(digest.EventCount)}% |");
+            }
+        }
+
         builder.AppendLine();
         builder.AppendLine("## 每日统计");
         builder.AppendLine("| 日期 | 事件数 | 活跃分钟 | 主要应用 |");

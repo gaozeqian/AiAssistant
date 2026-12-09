@@ -188,6 +188,31 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             },
             ct);
 
+    public Task SetAppCategoryOverridesAsync(
+        IReadOnlyDictionary<string, string> overrides,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(overrides);
+        var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (appName, value) in overrides)
+        {
+            if (string.IsNullOrWhiteSpace(appName) ||
+                !ActivityCategoryText.TryParse(value, out var category))
+            {
+                continue;
+            }
+
+            normalized[appName.Trim()] = ActivityCategoryText.ToStorageValue(category);
+        }
+
+        return UpdateAsync(
+            _data with
+            {
+                AppCategoryOverrides = normalized.Count == 0 ? null : normalized
+            },
+            ct);
+    }
+
     private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
     {
         await _store.SaveAsync(next, ct);
@@ -218,7 +243,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             ReportIncludeSummary: _data.ReportIncludeSummary ?? true,
             ReportIncludeTimeline: _data.ReportIncludeTimeline ?? true,
             ReportIncludeStats: _data.ReportIncludeStats ?? true,
-            ReportIncludeStandup: _data.ReportIncludeStandup ?? true);
+            ReportIncludeStandup: _data.ReportIncludeStandup ?? true,
+            AppCategoryOverrides: _data.AppCategoryOverrides);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {
