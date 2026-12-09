@@ -45,7 +45,9 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             var window = new MainWindow
             {
                 DataContext = shell,
-                Icon = icon
+                Icon = icon,
+                TrayAvailable = _context.TrayAvailable,
+                ShutdownRequested = () => desktop.Shutdown()
             };
 
             desktop.MainWindow = window;

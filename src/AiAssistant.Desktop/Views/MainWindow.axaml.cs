@@ -47,13 +47,27 @@ public sealed partial class MainWindow : Window
             () => this.GetVisualDescendants().OfType<SearchTabView>().FirstOrDefault()?.FocusQuery(),
             DispatcherPriority.Background);
 
+    /// <summary>False on desktops without StatusNotifier/AppIndicator; closing must then exit.</summary>
+    public bool TrayAvailable { get; set; } = true;
+
+    /// <summary>Set by the shell application so a tray-less close can stop the lifetime cleanly.</summary>
+    public Action? ShutdownRequested { get; set; }
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (DataContext is ShellViewModel { IsExitRequested: false })
+        if (DataContext is ShellViewModel shell && !shell.IsExitRequested)
         {
+            e.Cancel = true;
+            if (!TrayAvailable)
+            {
+                // No tray means hiding would leave capture running with no reachable UI.
+                shell.IsExitRequested = true;
+                ShutdownRequested?.Invoke();
+                return;
+            }
+
             // Closing the window only hides it: capture keeps running in the background.
             // Quitting requires the explicit 「退出」 button (or the tray menu).
-            e.Cancel = true;
             Hide();
             return;
         }

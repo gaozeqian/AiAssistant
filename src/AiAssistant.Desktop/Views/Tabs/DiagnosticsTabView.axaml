@@ -94,6 +94,17 @@
           </Grid>
         </StackPanel>
       </Border>
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasRuntimeResource}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="资源占用" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding RuntimeResourceText}" TextWrapping="Wrap"
+                     automation:AutomationProperties.Name="本机资源占用" />
+          <TextBlock Text="每 5 秒采样一次；数据目录大小最多缓存 30 秒，避免频繁遍历加密媒体目录。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
       <!-- 模型只在这里显示健康状态；配置入口已移到「设置」页（首次运行的必做步骤不该埋在排障页）。 -->
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
