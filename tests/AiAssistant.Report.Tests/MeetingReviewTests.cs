@@ -27,6 +27,8 @@ public sealed class MeetingReviewTests
             At("doc_2", 11, 10, SourceKind.WindowActivity, "WINWORD", "会议纪要.docx"),
             At("chat_1", 13, 0, SourceKind.WindowActivity, "ms-teams", "Chat | Bob"),
             At("chat_2", 13, 10, SourceKind.WindowActivity, "ms-teams", "Chat | Bob"),
+            At("doc_browser_1", 17, 0, SourceKind.WindowActivity, "chrome", "Weekly meeting notes - Google Docs"),
+            At("doc_browser_2", 17, 10, SourceKind.WindowActivity, "chrome", "Weekly meeting notes - Google Docs"),
             At("short_zoom", 15, 0, SourceKind.WindowActivity, "Zoom", "Zoom Meeting")
         };
         var service = CreateService(events, new ScriptedModelGateway("", operational: false));

@@ -39,16 +39,24 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
     private static readonly string[] AmbiguousAppTokens =
     [
         "teams", "ms-teams", "slack", "dingtalk", "钉钉", "feishu", "飞书", "lark",
-        "wecom", "企业微信", "chrome", "firefox", "edge", "safari", "brave", "arc", "opera"
+        "wecom", "企业微信"
+    ];
+
+    // Browser windows only qualify through a specific meeting title or the browser-tab host rule;
+    // a Google Docs tab titled “weekly meeting notes” must not become a meeting.
+    private static readonly string[] BrowserAppTokens =
+    [
+        "chrome", "firefox", "edge", "safari", "brave", "arc", "opera"
     ];
 
     // Specific enough that a document merely containing “会议” does not qualify. These phrases
     // are accepted for any app; generic single words require one of the collaboration apps above.
     private static readonly string[] StrongTitlePhrases =
     [
-        "zoom meeting", "zoom webinar", "google meet", "microsoft teams meeting", "teams meeting",
-        "webex meeting", "腾讯会议", "钉钉会议", "飞书会议", "视频会议", "语音会议", "电话会议",
-        "线上会议", "会议进行中", "meeting in progress", "huddle", "call with"
+        "zoom meeting", "zoom webinar", "google meet", "meet - ", "meeting - ",
+        "microsoft teams meeting", "teams meeting", "webex meeting", "腾讯会议", "钉钉会议",
+        "飞书会议", "视频会议", "语音会议", "电话会议", "线上会议", "会议进行中",
+        "meeting in progress", "huddle", "call with"
     ];
 
     private static readonly string[] CollaborationTitlePhrases =
@@ -346,6 +354,11 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
         if (ContainsStrongTitle(title))
         {
             return new MeetingMatch(false, true, $"会议标题：{title}");
+        }
+
+        if (BrowserAppTokens.Any(token => Contains(app, token)))
+        {
+            return null;
         }
 
         if (AmbiguousAppTokens.Any(token => Contains(app, token)) &&
