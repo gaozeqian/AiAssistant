@@ -47,6 +47,50 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task MainWindow_CloseWithTrayHidesAndKeepsRunning() => RunInHeadlessSession(() =>
+    {
+        using var shell = CreateShell();
+        var shutdownRequested = false;
+        var window = new MainWindow
+        {
+            DataContext = shell,
+            TrayAvailable = true,
+            ShutdownRequested = () => shutdownRequested = true
+        };
+        window.Show();
+
+        window.Close();
+
+        Assert.False(shutdownRequested);
+        Assert.False(shell.IsExitRequested);
+        Assert.False(window.IsVisible);
+        shell.IsExitRequested = true;
+        window.Close();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task MainWindow_CloseWithoutTrayRequestsShutdown() => RunInHeadlessSession(() =>
+    {
+        using var shell = CreateShell();
+        var shutdownRequested = false;
+        var window = new MainWindow
+        {
+            DataContext = shell,
+            TrayAvailable = false,
+            ShutdownRequested = () => shutdownRequested = true
+        };
+        window.Show();
+
+        window.Close();
+
+        Assert.True(shutdownRequested);
+        Assert.True(shell.IsExitRequested);
+        window.Close();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task MainWindow_ExposesAccessibleTabNamesAndAccelerators() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
