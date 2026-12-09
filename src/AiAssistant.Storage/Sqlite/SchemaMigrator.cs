@@ -209,6 +209,24 @@ internal static class SchemaMigrator
                 embedding_blob BLOB NOT NULL,
                 norm REAL NOT NULL
             );
+            """),
+        new(
+            new SchemaVersion(11, "S16_RangeReports"),
+            """
+            CREATE TABLE IF NOT EXISTS range_reports (
+                id TEXT PRIMARY KEY,
+                from_date TEXT NOT NULL,
+                to_date TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                markdown TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                trigger_source INTEGER NOT NULL,
+                generated_at_utc TEXT NOT NULL,
+                UNIQUE(from_date, to_date, version)
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_range_reports_range ON range_reports(from_date, to_date, version);
             """)
     ];
 

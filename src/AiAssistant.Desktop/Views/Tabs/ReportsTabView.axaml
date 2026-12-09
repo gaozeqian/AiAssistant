@@ -20,14 +20,62 @@
             <Button Content="周报" Classes="segment" Classes.selected="{Binding IsWeeklyView}"
                     Command="{Binding ShowWeeklyCommand}"
                     automation:AutomationProperties.Name="切换到周报" />
+            <Button Content="区间" Classes="segment" Classes.selected="{Binding IsRangeView}"
+                    Command="{Binding ShowRangeCommand}"
+                    automation:AutomationProperties.Name="切换到区间报告" />
           </StackPanel>
         </StackPanel>
 
-        <!-- 1. 日期：日报按当天，周报取所在周，共用同一个选择器。 -->
+        <!-- 1. 日期：日报按当天，周报取所在周，区间用起止日期。 -->
         <StackPanel Grid.Row="1" Spacing="{DynamicResource SpacingXs}" Margin="0,12,0,0">
-          <TextBlock Text="报告日期（周报取所在周）" Classes="muted" />
-          <DatePicker SelectedDate="{Binding SelectedDate}" Initialized="OnDatePickerInitialized"
-                      automation:AutomationProperties.Name="报告日期" />
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding !IsRangeView}">
+            <TextBlock Text="报告日期（周报取所在周）" Classes="muted" />
+            <DatePicker SelectedDate="{Binding SelectedDate}" Initialized="OnDatePickerInitialized"
+                        automation:AutomationProperties.Name="报告日期" />
+          </StackPanel>
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding IsRangeView}">
+            <TextBlock Text="区间（最多 366 天）" Classes="muted" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingSm}">
+              <DatePicker SelectedDate="{Binding RangeFromDate}" HorizontalAlignment="Stretch"
+                          automation:AutomationProperties.Name="区间开始日期" />
+              <DatePicker Grid.Column="1" SelectedDate="{Binding RangeToDate}" HorizontalAlignment="Stretch"
+                          automation:AutomationProperties.Name="区间结束日期" />
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingXs}">
+              <Button Classes="secondary" Content="最近 7 天" Command="{Binding RangeLast7DaysCommand}"
+                      automation:AutomationProperties.Name="最近 7 天" />
+              <Button Classes="secondary" Content="最近 30 天" Command="{Binding RangeLast30DaysCommand}"
+                      automation:AutomationProperties.Name="最近 30 天" />
+            </StackPanel>
+          </StackPanel>
+
+          <Expander Header="报告模板" HorizontalAlignment="Stretch" IsExpanded="False">
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <ComboBox ItemsSource="{Binding TemplateOptions}" SelectedItem="{Binding SelectedTemplate}"
+                        HorizontalAlignment="Stretch"
+                        automation:AutomationProperties.Name="报告模板">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ReportTemplateOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <CheckBox Content="概览与成果" IsChecked="{Binding IncludeSummary}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含概览与成果" />
+              <CheckBox Content="时间线" IsChecked="{Binding IncludeTimeline}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含时间线" />
+              <CheckBox Content="统计与应用分布" IsChecked="{Binding IncludeStats}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含统计与应用分布" />
+              <CheckBox Content="站会视图" IsChecked="{Binding IncludeStandup}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含站会视图" />
+              <TextBlock Text="{Binding TemplateStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" TextWrapping="Wrap" />
+            </StackPanel>
+          </Expander>
         </StackPanel>
 
         <!-- 2. 四种操作两边完全一致。 -->
@@ -175,6 +223,21 @@
                        HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
                        IsVisible="{Binding !HasWeeklyVersions}" />
           </Grid>
+          <Grid IsVisible="{Binding IsRangeView}">
+            <ListBox ItemsSource="{Binding RangeVersions}" SelectedItem="{Binding SelectedRangeVersion}"
+                     Background="Transparent" BorderThickness="0"
+                     automation:AutomationProperties.Name="区间报告版本列表">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RangeReportVersionItem">
+                  <TextBlock Text="{Binding DisplayText}" Padding="6,8" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="该区间还没有报告。选择起止日期后点击「生成」。"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
+                       IsVisible="{Binding !HasRangeVersions}" />
+          </Grid>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" VerticalAlignment="Top" IsVisible="{Binding IsGenerating}" />
         </Grid>
 
@@ -185,6 +248,10 @@
                      Classes="liveStatus" IsVisible="{Binding ShowDailyStatus}" />
           <TextBlock Text="{Binding WeeklyStatus}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                      Classes="liveStatus" IsVisible="{Binding ShowWeeklyStatus}" />
+          <TextBlock Text="{Binding RangeStatus}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" IsVisible="{Binding ShowRangeStatus}" />
+          <TextBlock Text="{Binding CopyStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" IsVisible="{Binding HasCopyStatus}" />
           <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
                      Classes="liveError" IsVisible="{Binding HasError}" />
         </StackPanel>
@@ -194,13 +261,20 @@
     <Border Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
             Padding="{DynamicResource SpaceXl}">
       <Grid RowDefinitions="Auto,*">
-        <StackPanel Spacing="{DynamicResource SpacingXs}">
-          <TextBlock Text="{Binding ContentTitle}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource MutedBrush}"
-                     IsVisible="{Binding ShowDailyView}" />
-          <TextBlock Text="{Binding WeeklyVersionText}" Foreground="{DynamicResource MutedBrush}"
-                     IsVisible="{Binding IsWeeklyView}" />
-        </StackPanel>
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+          <StackPanel Spacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="{Binding ContentTitle}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding ShowDailyView}" />
+            <TextBlock Text="{Binding WeeklyVersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding IsWeeklyView}" />
+            <TextBlock Text="{Binding RangeVersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding IsRangeView}" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="secondary" Content="复制 Markdown"
+                  Command="{Binding CopyMarkdownCommand}" VerticalAlignment="Top"
+                  automation:AutomationProperties.Name="复制当前报告 Markdown" />
+        </Grid>
 
         <!-- 日报正文 -->
         <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
@@ -246,6 +320,46 @@
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
                        VerticalAlignment="Center" Margin="24"
                        IsVisible="{Binding !HasWeeklyMarkdown}" />
+          </Grid>
+        </Grid>
+
+        <!-- 区间报告正文：任意起止日期的统计 + Markdown -->
+        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding IsRangeView}">
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                    Padding="{DynamicResource SpaceMd}" IsVisible="{Binding IsRangeReportDegraded}">
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="当前为统计模式：未配置可用模型，报告只包含本地统计与时间线。"
+                           Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap" />
+                <Button Classes="secondary" Content="配置模型"
+                        Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
+                        CommandParameter="6"
+                        HorizontalAlignment="Left"
+                        automation:AutomationProperties.Name="配置模型以生成叙述总结" />
+              </StackPanel>
+            </Border>
+            <ItemsControl ItemsSource="{Binding RangeBars}"
+                          automation:AutomationProperties.Name="区间每日分布">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:DailyBarItem">
+                <Grid ColumnDefinitions="56,*,90" Margin="0,2">
+                  <TextBlock Text="{Binding DateText}" FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
+                               Height="10" VerticalAlignment="Center" Margin="0,0,8,0"
+                               automation:AutomationProperties.Name="当日活动量" />
+                  <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource FontSizeBody}"
+                             Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+          <Grid Grid.Row="1" Margin="0,12,0,0">
+            <md:MarkdownScrollViewer Markdown="{Binding RangeMarkdown}" SaveScrollValueWhenContentUpdated="False" />
+            <TextBlock Text="还没有区间报告。选择起止日期后点击「生成」。"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
+                       VerticalAlignment="Center" Margin="24"
+                       IsVisible="{Binding !HasRangeMarkdown}" />
           </Grid>
         </Grid>
       </Grid>

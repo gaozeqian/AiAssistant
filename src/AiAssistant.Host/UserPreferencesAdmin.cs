@@ -170,6 +170,24 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         return UpdateAsync(_data with { PublicCloudConsentHistory = normalized }, ct);
     }
 
+    public Task SetReportPresentationAsync(
+        ReportTemplateKind template,
+        bool includeSummary,
+        bool includeTimeline,
+        bool includeStats,
+        bool includeStandup,
+        CancellationToken ct = default) =>
+        UpdateAsync(
+            _data with
+            {
+                ReportTemplate = template,
+                ReportIncludeSummary = includeSummary,
+                ReportIncludeTimeline = includeTimeline,
+                ReportIncludeStats = includeStats,
+                ReportIncludeStandup = includeStandup
+            },
+            ct);
+
     private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
     {
         await _store.SaveAsync(next, ct);
@@ -195,7 +213,12 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             // already ran the app, so do not interrupt them with a first-run wizard after upgrade.
             OnboardingState: _data.OnboardingState
                              ?? (_data.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted),
-            PublicCloudConsentHistory: _data.PublicCloudConsentHistory ?? []);
+            PublicCloudConsentHistory: _data.PublicCloudConsentHistory ?? [],
+            ReportTemplate: _data.ReportTemplate ?? ReportTemplateKind.Daily,
+            ReportIncludeSummary: _data.ReportIncludeSummary ?? true,
+            ReportIncludeTimeline: _data.ReportIncludeTimeline ?? true,
+            ReportIncludeStats: _data.ReportIncludeStats ?? true,
+            ReportIncludeStandup: _data.ReportIncludeStandup ?? true);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {

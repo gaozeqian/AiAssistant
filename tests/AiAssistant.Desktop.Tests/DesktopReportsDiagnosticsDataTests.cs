@@ -769,9 +769,12 @@ public sealed partial class DesktopViewModelTests
         await shell.InitializeAsync();
         shell.SelectedSectionIndex = ShellSection.Reports;
 
-        // 自动日报现在是可折叠块：先展开，模板才会实例化内部控件。
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Expander>().Any(item => item.IsVisible));
-        window.GetVisualDescendants().OfType<Expander>().First(item => item.IsVisible).IsExpanded = true;
+        // 自动日报现在是可折叠块：先按 x:Name 找到它再展开，模板才会实例化内部控件。
+        // （页面上还新增了「报告模板」Expander，不能再用“第一个可见 Expander”。）
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Expander>()
+            .Any(item => item.Name == "DailyScheduleExpander"));
+        window.GetVisualDescendants().OfType<Expander>()
+            .First(item => item.Name == "DailyScheduleExpander").IsExpanded = true;
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TimePicker>().Any());
         // 自动日报与自动周报各有一个 TimePicker：按无障碍名称取日报那个。
         var picker = window.GetVisualDescendants().OfType<TimePicker>()

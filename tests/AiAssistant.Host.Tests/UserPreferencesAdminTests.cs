@@ -78,6 +78,17 @@ public sealed class UserPreferencesAdminTests
         await admin.SetPublicCloudConsentHistoryAsync(consentHistory, CancellationToken.None);
         Assert.Equal(consentHistory, admin.Current.PublicCloudConsentHistory);
 
+        await admin.SetReportPresentationAsync(
+            ReportTemplateKind.Weekly,
+            includeSummary: true,
+            includeTimeline: false,
+            includeStats: true,
+            includeStandup: false,
+            CancellationToken.None);
+        Assert.Equal(ReportTemplateKind.Weekly, admin.Current.ReportTemplate);
+        Assert.False(admin.Current.ReportIncludeTimeline);
+        Assert.False(admin.Current.ReportIncludeStandup);
+
         // A fresh admin reads the same choices back from preferences.json.
         var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
         Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
@@ -90,6 +101,11 @@ public sealed class UserPreferencesAdminTests
         Assert.Equal(["AcmeCRM", "Secret Notes"], reloaded.Current.CaptureBlacklist);
         Assert.Equal(OnboardingState.Skipped, reloaded.Current.OnboardingState);
         Assert.Equal(consentHistory, reloaded.Current.PublicCloudConsentHistory);
+        Assert.Equal(ReportTemplateKind.Weekly, reloaded.Current.ReportTemplate);
+        Assert.True(reloaded.Current.ReportIncludeSummary);
+        Assert.False(reloaded.Current.ReportIncludeTimeline);
+        Assert.True(reloaded.Current.ReportIncludeStats);
+        Assert.False(reloaded.Current.ReportIncludeStandup);
     }
 
     [Fact]

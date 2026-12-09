@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
 
 namespace AiAssistant.Application.UseCases;
 
@@ -56,9 +57,66 @@ public static class ReportExportFormatExtensions
 public sealed class RangeReportUseCase(
     IRangeReportService service,
     IClock clock,
-    IReportRasterizer? rasterizer = null)
+    IReportRasterizer? rasterizer = null,
+    IRangeReportRepository? history = null)
 {
+    private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
+
     public DateOnly Today => clock.Now().LocalDate;
+
+    public bool HasHistory => history is not null;
+
+    /// <summary>Generates and appends a version for the exact from/to pair (desktop range view).</summary>
+    public async Task<RangeReportRecord> GenerateAndStoreAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        ReportTriggerSource triggerSource,
+        CancellationToken ct = default)
+    {
+        if (history is null)
+        {
+            throw new InvalidOperationException("区间报告历史未配置。");
+        }
+
+        var report = await GenerateAsync(fromDate, toDate, ct);
+        var payload = JsonSerializer.Serialize(report, PayloadOptions);
+        return await history.AppendAsync(
+            report.FromDate,
+            report.ToDate,
+            report.Markdown,
+            payload,
+            report.ModelId,
+            triggerSource,
+            clock.UtcNow,
+            ct);
+    }
+
+    public Task<IReadOnlyList<RangeReportRecord>> ListVersionsAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct = default)
+    {
+        if (history is null)
+        {
+            return Task.FromResult<IReadOnlyList<RangeReportRecord>>([]);
+        }
+
+        return history.ListVersionsAsync(fromDate, toDate, ct);
+    }
+
+    /// <summary>Rebuilds the exportable payload of a stored version; null when it is unreadable.</summary>
+    public static RangeReport? ToRangeReport(RangeReportRecord stored)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        try
+        {
+            return JsonSerializer.Deserialize<RangeReport>(stored.PayloadJson, PayloadOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Monday-based week containing <paramref name="date"/>.</summary>
     public static (DateOnly From, DateOnly To) WeekContaining(DateOnly date)
