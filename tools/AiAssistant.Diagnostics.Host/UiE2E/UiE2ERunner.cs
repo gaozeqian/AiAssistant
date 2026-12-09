@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.Text;
+using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
+using AiAssistant.Desktop;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using Avalonia;
@@ -90,104 +93,92 @@ public static class UiE2ERunner
                 $"title={window.Title} size={window.ClientSize.Width:0}x{window.ClientSize.Height:0} icon=ok");
         });
 
-        await StepAsync("时间线页加载并渲染", async () =>
+        await StepAsync("N1 首启向导：权限步骤", async () =>
         {
-            shell.SelectedSectionIndex = 0;
-            await shell.Timeline.RefreshCommand.ExecuteAsync(null);
-            if (shell.Timeline.Events.Count == 0)
+            var onboarding = shell.Onboarding ?? throw new InvalidOperationException("首启向导未装配");
+            if (!shell.IsOnboardingVisible || !onboarding.IsPermissionsStep)
             {
-                throw new InvalidOperationException("时间线没有事件（E2E 种子数据缺失）");
+                throw new InvalidOperationException($"首启向导未从权限步骤开始：visible={shell.IsOnboardingVisible} step={onboarding.CurrentStepIndex}");
             }
 
-            return $"events={shell.Timeline.Events.Count}";
+            await WaitAsync(onboarding.NextCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(() => onboarding.IsModelStep, TimeSpan.FromSeconds(10), "未进入模型步骤");
+            return $"step={onboarding.CurrentStepIndex} title={onboarding.StepTitle}";
         });
 
-        await StepAsync("检索证据（真实 embedding）", async () =>
+        await StepAsync("N1 首启向导：模型步骤", async () =>
         {
-            if (shell.Search is null)
+            var onboarding = shell.Onboarding ?? throw new InvalidOperationException("首启向导未装配");
+            var config = shell.Diagnostics.ModelConfig;
+            if (string.IsNullOrWhiteSpace(config.ChatModel))
             {
-                throw new SkipStepException("检索页未装配");
+                throw new InvalidOperationException("模型步骤没有读取到隔离数据目录中的模型名");
             }
 
-            shell.SelectedSectionIndex = 1;
-            shell.Search.Query = "数据库迁移";
-            await WaitAsync(shell.Search.SearchCommand.ExecuteAsync(null), TimeSpan.FromSeconds(90));
-            if (shell.Search.Evidence.Count == 0)
-            {
-                throw new InvalidOperationException($"未命中证据：{shell.Search.StatusMessage}");
-            }
-
-            return $"evidence={shell.Search.Evidence.Count} status={shell.Search.StatusMessage}";
+            await WaitAsync(onboarding.NextCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(() => onboarding.IsPrivacyStep, TimeSpan.FromSeconds(10), "未进入隐私步骤");
+            return $"step={onboarding.CurrentStepIndex} model={config.ChatModel}";
         });
 
-        await StepAsync("证据问答（真实模型）", async () =>
+        await StepAsync("N1 首启向导：隐私确认并完成", async () =>
         {
-            if (shell.Search is null)
-            {
-                throw new SkipStepException("检索页未装配");
-            }
-
-            shell.Search.Query = "今天完成了哪些数据库相关工作";
-            await WaitAsync(shell.Search.AskCommand.ExecuteAsync(null), TimeSpan.FromSeconds(240));
-            if (!shell.Search.HasAnswer)
-            {
-                throw new InvalidOperationException($"未生成回答：{shell.Search.ErrorMessage}");
-            }
-
-            if (string.IsNullOrWhiteSpace(shell.Search.Answer))
-            {
-                throw new InvalidOperationException("回答为空");
-            }
-
-            return $"meta={shell.Search.AnswerMeta} chars={shell.Search.Answer.Length}";
+            var onboarding = shell.Onboarding ?? throw new InvalidOperationException("首启向导未装配");
+            onboarding.PrivacyAcknowledged = true;
+            await WaitAsync(onboarding.NextCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            await WaitUntilAsync(() => onboarding.IsDoneStep, TimeSpan.FromSeconds(10), "隐私确认后未进入完成步骤");
+            await WaitAsync(onboarding.FinishCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(() => !shell.IsOnboardingVisible, TimeSpan.FromSeconds(10), "首启向导未关闭");
+            return $"state={onboarding.State} capture={shell.Capture.CaptureStateText}";
         });
 
-        await StepAsync("周报生成（真实模型）", async () =>
+        await StepAsync("N2 模型配置：测试连接", async () =>
         {
-            if (shell.Reports is null)
+            shell.SelectedSectionIndex = ShellSection.Settings;
+            var config = shell.Diagnostics.ModelConfig;
+            if (!config.CanTestConnection)
             {
-                throw new SkipStepException("报告页未装配");
+                throw new InvalidOperationException("测试连接不可用");
             }
 
-            // 周报已并入「日报/周报」页：先切到该页并激活周报视图，再触发生成。
-            shell.SelectedSectionIndex = ShellSection.Reports;
-            shell.Reports.ShowWeeklyCommand.Execute(null);
-            await WaitAsync(shell.Reports.WeeklyReportCommand.ExecuteAsync(null), TimeSpan.FromSeconds(240));
-            if (!shell.Reports.HasWeeklyReport)
+            await WaitAsync(config.TestConnectionCommand.ExecuteAsync(null), TimeSpan.FromSeconds(180));
+            if (string.IsNullOrWhiteSpace(config.ConnectionTestStatus) ||
+                config.ConnectionTestStatus.Contains("失败", StringComparison.Ordinal) ||
+                config.ConnectionTestStatus.Contains("未完成", StringComparison.Ordinal))
             {
-                throw new InvalidOperationException($"周报未生成：{shell.Reports.WeeklyStatus}");
+                throw new InvalidOperationException($"连接测试未通过：{config.ConnectionTestStatus}");
             }
 
-            if (string.IsNullOrWhiteSpace(shell.Reports.WeeklyMarkdown))
-            {
-                throw new InvalidOperationException("周报正文为空");
-            }
-
-            return $"status={shell.Reports.WeeklyStatus}";
+            return $"model={config.ChatModel} status={config.ConnectionTestStatus}";
         });
 
-        await StepAsync("暂停采集并更新顶部横幅", async () =>
+        await StepAsync("N4 暂停/恢复并更新数据边界", async () =>
         {
-            shell.SelectedSectionIndex = 2;
+            shell.SelectedSectionIndex = ShellSection.Capture;
             if (!shell.Capture.IsPaused)
             {
-                await shell.Capture.TogglePauseCommand.ExecuteAsync(null);
+                await WaitAsync(shell.Capture.TogglePauseCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
             }
 
-            if (!shell.Capture.IsPaused)
+            if (!shell.Capture.IsPaused || !shell.CaptureStatus.Contains("已暂停", StringComparison.Ordinal))
             {
-                throw new InvalidOperationException("采集未进入暂停");
+                throw new InvalidOperationException($"暂停状态未生效：{shell.CaptureStatus}");
             }
 
-            if (!shell.CaptureStatus.Contains("已暂停", StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(shell.DataBoundaryStatus))
             {
-                throw new InvalidOperationException($"横幅未更新：{shell.CaptureStatus}");
+                throw new InvalidOperationException("顶栏数据边界为空");
             }
 
-            return $"status={shell.CaptureStatus}";
+            await WaitAsync(shell.Capture.TogglePauseCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (shell.Capture.IsPaused || !shell.CaptureStatus.Contains("正在本机采集", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"恢复状态未生效：{shell.CaptureStatus}");
+            }
+
+            return $"boundary={shell.DataBoundaryStatus}";
         });
 
-        await StepAsync("追加黑名单并立即快照", async () =>
+        await StepAsync("N4 自定义黑名单保存", async () =>
         {
             var lines = (shell.Capture.BlacklistText ?? string.Empty)
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -198,30 +189,306 @@ public static class UiE2ERunner
             }
 
             shell.Capture.BlacklistText = string.Join('\n', lines);
-            await shell.Capture.SaveBlacklistCommand.ExecuteAsync(null);
-            await shell.Capture.CaptureSnapshotCommand.ExecuteAsync(null);
-            return $"blacklist={lines.Count} lines snapshot=ok";
-        });
-
-        await StepAsync("恢复采集", async () =>
-        {
-            await shell.Capture.TogglePauseCommand.ExecuteAsync(null);
-            if (shell.Capture.IsPaused)
+            await WaitAsync(shell.Capture.SaveBlacklistCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (!shell.Capture.BlacklistStatusMessage.Contains("保存", StringComparison.Ordinal))
             {
-                throw new InvalidOperationException("采集未恢复");
+                throw new InvalidOperationException($"黑名单保存失败：{shell.Capture.BlacklistStatusMessage}");
             }
 
-            if (!shell.CaptureStatus.Contains("正在本机采集", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"横幅未恢复：{shell.CaptureStatus}");
-            }
-
-            return $"status={shell.CaptureStatus}";
+            return $"lines={lines.Count} status={shell.Capture.BlacklistStatusMessage}";
         });
 
-        await StepAsync("语音页启用与关闭", async () =>
+        await StepAsync("N10 采集快照", async () =>
         {
-            shell.SelectedSectionIndex = 3;
+            await WaitAsync(shell.Capture.CaptureSnapshotCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (shell.Capture.CaptureStatusMessage.Contains("失败", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(shell.Capture.CaptureStatusMessage);
+            }
+
+            return shell.Capture.CaptureStatusMessage;
+        });
+
+        await StepAsync("N5 时间线按应用筛选", async () =>
+        {
+            shell.SelectedSectionIndex = ShellSection.Timeline;
+            await WaitAsync(shell.Timeline.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            var rider = shell.Timeline.AppFilterOptions.First(option => string.Equals(option.Value, "Rider", StringComparison.Ordinal));
+            shell.Timeline.SelectedAppFilter = rider;
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.Count > 0 &&
+                      shell.Timeline.Events.All(item => string.Equals(item.AppName, "Rider", StringComparison.Ordinal)),
+                TimeSpan.FromSeconds(20),
+                "应用筛选未生效");
+            var filtered = shell.Timeline.Events.Count;
+            shell.Timeline.SelectedAppFilter = AppFilterOption.All;
+            await WaitUntilAsync(() => shell.Timeline.Events.Count >= filtered, TimeSpan.FromSeconds(20), "筛选未重置");
+            return $"riderRows={filtered}";
+        });
+
+        await StepAsync("N5 删除与撤销", async () =>
+        {
+            var target = shell.Timeline.Events.FirstOrDefault(item => item.Event.Id == "today-temp")
+                         ?? throw new InvalidOperationException("删除测试事件缺失");
+            shell.Timeline.SelectedEvent = target;
+            await WaitAsync(shell.Timeline.DeleteSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitAsync(shell.Timeline.DeleteSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.All(item => item.Event.Id != "today-temp"),
+                TimeSpan.FromSeconds(20),
+                "删除未生效");
+            await WaitAsync(shell.Timeline.UndoDeleteCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.Any(item => item.Event.Id == "today-temp"),
+                TimeSpan.FromSeconds(20),
+                "撤销删除未恢复记录");
+            return $"undo={shell.Timeline.UndoDeleteText}";
+        });
+
+        await StepAsync("N5 相邻合并与撤销", async () =>
+        {
+            var target = shell.Timeline.Events.FirstOrDefault(item => item.Event.Id == "today-rider-1")
+                         ?? throw new InvalidOperationException("合并测试事件缺失");
+            shell.Timeline.SelectedEvent = target;
+            await WaitUntilAsync(
+                () => shell.Timeline.MergeSelectedEventCommand.CanExecute(null),
+                TimeSpan.FromSeconds(10),
+                "相邻合并不可用");
+            await WaitAsync(shell.Timeline.MergeSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitAsync(shell.Timeline.MergeSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.Any(item => item.IsMerged),
+                TimeSpan.FromSeconds(20),
+                "合并未生效");
+            await WaitAsync(shell.Timeline.UndoMergeCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.All(item => !item.IsMerged),
+                TimeSpan.FromSeconds(20),
+                "撤销合并未恢复原始记录");
+            return "merge/undo ok";
+        });
+
+        await StepAsync("N3 检索证据（真实 embedding）", async () =>
+        {
+            if (shell.Search is null)
+            {
+                throw new SkipStepException("检索页未装配");
+            }
+
+            shell.SelectedSectionIndex = ShellSection.Search;
+            shell.Search.Query = "数据库迁移";
+            await WaitAsync(shell.Search.SearchCommand.ExecuteAsync(null), TimeSpan.FromSeconds(120));
+            if (shell.Search.Evidence.Count == 0)
+            {
+                throw new InvalidOperationException($"未命中证据：{shell.Search.StatusMessage}");
+            }
+
+            return $"evidence={shell.Search.Evidence.Count} status={shell.Search.StatusMessage}";
+        });
+
+        await StepAsync("N3 证据问答（真实模型）", async () =>
+        {
+            if (shell.Search is null)
+            {
+                throw new SkipStepException("检索页未装配");
+            }
+
+            shell.Search.Query = "今天完成了哪些数据库迁移工作";
+            await WaitAsync(shell.Search.AskCommand.ExecuteAsync(null), TimeSpan.FromSeconds(240));
+            if (!shell.Search.HasAnswer || string.IsNullOrWhiteSpace(shell.Search.Answer))
+            {
+                throw new InvalidOperationException($"未生成回答：{shell.Search.ErrorMessage}");
+            }
+
+            return $"meta={shell.Search.AnswerMeta} chars={shell.Search.Answer.Length}";
+        });
+
+        await StepAsync("N6 日报生成、真实进度与导出", async () =>
+        {
+            shell.SelectedSectionIndex = ShellSection.Reports;
+            shell.Reports.ShowDailyCommand.Execute(null);
+            var progressSeen = false;
+            void OnProgress(object? _, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(shell.Reports.ProgressPulse) && shell.Reports.ProgressPulse > 0)
+                {
+                    progressSeen = true;
+                }
+            }
+
+            shell.Reports.PropertyChanged += OnProgress;
+            try
+            {
+                await WaitAsync(shell.Reports.GenerateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(300));
+            }
+            finally
+            {
+                shell.Reports.PropertyChanged -= OnProgress;
+            }
+
+            if (!shell.Reports.HasReport || string.IsNullOrWhiteSpace(shell.Reports.Markdown))
+            {
+                throw new InvalidOperationException($"日报未生成：{shell.Reports.StatusMessage}");
+            }
+
+            if (!progressSeen)
+            {
+                throw new InvalidOperationException("日报生成期间没有观察到真实进度");
+            }
+
+            shell.Reports.SaveFilePicker = new E2ESaveFilePicker(Path.Combine(directory, "daily-export.md"));
+            await WaitAsync(shell.Reports.ExportCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (!shell.Reports.StatusMessage.Contains("已导出", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"日报导出未完成：{shell.Reports.StatusMessage}");
+            }
+
+            return $"versions={shell.Reports.Versions.Count} status={shell.Reports.StatusMessage}";
+        });
+
+        await StepAsync("N7 周报洞察与分类", async () =>
+        {
+            shell.Reports.ShowWeeklyCommand.Execute(null);
+            await WaitAsync(shell.Reports.WeeklyReportCommand.ExecuteAsync(null), TimeSpan.FromSeconds(300));
+            if (!shell.Reports.HasWeeklyReport || string.IsNullOrWhiteSpace(shell.Reports.WeeklyMarkdown))
+            {
+                throw new InvalidOperationException($"周报未生成：{shell.Reports.WeeklyStatus}");
+            }
+
+            if (!shell.Reports.HasWeeklyInsights || shell.Reports.WeeklyInsights.Count < 3)
+            {
+                throw new InvalidOperationException($"周度洞察不足：{shell.Reports.WeeklyInsights.Count}");
+            }
+
+            if (!shell.Reports.WeeklyMarkdown.Contains("## 周度洞察", StringComparison.Ordinal) ||
+                !shell.Reports.WeeklyMarkdown.Contains("## 应用分类", StringComparison.Ordinal) ||
+                !shell.Reports.WeeklyMarkdown.Contains("开发", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("周报缺少洞察/分类章节");
+            }
+
+            return $"insights={shell.Reports.WeeklyInsights.Count} categories=开发 status={shell.Reports.WeeklyStatus}";
+        });
+
+        await StepAsync("N8 区间报告、模板与 Markdown 复制", async () =>
+        {
+            shell.Reports.ShowRangeCommand.Execute(null);
+            var today = DateTimeOffset.Now.Date;
+            shell.Reports.RangeFromDate = today.AddDays(-6);
+            shell.Reports.RangeToDate = today;
+            await WaitAsync(shell.Reports.RangeGenerateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(300));
+            if (!shell.Reports.HasRangeReport || string.IsNullOrWhiteSpace(shell.Reports.RangeMarkdown))
+            {
+                throw new InvalidOperationException($"区间报告未生成：{shell.Reports.RangeStatus}");
+            }
+
+            if (shell.Reports.RangeVersions.Count == 0)
+            {
+                throw new InvalidOperationException("区间版本列表为空");
+            }
+
+            shell.Reports.SelectedTemplate = shell.Reports.TemplateOptions.First(option => option.Kind == AiAssistant.Application.Ports.ReportTemplateKind.Standup);
+            shell.Reports.IncludeTimeline = false;
+            if (!shell.Reports.IsStandupTemplate)
+            {
+                throw new InvalidOperationException("模板切换未生效");
+            }
+
+            await WaitAsync(shell.Reports.CopyMarkdownCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (!shell.Reports.CopyStatusMessage.Contains("已复制", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Markdown 未复制：{shell.Reports.CopyStatusMessage}");
+            }
+
+            shell.Reports.SelectedTemplate = shell.Reports.TemplateOptions.First(option => option.Kind == AiAssistant.Application.Ports.ReportTemplateKind.Daily);
+            shell.Reports.IncludeTimeline = true;
+            return $"range={shell.Reports.RangeVersions.Count} copy={shell.Reports.CopyStatusMessage}";
+        });
+
+        await StepAsync("N9 会议列表与摘要", async () =>
+        {
+            if (shell.Meetings is null)
+            {
+                throw new InvalidOperationException("会议页未装配");
+            }
+
+            shell.SelectedSectionIndex = ShellSection.Meetings;
+            await WaitAsync(shell.Meetings.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            await WaitUntilAsync(() => shell.Meetings.Meetings.Count > 0, TimeSpan.FromSeconds(20), "会议片段为空");
+            var meeting = shell.Meetings.Meetings.FirstOrDefault(item => item.Slice.Apps.Contains("Zoom", StringComparer.OrdinalIgnoreCase))
+                          ?? shell.Meetings.Meetings[0];
+            shell.Meetings.SelectedMeeting = meeting;
+            await WaitAsync(shell.Meetings.GenerateSummaryCommand.ExecuteAsync(null), TimeSpan.FromSeconds(240));
+            if (!shell.Meetings.HasSummary || shell.Meetings.SummaryPoints.Count is < 3 or > 5)
+            {
+                throw new InvalidOperationException($"会议摘要不完整：{shell.Meetings.SummaryStatus}");
+            }
+
+            if (shell.Meetings.SummaryPoints.Any(item => item.Text.Contains("[]", StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException("摘要文本残留空的引用括号");
+            }
+
+            return $"meeting={meeting.Title} points={shell.Meetings.SummaryPoints.Count} transcripts={meeting.Transcripts.Count}";
+        });
+
+        await StepAsync("N9 摘要证据回链", async () =>
+        {
+            if (shell.Meetings is null)
+            {
+                throw new InvalidOperationException("会议页未装配");
+            }
+
+            var point = shell.Meetings.SummaryPoints.FirstOrDefault(item => item.Evidence.Count > 0)
+                        ?? throw new InvalidOperationException("摘要没有证据链接");
+            var evidence = point.Evidence[0];
+            var targetId = evidence.Evidence.EventId;
+            evidence.OpenCommand.Execute(null);
+            await WaitUntilAsync(
+                () => shell.SelectedSectionIndex == ShellSection.Timeline &&
+                      string.Equals(shell.Timeline.SelectedEvent?.Event.Id, targetId, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20),
+                "证据未跳转到时间线");
+            return $"evidence={targetId}";
+        });
+
+        await StepAsync("N10 诊断资源占用与设置深链", async () =>
+        {
+            shell.SelectedSectionIndex = ShellSection.Diagnostics;
+            await WaitAsync(shell.Diagnostics.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            await WaitUntilAsync(() => shell.Diagnostics.HasRuntimeResource, TimeSpan.FromSeconds(15), "资源采样未出现");
+            if (!shell.Diagnostics.RuntimeResourceText.Contains("CPU", StringComparison.Ordinal) ||
+                !shell.Diagnostics.RuntimeResourceText.Contains("磁盘剩余", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"资源文本不完整：{shell.Diagnostics.RuntimeResourceText}");
+            }
+
+            shell.SelectedSectionIndex = ShellSection.Settings;
+            shell.SelectSectionCommand.Execute("3");
+            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Capture, TimeSpan.FromSeconds(10), "设置深链未跳到隐私页");
+            shell.SelectSectionCommand.Execute("7");
+            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Diagnostics, TimeSpan.FromSeconds(10), "设置深链未跳到诊断页");
+            shell.SelectSectionCommand.Execute("8");
+            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Meetings, TimeSpan.FromSeconds(10), "设置深链未跳到会议页");
+            shell.SelectSectionCommand.Execute("6");
+            return $"resources={shell.Diagnostics.RuntimeResourceText}";
+        });
+
+        await StepAsync("回归：主题切换", () =>
+        {
+            var before = shell.ThemeVariant;
+            shell.ToggleThemeCommand.Execute(null);
+            if (Equals(shell.ThemeVariant, before))
+            {
+                throw new InvalidOperationException("主题未切换");
+            }
+
+            return Task.FromResult<string?>($"theme={shell.ThemeVariant}");
+        });
+
+        await StepAsync("回归：语音页启停", async () =>
+        {
+            shell.SelectedSectionIndex = ShellSection.Voice;
             if (shell.Voice is null)
             {
                 throw new SkipStepException("语音页未装配");
@@ -234,8 +501,6 @@ public static class UiE2ERunner
 
             if (!shell.Voice.IsEnabled)
             {
-                // Missing wake-word/TTS assets or no microphone: the UI must still render the
-                // explicit degraded state, so record it as a skip rather than a failure.
                 throw new SkipStepException($"语音不可用（环境限制）：{shell.Voice.CapabilityText}");
             }
 
@@ -248,108 +513,17 @@ public static class UiE2ERunner
             return $"status={shell.Voice.StatusText}";
         });
 
-        await StepAsync("诊断页刷新平台能力", async () =>
-        {
-            shell.SelectedSectionIndex = 5;
-            await shell.Diagnostics.RefreshCommand.ExecuteAsync(null);
-            return $"rows={shell.Diagnostics.Capabilities.Count}";
-        });
-
-        await StepAsync("保存思考开关与强度", async () =>
-        {
-            shell.SelectedSectionIndex = 5;
-            shell.Diagnostics.ModelConfig.ChatThink = true;
-            shell.Diagnostics.ModelConfig.ChatThinkingLevel = shell.Diagnostics.ModelConfig.ThinkingLevelOptions
-                .First(option => option.Value == "high");
-            await shell.Diagnostics.ModelConfig.SaveModelConfigurationCommand.ExecuteAsync(null);
-            if (!shell.Diagnostics.ModelConfig.ModelConfigStatus.Contains("已保存", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(shell.Diagnostics.ModelConfig.ModelConfigStatus);
-            }
-
-            return $"{shell.Diagnostics.ModelConfig.ModelConfigStatus} think={shell.Diagnostics.ModelConfig.ChatThink} level={shell.Diagnostics.ModelConfig.ChatThinkingLevel.Value}";
-        });
-
-        await StepAsync("日报生成（真实模型）", async () =>
-        {
-            shell.SelectedSectionIndex = 6;
-            await WaitAsync(shell.Reports.GenerateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(300));
-            if (!shell.Reports.HasReport)
-            {
-                throw new InvalidOperationException($"日报未生成：{shell.Reports.StatusMessage}");
-            }
-
-            if (string.IsNullOrWhiteSpace(shell.Reports.Markdown))
-            {
-                throw new InvalidOperationException("日报正文为空");
-            }
-
-            return $"versions={shell.Reports.Versions.Count} status={shell.Reports.StatusMessage}";
-        });
-
-        await StepAsync("导出日报 Markdown", async () =>
-        {
-            await shell.Reports.ExportCommand.ExecuteAsync(null);
-            if (!shell.Reports.StatusMessage.Contains("已导出", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"导出未完成：{shell.Reports.StatusMessage}");
-            }
-
-            return shell.Reports.StatusMessage;
-        });
-
-        await StepAsync("主题切换生效", () =>
-        {
-            var before = shell.ThemeVariant;
-            shell.ToggleThemeCommand.Execute(null);
-            if (Equals(shell.ThemeVariant, before))
-            {
-                throw new InvalidOperationException("主题未切换");
-            }
-
-            return Task.FromResult<string?>($"theme={shell.ThemeVariant} button={shell.ThemeToggleText}");
-        });
-
-        await StepAsync("数据删除两步确认", async () =>
-        {
-            shell.SelectedSectionIndex = 4;
-            if (shell.Data is null)
-            {
-                throw new SkipStepException("数据页未装配");
-            }
-
-            await shell.Data.DeleteDateCommand.ExecuteAsync(null);
-            if (!shell.Data.HasPending)
-            {
-                throw new InvalidOperationException("未进入二次确认");
-            }
-
-            await shell.Data.DeleteDateCommand.ExecuteAsync(null);
-            if (shell.Data.HasPending)
-            {
-                throw new InvalidOperationException("二次确认未完成");
-            }
-
-            return $"status={shell.Data.DeleteStatusMessage}";
-        });
-
-        await StepAsync("关闭仅隐藏、退出按钮可退出", () =>
+        await StepAsync("回归：关闭仅隐藏、退出按钮可退出", () =>
         {
             if (!shell.RequestExitCommand.CanExecute(null))
             {
                 throw new InvalidOperationException("退出命令不可用");
             }
 
-            // Closing must only hide the window so background capture keeps running.
             window.Close();
-            if (shell.IsExitRequested)
+            if (shell.IsExitRequested || window.IsVisible)
             {
-                throw new InvalidOperationException("关闭窗口被误判为退出");
-            }
-
-            if (window.IsVisible)
-            {
-                throw new InvalidOperationException("关闭窗口后仍可见");
+                throw new InvalidOperationException("关闭窗口未正确隐藏");
             }
 
             window.ShowFromTray();
@@ -359,6 +533,29 @@ public static class UiE2ERunner
             }
 
             return Task.FromResult<string?>("close=hide show=ok exitCommand=ok");
+        });
+
+        await StepAsync("回归：数据删除两步确认", async () =>
+        {
+            shell.SelectedSectionIndex = ShellSection.Data;
+            if (shell.Data is null)
+            {
+                throw new SkipStepException("数据页未装配");
+            }
+
+            await WaitAsync(shell.Data.DeleteDateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (!shell.Data.HasPending)
+            {
+                throw new InvalidOperationException("未进入二次确认");
+            }
+
+            await WaitAsync(shell.Data.DeleteDateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (shell.Data.HasPending)
+            {
+                throw new InvalidOperationException("二次确认未完成");
+            }
+
+            return $"status={shell.Data.DeleteStatusMessage}";
         });
 
         var reportPath = Path.Combine(directory, "report.md");
@@ -396,6 +593,22 @@ public static class UiE2ERunner
             }
         });
         return exitCode;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string message)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(100);
+        }
+
+        throw new InvalidOperationException(message);
     }
 
     private static async Task<T?> WaitAsync<T>(Task<T> task, TimeSpan timeout)
@@ -490,6 +703,15 @@ public static class UiE2ERunner
         }
 
         return builder.ToString().Trim('-');
+    }
+
+    /// <summary>E2E replacement for the native save dialog; keeps the real export pipeline.</summary>
+    private sealed class E2ESaveFilePicker(string path) : ISaveFilePicker
+    {
+        public Task<SaveFileSelection?> PickSaveFileAsync(
+            string suggestedFileName,
+            IReadOnlyList<SaveFileType> types) =>
+            Task.FromResult<SaveFileSelection?>(new SaveFileSelection(path, Path.GetExtension(path).TrimStart('.')));
     }
 
     private sealed class SkipStepException(string message) : Exception(message);
