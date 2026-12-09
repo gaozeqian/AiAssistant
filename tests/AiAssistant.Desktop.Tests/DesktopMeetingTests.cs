@@ -9,6 +9,7 @@ using Avalonia.VisualTree;
 
 namespace AiAssistant.Desktop.Tests;
 
+[Trait("Category", "UI")]
 public sealed partial class DesktopViewModelTests
 {
     [Fact]
