@@ -118,6 +118,169 @@ public sealed class EmbeddingAndBenchmarkTests
     }
 
     [Fact]
+    public async Task EmbeddingIndexer_ModelChange_BuildsInStagingThenSwaps()
+    {
+        var events = new FakeEventRepository(
+        [
+            Event("e1", "Rider", "Oldest", minute: 0),
+            Event("e2", "Rider", "Newest", minute: 10)
+        ]);
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex
+        {
+            ActiveModel = new VectorModelDescriptor("previous-model", "1.0", 3)
+        };
+        var checkpoints = new FakeCheckpointStore();
+        var indexer = new EventEmbeddingIndexer(
+            events,
+            vectors,
+            model,
+            checkpointStore: checkpoints);
+
+        var indexed = await indexer.RebuildAllAsync(CancellationToken.None);
+
+        Assert.Equal(2, indexed);
+        Assert.Equal(1, vectors.StagedBegins);
+        Assert.Equal(1, vectors.StagedCommits);
+        Assert.Equal(2, vectors.Upserts.Count); // only the atomic commit exposes new vectors
+        Assert.All(vectors.Upserts, upsert => Assert.Equal(model.EmbeddingModelId, upsert.Model.ModelId));
+        Assert.Null(await checkpoints.GetAsync(VectorIndexNames.Staging, CancellationToken.None));
+        Assert.Null(await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task EmbeddingIndexer_ResumesStagedRebuild_WithoutClearingStagingAgain()
+    {
+        var events = new FakeEventRepository(
+        [
+            Event("e1", "Rider", "Oldest", minute: 0),
+            Event("e2", "Rider", "Middle", minute: 10),
+            Event("e3", "Rider", "Newest", minute: 20)
+        ]);
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex
+        {
+            ActiveModel = new VectorModelDescriptor("previous-model", "1.0", 3)
+        };
+        var checkpoints = new FakeCheckpointStore();
+        await checkpoints.SaveAsync(
+            VectorIndexNames.Staging,
+            new RebuildCheckpoint(
+                model.EmbeddingModelId,
+                "1.0",
+                3,
+                new DateTimeOffset(2026, 11, 20, 1, 10, 0, TimeSpan.Zero),
+                "e2"),
+            CancellationToken.None);
+        var indexer = new EventEmbeddingIndexer(
+            events,
+            vectors,
+            model,
+            checkpointStore: checkpoints);
+
+        var indexed = await indexer.RebuildAllAsync(CancellationToken.None);
+
+        Assert.Equal(1, indexed);
+        Assert.Equal(0, vectors.StagedBegins);
+        // Commit moves the staged rows into the live collection in the fake, so assert there.
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+        Assert.DoesNotContain(vectors.Upserts, upsert => upsert.EventId is "e2" or "e3");
+        Assert.Empty(vectors.StagedUpserts);
+        Assert.Equal(1, vectors.StagedCommits);
+    }
+
+    [Fact]
+    public async Task EventIndexWorker_ResumesPendingRebuildBeforeBacklog()
+    {
+        var item = Event("e1", "Rider", "Oldest");
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex();
+        var checkpoints = new FakeCheckpointStore();
+        await checkpoints.SaveAsync(
+            VectorIndexNames.Primary,
+            new RebuildCheckpoint(
+                model.EmbeddingModelId,
+                "1.0",
+                3,
+                LastOccurredAtUtc: null,
+                LastEventId: null),
+            CancellationToken.None);
+        var indexer = new EventEmbeddingIndexer(
+            new FakeEventRepository([item]),
+            vectors,
+            model,
+            checkpointStore: checkpoints);
+        var options = new EventIndexOptions
+        {
+            BatchSize = 10,
+            IdleDelay = TimeSpan.FromMilliseconds(10),
+            BusyDelay = TimeSpan.FromMilliseconds(10),
+            ErrorDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var worker = new EventIndexWorker(
+            new FakeBacklog([]),
+            indexer,
+            model,
+            options,
+            NullLogger<EventIndexWorker>.Instance,
+            checkpointStore: checkpoints);
+
+        await worker.StartAsync(CancellationToken.None);
+        await vectors.Upserted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Upserted fires inside the batch; the checkpoint is cleared only after the loop ends.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None) is not null &&
+               DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(10, CancellationToken.None);
+        }
+
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+        Assert.Null(await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task EventIndexWorker_RebuildsWhenTheActiveModelChanged()
+    {
+        var item = Event("e1", "Rider", "Oldest");
+        var model = new FakeEmbeddingModel();
+        var vectors = new FakeVectorIndex
+        {
+            ActiveModel = new VectorModelDescriptor("previous-model", "1.0", 3),
+            IndexedCount = 1
+        };
+        var checkpoints = new FakeCheckpointStore();
+        var indexer = new EventEmbeddingIndexer(
+            new FakeEventRepository([item]),
+            vectors,
+            model,
+            checkpointStore: checkpoints);
+        var options = new EventIndexOptions
+        {
+            BatchSize = 10,
+            IdleDelay = TimeSpan.FromMilliseconds(10),
+            BusyDelay = TimeSpan.FromMilliseconds(10),
+            ErrorDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var worker = new EventIndexWorker(
+            new FakeBacklog([]),
+            indexer,
+            model,
+            options,
+            NullLogger<EventIndexWorker>.Instance,
+            checkpointStore: checkpoints);
+
+        await worker.StartAsync(CancellationToken.None);
+        await vectors.StagedCommitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, vectors.StagedBegins);
+        Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
+    }
+
+    [Fact]
     public async Task EmbeddingIndexer_LoadsAllPagesBeyondSinglePageLimit()
     {
         var events = Enumerable.Range(0, 1001)
@@ -312,15 +475,21 @@ public sealed class EmbeddingAndBenchmarkTests
             Task.FromResult(new ModelCapabilitySnapshot(true, true, ChatModelId, EmbeddingModelId, ModelEndpointTier.LocalOffline, "ok"));
     }
 
-    private sealed class FakeVectorIndex : IVectorIndex
+    private sealed class FakeVectorIndex : IVectorIndex, IStagedVectorIndex
     {
         public List<(string EventId, VectorModelDescriptor Model)> Upserts { get; } = [];
+        public List<(string EventId, VectorModelDescriptor Model)> StagedUpserts { get; } = [];
         public TaskCompletionSource<bool> Upserted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public VectorModelDescriptor? RebuiltModel { get; private set; }
         public int RebuiltCount { get; private set; }
+        public VectorModelDescriptor? ActiveModel { get; set; }
+        public long IndexedCount { get; set; }
+        public int StagedBegins { get; private set; }
+        public int StagedCommits { get; private set; }
+        public TaskCompletionSource<bool> StagedCommitted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<VectorIndexMetadata> GetMetadataAsync(CancellationToken ct) =>
-            Task.FromResult(new VectorIndexMetadata("fake", false, null, Upserts.Count));
+            Task.FromResult(new VectorIndexMetadata("fake", false, ActiveModel, IndexedCount));
 
         public Task UpsertAsync(string eventId, ReadOnlyMemory<float> embedding, VectorModelDescriptor model, CancellationToken ct)
         {
@@ -343,6 +512,34 @@ public sealed class EmbeddingAndBenchmarkTests
             {
                 RebuiltCount++;
             }
+        }
+
+        public Task BeginStagedRebuildAsync(VectorModelDescriptor targetModel, CancellationToken ct)
+        {
+            StagedBegins++;
+            StagedUpserts.Clear();
+            ActiveModel = targetModel;
+            return Task.CompletedTask;
+        }
+
+        public Task UpsertStagedAsync(
+            string eventId,
+            ReadOnlyMemory<float> embedding,
+            VectorModelDescriptor model,
+            CancellationToken ct)
+        {
+            StagedUpserts.Add((eventId, model));
+            Upserted.TrySetResult(true);
+            return Task.CompletedTask;
+        }
+
+        public Task CommitStagedRebuildAsync(CancellationToken ct)
+        {
+            StagedCommits++;
+            Upserts.AddRange(StagedUpserts);
+            StagedUpserts.Clear();
+            StagedCommitted.TrySetResult(true);
+            return Task.CompletedTask;
         }
     }
 

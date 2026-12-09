@@ -21,6 +21,7 @@ internal static class Program
             Console.WriteLine("""
                 诊断宿主（不随产品发布）：
                   --benchmark-retrieval [--output <path>]
+                  --benchmark-search-100k [--events <n>]
                   --benchmark-asr [--samples <dir>] [--output <path>]
                   --benchmark-kws [--samples <dir>] [--output <path>]
                   --benchmark-ocr [--samples <dir>] [--output <path>]
@@ -39,6 +40,18 @@ internal static class Program
 
     private static int RunBenchmark(string[] args)
     {
+        if (args.Contains("--benchmark-search-100k", StringComparer.OrdinalIgnoreCase))
+        {
+            // Isolated encrypted database; no runtime, model or user data is needed.
+            var eventCount = ParseEventCount(args);
+            return SearchScaleBenchmarkCommand
+                .RunAsync(
+                    OutputPath("search-100k"),
+                    eventCount,
+                    CancellationToken.None)
+                .GetAwaiter().GetResult();
+        }
+
         var runtime = AppRuntime.CreateAsync().GetAwaiter().GetResult();
         try
         {
@@ -113,6 +126,19 @@ internal static class Program
         {
             runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
+    }
+
+    private static int ParseEventCount(string[] args)
+    {
+        var index = Array.FindIndex(args, arg => string.Equals(arg, "--events", StringComparison.OrdinalIgnoreCase));
+        if (index < 0 || index + 1 >= args.Length)
+        {
+            return SearchScaleBenchmarkCommand.DefaultEventCount;
+        }
+
+        return int.TryParse(args[index + 1], out var value) && value > 0
+            ? value
+            : SearchScaleBenchmarkCommand.DefaultEventCount;
     }
 
     private static string OutputPath(string kind)

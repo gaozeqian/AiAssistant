@@ -31,17 +31,60 @@ public sealed class EventEmbeddingIndexer(
     public Task<int> IndexEventsAsync(IReadOnlyList<ActivityEvent> items, CancellationToken ct) =>
         IndexAsync(items, ct);
 
-    public async Task<int> RebuildAllAsync(CancellationToken ct)
+    /// <summary>
+    /// Explicit full rebuild (CLI or lazy first index). Uses the live index for the same model,
+    /// or a staging table when the model/dimension changed.
+    /// </summary>
+    public Task<int> RebuildAllAsync(CancellationToken ct) => RebuildCoreAsync(resumeOnly: false, ct);
+
+    /// <summary>
+    /// Startup path: resumes an interrupted checkpoint, or rebuilds when the saved vectors still
+    /// belong to a different model/document version. Unlike <see cref="RebuildAllAsync"/> it never
+    /// re-embeds a matching, complete index just because the app restarted.
+    /// </summary>
+    public async Task<int> ResumePendingRebuildAsync(CancellationToken ct)
+    {
+        if (checkpointStore is not null)
+        {
+            var primary = await checkpointStore.GetAsync(VectorIndexNames.Primary, ct);
+            var staging = await checkpointStore.GetAsync(VectorIndexNames.Staging, ct);
+            if (primary is not null || staging is not null)
+            {
+                return await RebuildCoreAsync(resumeOnly: true, ct);
+            }
+        }
+
+        var metadata = await vectorIndex.GetMetadataAsync(ct);
+        if (metadata.ActiveModel is not { } active || metadata.IndexedCount == 0)
+        {
+            return 0;
+        }
+
+        var matchesCurrentModel =
+            string.Equals(active.ModelId, model.EmbeddingModelId, StringComparison.Ordinal) &&
+            string.Equals(active.ModelVersion, IndexVersion, StringComparison.Ordinal);
+        return matchesCurrentModel ? 0 : await RebuildAllAsync(ct);
+    }
+
+    private async Task<int> RebuildCoreAsync(bool resumeOnly, CancellationToken ct)
     {
         if (checkpointStore is null)
         {
-            return await RebuildAtomicAsync(ct);
+            return resumeOnly ? 0 : await RebuildAtomicAsync(ct);
+        }
+
+        var primaryCheckpoint = await checkpointStore.GetAsync(VectorIndexNames.Primary, ct);
+        var stagingCheckpoint = await checkpointStore.GetAsync(VectorIndexNames.Staging, ct);
+        if (resumeOnly && primaryCheckpoint is null && stagingCheckpoint is null)
+        {
+            return 0;
         }
 
         var newest = await LoadNewestAsync(ct);
         if (newest is null)
         {
             await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+            await checkpointStore.ClearAsync(VectorIndexNames.Staging, ct);
             return 0;
         }
 
@@ -54,11 +97,27 @@ public sealed class EventEmbeddingIndexer(
         var metadata = await vectorIndex.GetMetadataAsync(ct);
         if (metadata.ActiveModel is { } active && !Matches(active, descriptor))
         {
+            if (vectorIndex is IStagedVectorIndex staged)
+            {
+                // Keep the old complete index queryable while the new model/dimension is built.
+                return await RebuildResumableAsync(descriptor, staged, ct);
+            }
+
             await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+            await checkpointStore.ClearAsync(VectorIndexNames.Staging, ct);
             return await RebuildAtomicAsync(ct);
         }
 
-        return await RebuildResumableAsync(descriptor, ct);
+        // The live index already targets this descriptor; a leftover staging checkpoint (for
+        // example after a crash between commit and cleanup) must not trigger rebuild loops.
+        await checkpointStore.ClearAsync(VectorIndexNames.Staging, ct);
+        if (resumeOnly && primaryCheckpoint is null)
+        {
+            // Only a stale staging checkpoint was pending; the live index is already complete.
+            return 0;
+        }
+
+        return await RebuildResumableAsync(descriptor, staged: null, ct);
     }
 
     private async Task<int> RebuildAtomicAsync(CancellationToken ct)
@@ -82,18 +141,27 @@ public sealed class EventEmbeddingIndexer(
         return all.Count;
     }
 
-    private async Task<int> RebuildResumableAsync(VectorModelDescriptor descriptor, CancellationToken ct)
+    private async Task<int> RebuildResumableAsync(
+        VectorModelDescriptor descriptor,
+        IStagedVectorIndex? staged,
+        CancellationToken ct)
     {
-        var checkpoint = await checkpointStore!.GetAsync(VectorIndexNames.Primary, ct);
+        var checkpointName = staged is null ? VectorIndexNames.Primary : VectorIndexNames.Staging;
+        var checkpoint = await checkpointStore!.GetAsync(checkpointName, ct);
         if (checkpoint is null || !Matches(checkpoint, descriptor))
         {
+            if (staged is not null)
+            {
+                await staged.BeginStagedRebuildAsync(descriptor, ct);
+            }
+
             checkpoint = new RebuildCheckpoint(
                 descriptor.ModelId,
                 descriptor.ModelVersion,
                 descriptor.Dimensions,
                 LastOccurredAtUtc: null,
                 LastEventId: null);
-            await checkpointStore.SaveAsync(VectorIndexNames.Primary, checkpoint, ct);
+            await checkpointStore.SaveAsync(checkpointName, checkpoint, ct);
         }
 
         var cursor = checkpoint.LastOccurredAtUtc is { } occurred &&
@@ -127,7 +195,14 @@ public sealed class EventEmbeddingIndexer(
 
             for (var i = 0; i < page.Count; i++)
             {
-                await vectorIndex.UpsertAsync(page[i].Id, result.Vectors[i], descriptor, ct);
+                if (staged is null)
+                {
+                    await vectorIndex.UpsertAsync(page[i].Id, result.Vectors[i], descriptor, ct);
+                }
+                else
+                {
+                    await staged.UpsertStagedAsync(page[i].Id, result.Vectors[i], descriptor, ct);
+                }
             }
 
             var last = page[^1];
@@ -136,12 +211,17 @@ public sealed class EventEmbeddingIndexer(
                 LastOccurredAtUtc = last.Timestamp.OccurredAtUtc,
                 LastEventId = last.Id
             };
-            await checkpointStore.SaveAsync(VectorIndexNames.Primary, checkpoint, ct);
+            await checkpointStore.SaveAsync(checkpointName, checkpoint, ct);
             cursor = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id);
             indexed += page.Count;
         }
 
-        await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
+        if (staged is not null)
+        {
+            await staged.CommitStagedRebuildAsync(ct);
+        }
+
+        await checkpointStore.ClearAsync(checkpointName, ct);
         return indexed;
     }
 

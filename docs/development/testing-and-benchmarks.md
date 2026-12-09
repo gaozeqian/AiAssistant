@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -76,6 +76,10 @@ dotnet test --solution AiAssistant.sln -c Release --no-build \
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
   --benchmark-retrieval --output artifacts/test-results/benchmarks/retrieval.md
 
+# 10 万事件关键词延迟（加密 SQLite；2 字中文走 LIKE 回退）
+dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
+  --benchmark-search-100k [--events <n>]
+
 # ASR / KWS / OCR 黄金集
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
   --benchmark-asr --samples artifacts/cache/models/golden-sets/asr
@@ -88,7 +92,7 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
 ```
 
-检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取与 schema v7；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker` 与 checkpoint 续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖。
+检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取、软删除/合并与暂存重建；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker`、checkpoint 续跑、模型/维度变化的 staging 重建与启动续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖，10 万事件 LIKE 成本由 `--benchmark-search-100k` 覆盖。
 
 样本格式：
 
