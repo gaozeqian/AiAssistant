@@ -147,6 +147,9 @@
                      Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
           <TextBlock Text="{Binding ModelConfig.ConnectionTestStatus}" FontSize="{DynamicResource FontSizeBody}"
                      Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          <TextBlock Text="{Binding VectorRebuildStatus}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasVectorRebuildStatus}" />
         </StackPanel>
       </Border>
 

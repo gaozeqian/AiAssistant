@@ -13,7 +13,8 @@ namespace AiAssistant.Desktop;
 /// </summary>
 public sealed class SingleInstance : IDisposable
 {
-    private const string ActivationMessage = "show";
+    private const string ShowMessage = "show";
+    private const string ShowReportsMessage = "show-reports";
 
     private readonly string _socketPath;
     private readonly Lock _sync = new();
@@ -43,10 +44,17 @@ public sealed class SingleInstance : IDisposable
     }
 
     /// <summary>Returns true when an already-running instance accepted the activation request.</summary>
-    public static bool TryActivateExisting(string socketPath)
+    public static bool TryActivateExisting(string socketPath) => TryActivateExisting(socketPath, showReports: false);
+
+    /// <summary>
+    /// Asks the running instance to surface itself (optionally on the reports page). The payload is
+    /// a fixed token, never user input, so a local process cannot inject a command.
+    /// </summary>
+    public static bool TryActivateExisting(string socketPath, bool showReports)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(socketPath);
         var effectivePath = GetEffectiveSocketPath(socketPath);
+        var message = showReports ? ShowReportsMessage : ShowMessage;
         if (OperatingSystem.IsWindows())
         {
             // The semaphore is a fast existence check; the pipe carries the activation request.
@@ -54,7 +62,7 @@ public sealed class SingleInstance : IDisposable
             // a second recorder must not start.
             if (HasRunningInstance(effectivePath))
             {
-                _ = TryActivatePipe(effectivePath);
+                _ = TryActivatePipe(effectivePath, message);
                 return true;
             }
 
@@ -75,7 +83,7 @@ public sealed class SingleInstance : IDisposable
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Connect(new UnixDomainSocketEndPoint(effectivePath));
-            socket.Send(Encoding.UTF8.GetBytes(ActivationMessage));
+            socket.Send(Encoding.UTF8.GetBytes(message));
             return true;
         }
         catch (Exception ex) when (ex is SocketException or IOException or ArgumentException)
@@ -87,6 +95,13 @@ public sealed class SingleInstance : IDisposable
 
     /// <summary>Starts listening; <paramref name="onActivate"/> runs on a background thread.</summary>
     public void Start(Action onActivate)
+    {
+        ArgumentNullException.ThrowIfNull(onActivate);
+        Start(_ => onActivate());
+    }
+
+    /// <summary>Starts listening and receives the fixed activation token (show / show-reports).</summary>
+    public void Start(Action<string> onActivate)
     {
         ArgumentNullException.ThrowIfNull(onActivate);
         if (OperatingSystem.IsWindows())
@@ -130,7 +145,7 @@ public sealed class SingleInstance : IDisposable
         _ = AcceptLoopAsync(onActivate, _shutdown!.Token);
     }
 
-    private static bool TryActivatePipe(string socketPath)
+    private static bool TryActivatePipe(string socketPath, string message)
     {
         try
         {
@@ -140,7 +155,7 @@ public sealed class SingleInstance : IDisposable
                 PipeDirection.Out,
                 PipeOptions.Asynchronous);
             client.Connect(timeout: 1000);
-            client.Write(Encoding.UTF8.GetBytes(ActivationMessage));
+            client.Write(Encoding.UTF8.GetBytes(message));
             client.Flush();
             return true;
         }
@@ -169,7 +184,7 @@ public sealed class SingleInstance : IDisposable
         }
     }
 
-    private void StartPipe(Action onActivate)
+    private void StartPipe(Action<string> onActivate)
     {
         NamedPipeServerStream listener;
         lock (_sync)
@@ -225,6 +240,12 @@ public sealed class SingleInstance : IDisposable
             PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous);
 
+    private static string DecodeMessage(ReadOnlySpan<byte> payload)
+    {
+        var text = Encoding.UTF8.GetString(payload).Trim();
+        return string.Equals(text, ShowReportsMessage, StringComparison.Ordinal) ? ShowReportsMessage : ShowMessage;
+    }
+
     private static string GetPipeName(string socketPath) => "AiAssistant-" + GetPathDigest(socketPath);
 
     private static string GetGateName(string socketPath) => @"Local\AiAssistant-" + GetPathDigest(socketPath);
@@ -278,7 +299,7 @@ public sealed class SingleInstance : IDisposable
 
     private async Task AcceptPipeLoopAsync(
         NamedPipeServerStream initial,
-        Action onActivate,
+        Action<string> onActivate,
         CancellationToken ct)
     {
         var listener = initial;
@@ -294,12 +315,14 @@ public sealed class SingleInstance : IDisposable
                 return;
             }
 
+            var message = ShowMessage;
             try
             {
                 // Read the activation token before closing: disposing immediately after accept
                 // can break the client's pipe write before it returns.
-                var buffer = new byte[16];
-                _ = await listener.ReadAsync(buffer, ct);
+                var buffer = new byte[32];
+                var read = await listener.ReadAsync(buffer, ct);
+                message = DecodeMessage(buffer.AsSpan(0, read));
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
             {
@@ -308,7 +331,7 @@ public sealed class SingleInstance : IDisposable
 
             try
             {
-                onActivate();
+                onActivate(message);
             }
             catch (Exception ex)
             {
@@ -352,7 +375,7 @@ public sealed class SingleInstance : IDisposable
         }
     }
 
-    private async Task AcceptLoopAsync(Action onActivate, CancellationToken ct)
+    private async Task AcceptLoopAsync(Action<string> onActivate, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -366,10 +389,23 @@ public sealed class SingleInstance : IDisposable
                 return;
             }
 
+            var message = ShowMessage;
+            try
+            {
+                var buffer = new byte[32];
+                client.ReceiveTimeout = 1000;
+                var read = client.Receive(buffer);
+                message = DecodeMessage(buffer.AsSpan(0, read));
+            }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+            {
+                // Connection itself is activation; a missing payload means "show".
+            }
+
             client.Dispose();
             try
             {
-                onActivate();
+                onActivate(message);
             }
             catch (Exception ex)
             {

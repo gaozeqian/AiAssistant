@@ -53,9 +53,11 @@ public static class Program
             try
             {
                 // Closing the window hides it (capture keeps running); launching again should
-                // surface the existing window instead of starting a second recorder.
+                // surface the existing window instead of starting a second recorder. The same
+                // path is used by report notifications to open the reports page.
+                var showReportsOnStart = CliSupport.HasOption(args, "--show-reports");
                 if (CliSupport.IsGuiInvocation(args) &&
-                    Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath))
+                    Desktop.SingleInstance.TryActivateExisting(runtime.InstanceSocketPath, showReportsOnStart))
                 {
                     Console.WriteLine("AiAssistant 已在运行，已请求显示主窗口。");
                     return 0;
@@ -84,7 +86,8 @@ public static class Program
                     runtime.CreateShellViewModel,
                     runtime.InstanceSocketPath,
                     runtime.IsSystemTraySupported,
-                    ShowWindowOnStart: CliSupport.HasOption(args, "--show-window"));
+                    ShowWindowOnStart: CliSupport.HasOption(args, "--show-window") || showReportsOnStart,
+                    ShowReportsOnStart: showReportsOnStart);
                 return OperatingSystem.IsLinux() && runtime.LinuxBackendState is { } linuxBackend
                     ? CliSupport.StartLinuxDesktop(linuxBackend, args, launchContext)
                     : BuildAvaloniaApp(launchContext).StartWithClassicDesktopLifetime(args);

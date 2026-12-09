@@ -1036,7 +1036,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         var message = progress.Stage == ReportProgressStage.Failed
             ? progress.Error ?? progress.Message
             : progress.Message;
-        _ = NotifySafelyAsync(new DesktopNotification(title, message));
+        // Clicking the notification relaunches with this flag; the running instance picks it up
+        // through the single-instance listener and opens the reports page.
+        _ = NotifySafelyAsync(new DesktopNotification(title, message, "--show-reports"));
     }
 
     private async Task NotifySafelyAsync(DesktopNotification notification)

@@ -4,6 +4,7 @@ using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -54,6 +55,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     private int _savedMcpPort = 47831;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
+    private string _vectorRebuildStatus = string.Empty;
+    private bool _hasVectorRebuildStatus;
+    private readonly IVectorRebuildProgressSource? _vectorRebuild;
     private bool _isLoading;
 
     public DiagnosticsViewModel(
@@ -65,8 +69,10 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         IUserPreferencesAdmin? userPreferences = null,
         RuntimeDiagnosticsSummary? runtimeStatus = null,
         IPublicCloudConsentAdmin? publicCloudConsent = null,
-        IModelConnectionTester? connectionTester = null)
+        IModelConnectionTester? connectionTester = null,
+        IVectorRebuildProgressSource? vectorRebuildProgress = null)
     {
+        _vectorRebuild = vectorRebuildProgress;
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
         _mcp = mcp;
@@ -90,6 +96,11 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
 
         _savedMcpPort = McpPort;
         ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
+        if (_vectorRebuild is not null)
+        {
+            _vectorRebuild.ProgressChanged += OnVectorRebuildProgress;
+        }
+
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
         if (_mcp?.GetSnapshot() is { } mcpSnapshot)
         {
@@ -128,6 +139,19 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     public ObservableCollection<DiagnosticLogItem> RecentLogs { get; } = [];
 
     public ModelConfigurationEditorViewModel ModelConfig { get; }
+
+    /// <summary>Latest vector-rebuild stage, shown next to the model configuration card.</summary>
+    public string VectorRebuildStatus
+    {
+        get => _vectorRebuildStatus;
+        private set => SetProperty(ref _vectorRebuildStatus, value);
+    }
+
+    public bool HasVectorRebuildStatus
+    {
+        get => _hasVectorRebuildStatus;
+        private set => SetProperty(ref _hasVectorRebuildStatus, value);
+    }
 
     public IAsyncRelayCommand RefreshCommand { get; }
 
@@ -722,9 +746,36 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         }
     }
 
+    private void OnVectorRebuildProgress(object? sender, VectorRebuildProgress progress)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyVectorRebuildProgress(progress);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => ApplyVectorRebuildProgress(progress));
+        }
+    }
+
+    private void ApplyVectorRebuildProgress(VectorRebuildProgress progress)
+    {
+        HasVectorRebuildStatus = true;
+        VectorRebuildStatus = progress.Stage == VectorRebuildStage.Failed
+            ? "向量索引重建失败；检索暂时使用关键词，后台会自动重试。"
+            : progress.Percent is { } percent
+                ? $"{progress.Message}（{percent}%）"
+                : progress.Message;
+    }
+
     public void Dispose()
     {
         ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
+        if (_vectorRebuild is not null)
+        {
+            _vectorRebuild.ProgressChanged -= OnVectorRebuildProgress;
+        }
+
         _modelProbePollCts?.Cancel();
         _modelProbePollCts?.Dispose();
         _modelProbePollCts = null;

@@ -35,6 +35,11 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var shell = _context.ViewModelFactory();
+            if (_context.ShowReportsOnStart)
+            {
+                shell.ShowReports();
+            }
+
             var icon = CreateApplicationIcon();
             var window = new MainWindow
             {
@@ -78,7 +83,15 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 _singleInstance = new SingleInstance(_context.InstanceSocketPath);
                 try
                 {
-                    _singleInstance.Start(() => Avalonia.Threading.Dispatcher.UIThread.Post(window.ShowFromTray));
+                    _singleInstance.Start(message => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        if (string.Equals(message, "show-reports", StringComparison.Ordinal))
+                        {
+                            shell.ShowReports();
+                        }
+
+                        window.ShowFromTray();
+                    }));
                     // Two launches can race past the pre-start check. If this process did not get
                     // the listener, an existing instance owns capture: ask it to show and exit.
                     if (!_singleInstance.IsActive &&
@@ -138,7 +151,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             // visible, otherwise the app would start with no reachable UI at all. A fresh install
             // always shows the window: starting tray-only made the first launch look like nothing
             // happened, and the user has not been told yet that closing keeps capture running.
-            if (showWindow || _context.ShowWindowOnStart || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
+            if (showWindow || _context.ShowWindowOnStart || _context.ShowReportsOnStart || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
             {
                 window.Show();
             }
