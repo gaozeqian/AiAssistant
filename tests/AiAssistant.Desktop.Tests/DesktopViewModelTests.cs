@@ -265,6 +265,7 @@ public sealed partial class DesktopViewModelTests
     private sealed class InMemoryEventRepository : IEventRepository
     {
         private readonly HashSet<string> _deleted = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _mergedInto = new(StringComparer.Ordinal);
 
         public List<ActivityEvent> Events { get; } = [];
 
@@ -283,7 +284,7 @@ public sealed partial class DesktopViewModelTests
         {
             await Task.Yield();
             var matches = Events.Where(item =>
-                item.Timestamp.LocalDate == query.LocalDate && !_deleted.Contains(item.Id));
+                item.Timestamp.LocalDate == query.LocalDate && IsVisible(item.Id));
             if (query.AppName is { Length: > 0 } app)
             {
                 matches = matches.Where(item => string.Equals(item.AppName, app, StringComparison.OrdinalIgnoreCase));
@@ -314,32 +315,79 @@ public sealed partial class DesktopViewModelTests
         }
 
         public Task<ActivityEvent?> GetByIdAsync(string eventId, CancellationToken ct) =>
-            Task.FromResult(_deleted.Contains(eventId)
-                ? null
-                : Events.FirstOrDefault(item => item.Id == eventId));
+            Task.FromResult(IsVisible(eventId)
+                ? Events.FirstOrDefault(item => item.Id == eventId)
+                : null);
 
         public Task<IReadOnlyList<DateOnly>> ListActiveDatesAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<DateOnly>>(Events
-                .Where(item => !_deleted.Contains(item.Id))
+                .Where(item => IsVisible(item.Id))
                 .Select(item => item.Timestamp.LocalDate)
                 .Distinct()
                 .ToArray());
 
         public Task<bool> DeleteEventAsync(string eventId, CancellationToken ct) =>
-            Task.FromResult(_deleted.Add(eventId));
+            Task.FromResult(IsVisible(eventId) && _deleted.Add(eventId));
 
         public Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct) =>
-            Task.FromResult(_deleted.Remove(eventId));
+            Task.FromResult(!_mergedInto.ContainsKey(eventId) && _deleted.Remove(eventId));
+
+        public Task<bool> MergeEventsAsync(
+            ActivityEvent mergedEvent,
+            IReadOnlyList<string> sourceEventIds,
+            CancellationToken ct)
+        {
+            var ids = sourceEventIds.Distinct(StringComparer.Ordinal).ToArray();
+            if (ids.Length < 2 || ids.Any(id => !IsVisible(id)) ||
+                Events.Any(item => item.Id == mergedEvent.Id) ||
+                Events.Where(item => ids.Contains(item.Id, StringComparer.Ordinal))
+                    .Any(item => !string.Equals(item.AppName, mergedEvent.AppName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return Task.FromResult(false);
+            }
+
+            Events.Add(mergedEvent);
+            foreach (var id in ids)
+            {
+                _mergedInto[id] = mergedEvent.Id;
+            }
+
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> UndoMergeAsync(string mergedEventId, CancellationToken ct)
+        {
+            var sources = _mergedInto
+                .Where(pair => string.Equals(pair.Value, mergedEventId, StringComparison.Ordinal))
+                .Select(pair => pair.Key)
+                .ToArray();
+            var merged = Events.FirstOrDefault(item => item.Id == mergedEventId);
+            if (merged is null || sources.Length == 0)
+            {
+                return Task.FromResult(false);
+            }
+
+            Events.Remove(merged);
+            foreach (var source in sources)
+            {
+                _mergedInto.Remove(source);
+            }
+
+            return Task.FromResult(true);
+        }
 
         public Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<string>>(Events
-                .Where(item => !_deleted.Contains(item.Id) && item.Timestamp.LocalDate == localDate)
+                .Where(item => IsVisible(item.Id) && item.Timestamp.LocalDate == localDate)
                 .Select(item => item.AppName)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(app => app, StringComparer.OrdinalIgnoreCase)
                 .ToArray());
 
         public Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct) => Task.FromResult(0);
+
+        private bool IsVisible(string eventId) =>
+            !_deleted.Contains(eventId) && !_mergedInto.ContainsKey(eventId);
     }
 
     private sealed class FakeMediaStore : IMediaStore

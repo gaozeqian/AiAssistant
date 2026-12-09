@@ -194,6 +194,12 @@ internal static class SchemaMigrator
             """
             ALTER TABLE events ADD COLUMN deleted_at_utc TEXT NULL;
             CREATE INDEX IF NOT EXISTS ix_events_deleted_at_utc ON events(deleted_at_utc);
+            """),
+        new(
+            new SchemaVersion(9, "S14_EventMerge"),
+            """
+            ALTER TABLE events ADD COLUMN merged_into_event_id TEXT NULL;
+            CREATE INDEX IF NOT EXISTS ix_events_merged_into_event_id ON events(merged_into_event_id);
             """)
     ];
 

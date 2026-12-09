@@ -422,6 +422,54 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Timeline_MergesAdjacentSameAppEvents_AndUndoRestoresThem() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var start = new DateTimeOffset(DateTime.Today.AddHours(12));
+        OccurredTimestamp At(int minutes) => OccurredTimestamp.FromInstant(start.AddMinutes(minutes), TimeZoneInfo.Local);
+        var repository = new InMemoryEventRepository();
+        repository.Events.Add(new ActivityEvent(
+            "rider-0", At(0), SourceKind.WindowActivity, "Rider", "迁移方案", extractedText: "方案 v1",
+            endedAtUtc: start.AddMinutes(1)));
+        repository.Events.Add(new ActivityEvent(
+            "rider-1", At(2), SourceKind.WindowActivity, "Rider", "迁移方案", extractedText: "方案 v2",
+            endedAtUtc: start.AddMinutes(3)));
+        repository.Events.Add(new ActivityEvent(
+            "rider-2", At(4), SourceKind.WindowActivity, "Rider", "迁移方案", extractedText: "方案 v3",
+            endedAtUtc: start.AddMinutes(5)));
+        repository.Events.Add(new ActivityEvent(
+            "chrome", At(10), SourceKind.WindowActivity, "Chrome", "周会"));
+        using var viewModel = new TimelineViewModel(
+            new TimelineUseCase(repository, new FakeMediaStore(), clock));
+
+        await viewModel.InitializeAsync();
+        viewModel.SelectedEvent = viewModel.Events.First(item => item.Event.Id == "rider-1");
+
+        await viewModel.MergeSelectedEventCommand.ExecuteAsync(null);
+        Assert.True(viewModel.IsMergeArmed);
+        Assert.Equal(4, viewModel.Events.Count);
+
+        await viewModel.MergeSelectedEventCommand.ExecuteAsync(null);
+        Assert.Equal(2, viewModel.Events.Count);
+        Assert.True(viewModel.CanUndoMerge);
+        Assert.False(viewModel.CanUndoDelete);
+        var merged = viewModel.Events.First(item => item.IsMerged);
+        Assert.Equal(merged.Event.Id, viewModel.SelectedEvent?.Event.Id);
+        Assert.Equal(start.AddMinutes(0), merged.Event.Timestamp.OccurredAtUtc.ToLocalTime());
+        Assert.Equal(start.AddMinutes(5), merged.Event.EndedAtUtc?.ToLocalTime());
+        Assert.Equal("方案 v1\n方案 v2\n方案 v3", merged.Event.ExtractedText);
+        Assert.Contains("3 条", merged.MergeInfoText, StringComparison.Ordinal);
+
+        await viewModel.UndoMergeCommand.ExecuteAsync(null);
+        Assert.Equal(4, viewModel.Events.Count);
+        Assert.False(viewModel.CanUndoMerge);
+        Assert.DoesNotContain(viewModel.Events, item => item.IsMerged);
+        Assert.Contains(viewModel.Events, item => item.Event.Id == "rider-0");
+        Assert.Contains(viewModel.Events, item => item.Event.Id == "rider-1");
+        Assert.Contains(viewModel.Events, item => item.Event.Id == "rider-2");
+    });
+
+    [Fact]
     public async Task Onboarding_Skip_StartsCaptureAndKeepsIncompleteHint()
     {
         var (onboarding, preferences, captureStarted) = CreateOnboarding(OnboardingState.NotStarted);

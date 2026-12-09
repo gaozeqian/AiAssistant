@@ -125,7 +125,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
 
-        var clauses = new List<string> { "e.deleted_at_utc IS NULL" };
+        var clauses = new List<string> { "e.deleted_at_utc IS NULL", "e.merged_into_event_id IS NULL" };
         if (query.AppName is { Length: > 0 } appName)
         {
             clauses.Add("e.app_name = $appName COLLATE NOCASE");
@@ -253,7 +253,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
             FROM events e
             LEFT JOIN event_vectors v ON v.event_id = e.id
             LEFT JOIN content_refs c ON e.content_id = c.content_id
-            WHERE v.event_id IS NULL AND e.deleted_at_utc IS NULL
+            WHERE v.event_id IS NULL AND e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
             ORDER BY e.occurred_at_utc DESC, e.id DESC
             LIMIT $limit;
             """;
@@ -277,7 +277,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
                 c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
             FROM events e
             LEFT JOIN content_refs c ON e.content_id = c.content_id
-            WHERE e.id = $id AND e.deleted_at_utc IS NULL;
+            WHERE e.id = $id AND e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL;
             """;
         cmd.Parameters.AddWithValue("$id", eventId);
 
@@ -293,7 +293,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             SELECT DISTINCT local_date
             FROM events
-            WHERE deleted_at_utc IS NULL
+            WHERE deleted_at_utc IS NULL AND merged_into_event_id IS NULL
             ORDER BY local_date DESC;
             """;
 
@@ -318,7 +318,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             UPDATE events
             SET deleted_at_utc = $deletedAt
-            WHERE id = $id AND deleted_at_utc IS NULL;
+            WHERE id = $id AND deleted_at_utc IS NULL AND merged_into_event_id IS NULL;
             """;
         cmd.Parameters.AddWithValue("$deletedAt", _clock.UtcNow.ToUniversalTime().ToString("O"));
         cmd.Parameters.AddWithValue("$id", eventId);
@@ -333,10 +333,180 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             UPDATE events
             SET deleted_at_utc = NULL
-            WHERE id = $id AND deleted_at_utc IS NOT NULL;
+            WHERE id = $id AND deleted_at_utc IS NOT NULL AND merged_into_event_id IS NULL;
             """;
         cmd.Parameters.AddWithValue("$id", eventId);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    /// <summary>
+    /// Inserts the derived merged row and hides the source rows behind it in one transaction.
+    /// Source vectors are dropped so stale embeddings cannot occupy search TopK slots; the
+    /// background indexer re-embeds the merged row and, after Undo, the restored originals.
+    /// </summary>
+    public async Task<bool> MergeEventsAsync(
+        ActivityEvent mergedEvent,
+        IReadOnlyList<string> sourceEventIds,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(mergedEvent);
+        ArgumentNullException.ThrowIfNull(sourceEventIds);
+        var ids = sourceEventIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (ids.Length < 2 || ids.Contains(mergedEvent.Id, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            var sources = new List<(string AppName, SourceKind Source)>(ids.Length);
+            await using (var checkCmd = conn.CreateCommand())
+            {
+                checkCmd.Transaction = tx;
+                checkCmd.CommandText = $"""
+                    SELECT app_name, source
+                    FROM events
+                    WHERE id IN ({BuildIdPlaceholders(ids)})
+                      AND deleted_at_utc IS NULL
+                      AND merged_into_event_id IS NULL;
+                    """;
+                AddIdParameters(checkCmd, ids);
+                await using var reader = await checkCmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    sources.Add((reader.GetString(0), (SourceKind)reader.GetInt32(1)));
+                }
+            }
+
+            // Every source must still be visible and belong to the same app/source as the merged
+            // row; otherwise the page the user acted on is stale and the merge is refused.
+            if (sources.Count != ids.Length ||
+                sources.Any(source =>
+                    !string.Equals(source.AppName, mergedEvent.AppName, StringComparison.OrdinalIgnoreCase) ||
+                    source.Source != mergedEvent.Source))
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            await using (var idCheck = conn.CreateCommand())
+            {
+                idCheck.Transaction = tx;
+                idCheck.CommandText = "SELECT 1 FROM events WHERE id = $id LIMIT 1;";
+                idCheck.Parameters.AddWithValue("$id", mergedEvent.Id);
+                if (await idCheck.ExecuteScalarAsync(ct) is not null)
+                {
+                    // InsertEventRow uses INSERT OR REPLACE (capture idempotency); never let a
+                    // synthesized merge id replace a real captured event.
+                    await tx.RollbackAsync(CancellationToken.None);
+                    return false;
+                }
+            }
+
+            await InsertEventRowAsync(conn, tx, mergedEvent, ct);
+
+            int hidden;
+            await using (var hideCmd = conn.CreateCommand())
+            {
+                hideCmd.Transaction = tx;
+                hideCmd.CommandText = $"""
+                    UPDATE events
+                    SET merged_into_event_id = $mergedId
+                    WHERE id IN ({BuildIdPlaceholders(ids)})
+                      AND deleted_at_utc IS NULL
+                      AND merged_into_event_id IS NULL;
+                    """;
+                hideCmd.Parameters.AddWithValue("$mergedId", mergedEvent.Id);
+                AddIdParameters(hideCmd, ids);
+                hidden = await hideCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            if (hidden != ids.Length)
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            await DeleteDerivedVectorRowsAsync(conn, tx, ids, ct);
+            await tx.CommitAsync(ct);
+            return true;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
+    public async Task<bool> UndoMergeAsync(string mergedEventId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mergedEventId);
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            string? metadataJson = null;
+            await using (var readCmd = conn.CreateCommand())
+            {
+                readCmd.Transaction = tx;
+                readCmd.CommandText = """
+                    SELECT metadata_json
+                    FROM events
+                    WHERE id = $id
+                      AND deleted_at_utc IS NULL
+                      AND merged_into_event_id IS NULL;
+                    """;
+                readCmd.Parameters.AddWithValue("$id", mergedEventId);
+                metadataJson = await readCmd.ExecuteScalarAsync(ct) as string;
+            }
+
+            if (metadataJson is null || !IsMergeEvent(metadataJson))
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            int restored;
+            await using (var restoreCmd = conn.CreateCommand())
+            {
+                restoreCmd.Transaction = tx;
+                restoreCmd.CommandText = """
+                    UPDATE events
+                    SET merged_into_event_id = NULL
+                    WHERE merged_into_event_id = $id;
+                    """;
+                restoreCmd.Parameters.AddWithValue("$id", mergedEventId);
+                restored = await restoreCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            if (restored == 0)
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+                return false;
+            }
+
+            await using (var deleteCmd = conn.CreateCommand())
+            {
+                deleteCmd.Transaction = tx;
+                deleteCmd.CommandText = "DELETE FROM events WHERE id = $id;";
+                deleteCmd.Parameters.AddWithValue("$id", mergedEventId);
+                await deleteCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await DeleteDerivedVectorRowsAsync(conn, tx, [mergedEventId], ct);
+            await tx.CommitAsync(ct);
+            return true;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<IReadOnlyList<string>> ListAppNamesAsync(DateOnly localDate, CancellationToken ct)
@@ -347,7 +517,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             SELECT DISTINCT app_name
             FROM events
-            WHERE local_date = $date AND deleted_at_utc IS NULL
+            WHERE local_date = $date AND deleted_at_utc IS NULL AND merged_into_event_id IS NULL
             ORDER BY app_name COLLATE NOCASE;
             """;
         cmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -395,6 +565,82 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
 
         await tx.CommitAsync(ct);
         return deleted;
+    }
+
+    private static string BuildIdPlaceholders(string[] ids) =>
+        string.Join(", ", ids.Select((_, index) => $"$id{index}"));
+
+    private static void AddIdParameters(SqliteCommand command, string[] ids)
+    {
+        for (var index = 0; index < ids.Length; index++)
+        {
+            command.Parameters.AddWithValue($"$id{index}", ids[index]);
+        }
+    }
+
+    private static bool IsMergeEvent(string metadataJson)
+    {
+        try
+        {
+            var metadata = JsonSerializer.Deserialize<Dictionary<string, string>>(metadataJson);
+            return metadata is not null &&
+                   metadata.TryGetValue(EventMergeMetadata.VersionKey, out var version) &&
+                   !string.IsNullOrWhiteSpace(version);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Removes derived vector rows inside the caller's transaction. The vec0 table is virtual
+    /// and may not exist (SQLite without the extension, or v1 databases), so it is checked and
+    /// any failure falls back to the encrypted SIMD index.
+    /// </summary>
+    private static async Task DeleteDerivedVectorRowsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string[] eventIds,
+        CancellationToken ct)
+    {
+        if (eventIds.Length == 0)
+        {
+            return;
+        }
+
+        var placeholders = BuildIdPlaceholders(eventIds);
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = $"DELETE FROM event_vectors WHERE event_id IN ({placeholders});";
+            AddIdParameters(cmd, eventIds);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var tableCheck = conn.CreateCommand())
+        {
+            tableCheck.Transaction = tx;
+            tableCheck.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'vec_events' LIMIT 1;";
+            if (await tableCheck.ExecuteScalarAsync(ct) is null)
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"DELETE FROM vec_events WHERE event_id IN ({placeholders});";
+            AddIdParameters(cmd, eventIds);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        catch (SqliteException ex)
+        {
+            // The derived vec0 index is rebuilt lazily; the encrypted fallback stays correct.
+            SuppressedExceptionLog.Trace("Storage.Sqlite.SqliteEventRepository.DeleteDerivedVectorRows.vec0", ex);
+        }
     }
 
     private static async Task InsertEventRowAsync(

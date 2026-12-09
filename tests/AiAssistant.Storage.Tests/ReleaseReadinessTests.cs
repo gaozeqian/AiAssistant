@@ -62,6 +62,8 @@ public sealed class ReleaseReadinessTests : IDisposable
                 -- v4/v5/v8 也要回退，否则重放迁移会撞上已存在的列/表。
                 DROP TABLE IF EXISTS weekly_reports;
                 ALTER TABLE report_jobs DROP COLUMN kind;
+                DROP INDEX IF EXISTS ix_events_merged_into_event_id;
+                ALTER TABLE events DROP COLUMN merged_into_event_id;
                 DROP INDEX IF EXISTS ix_events_deleted_at_utc;
                 ALTER TABLE events DROP COLUMN deleted_at_utc;
                 DELETE FROM schema_migrations WHERE version >= 2;

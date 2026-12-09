@@ -38,8 +38,13 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private bool _isMutating;
     private bool _isDeleteArmed;
     private bool _isExcludeArmed;
+    private bool _isMergeArmed;
     private string? _undoEventId;
     private string? _undoEventLabel;
+    private string? _undoMergeEventId;
+    private string? _undoMergeEventLabel;
+    private string? _undoMergeSourceId;
+    private TimelineMergePlan? _mergePlan;
     private AppFilterOption _selectedAppFilter = AppFilterOption.All;
     private SourceFilterOption _selectedSourceFilter = SourceFilterOption.All;
     private bool _disposed;
@@ -59,6 +64,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         LoadMoreCommand = new AsyncRelayCommand(LoadEarlierAsync);
         DeleteSelectedEventCommand = new AsyncRelayCommand(DeleteSelectedEventAsync, CanMutateSelectedEvent);
         UndoDeleteCommand = new AsyncRelayCommand(UndoDeleteAsync, () => CanUndoDelete && !IsMutating);
+        MergeSelectedEventCommand = new AsyncRelayCommand(MergeSelectedEventAsync, CanMergeSelectedEvent);
+        UndoMergeCommand = new AsyncRelayCommand(UndoMergeAsync, () => CanUndoMerge && !IsMutating);
         ExcludeSelectedAppCommand = new AsyncRelayCommand(ExcludeSelectedAppAsync, CanMutateSelectedEvent);
         OpenReportsCommand = new RelayCommand(() => ReportRefreshRequested?.Invoke(this, EventArgs.Empty));
         AppFilterOptions.Add(AppFilterOption.All);
@@ -93,6 +100,10 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand DeleteSelectedEventCommand { get; }
 
     public IAsyncRelayCommand UndoDeleteCommand { get; }
+
+    public IAsyncRelayCommand MergeSelectedEventCommand { get; }
+
+    public IAsyncRelayCommand UndoMergeCommand { get; }
 
     public IAsyncRelayCommand ExcludeSelectedAppCommand { get; }
 
@@ -166,15 +177,36 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Two-click confirmation for merging the selected event with its neighbors.</summary>
+    public bool IsMergeArmed
+    {
+        get => _isMergeArmed;
+        private set
+        {
+            if (SetProperty(ref _isMergeArmed, value))
+            {
+                OnPropertyChanged(nameof(MergeButtonText));
+            }
+        }
+    }
+
     public string DeleteButtonText => IsDeleteArmed ? "确认删除此记录" : "删除此记录";
 
     public string ExcludeButtonText => IsExcludeArmed ? "确认排除此应用" : "排除此应用";
+
+    public string MergeButtonText => IsMergeArmed ? "确认合并相邻记录" : "合并相邻记录";
 
     public bool CanUndoDelete => _undoEventId is not null;
 
     public string UndoDeleteText => _undoEventLabel is null
         ? "撤销删除"
         : $"撤销删除（{_undoEventLabel}）";
+
+    public bool CanUndoMerge => _undoMergeEventId is not null;
+
+    public string UndoMergeText => _undoMergeEventLabel is null
+        ? "撤销合并"
+        : $"撤销合并（{_undoMergeEventLabel}）";
 
     /// <summary>Loads the next (older) page and appends it below the list, keeping the current selection.</summary>
     public IAsyncRelayCommand LoadMoreCommand { get; }
@@ -229,6 +261,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 ClosePreviewZoom();
                 IsDeleteArmed = false;
                 IsExcludeArmed = false;
+                IsMergeArmed = false;
+                RefreshMergePlan();
                 OnPropertyChanged(nameof(HasSelectedEvent));
                 OnPropertyChanged(nameof(ShowSelectionHint));
                 OnPropertyChanged(nameof(HasNoMedia));
@@ -606,6 +640,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             }
 
             HasMore = page.HasMore;
+            RefreshMergePlan();
             UpdateStatusMessage();
         }
         finally
@@ -646,13 +681,30 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
     private bool CanMutateSelectedEvent() => SelectedEvent is not null && !IsMutating;
 
+    private bool CanMergeSelectedEvent() => _mergePlan is not null && !IsMutating;
+
+    private TimelineMergePlan? RefreshMergePlan()
+    {
+        _mergePlan = SelectedEvent is null
+            ? null
+            : _timeline.PlanAdjacentMerge(
+                Events.Select(item => item.Event).ToArray(),
+                SelectedEvent.Event.Id);
+        MergeSelectedEventCommand.NotifyCanExecuteChanged();
+        return _mergePlan;
+    }
+
     private void NotifyMutationCommands()
     {
         DeleteSelectedEventCommand.NotifyCanExecuteChanged();
         ExcludeSelectedAppCommand.NotifyCanExecuteChanged();
         UndoDeleteCommand.NotifyCanExecuteChanged();
+        UndoMergeCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanUndoDelete));
         OnPropertyChanged(nameof(UndoDeleteText));
+        OnPropertyChanged(nameof(CanUndoMerge));
+        OnPropertyChanged(nameof(UndoMergeText));
+        MergeSelectedEventCommand.NotifyCanExecuteChanged();
     }
 
     private async Task DeleteSelectedEventAsync()
@@ -664,6 +716,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
         if (!IsDeleteArmed)
         {
+            IsMergeArmed = false;
             IsDeleteArmed = true;
             StatusMessage = "再次点击「确认删除此记录」才会删除；删除后可撤销。";
             return;
@@ -679,11 +732,17 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            // One-level undo: a newer correction replaces the previous undo target instead of
+            // leaving two competing "undo" buttons that can restore inconsistent states.
             _undoEventId = item.Event.Id;
             _undoEventLabel = $"{item.AppName} · {item.TimeText}";
+            _undoMergeEventId = null;
+            _undoMergeEventLabel = null;
+            _undoMergeSourceId = null;
             Events.Remove(item);
             SelectedEvent = Events.FirstOrDefault();
             IsDeleteArmed = false;
+            IsMergeArmed = false;
             StatusMessage = "记录已删除（可在本地撤销）。如需反映到日报，请重新生成。";
             OnPropertyChanged(nameof(CanUndoDelete));
             OnPropertyChanged(nameof(UndoDeleteText));
@@ -736,6 +795,114 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task MergeSelectedEventAsync()
+    {
+        if (SelectedEvent is null || IsMutating)
+        {
+            return;
+        }
+
+        var plan = RefreshMergePlan();
+        if (plan is null)
+        {
+            IsMergeArmed = false;
+            StatusMessage = "没有可合并的相邻记录：需要同一应用与来源，且间隔不超过 5 分钟。";
+            return;
+        }
+
+        if (!IsMergeArmed)
+        {
+            IsDeleteArmed = false;
+            IsExcludeArmed = false;
+            IsMergeArmed = true;
+            StatusMessage = $"将合并 {plan.Sources.Count} 条相邻的 {plan.MergedEvent.AppName} 记录；再次点击确认，合并后可撤销。";
+            return;
+        }
+
+        IsMutating = true;
+        try
+        {
+            // Re-plan against the rows currently loaded; the first click may be stale if a
+            // background refresh changed the page in between.
+            var result = await _timeline.MergeAdjacentAsync(
+                Events.Select(item => item.Event).ToArray(),
+                SelectedEvent.Event.Id,
+                _disposeCts.Token);
+            if (result is null)
+            {
+                IsMergeArmed = false;
+                StatusMessage = "记录已变化，无法合并；请刷新后重试。";
+                return;
+            }
+
+            _undoMergeEventId = result.MergedEvent.Id;
+            _undoMergeEventLabel = $"{result.MergedEvent.AppName} · {result.Sources.Count} 条";
+            _undoMergeSourceId = result.Sources[0].Id;
+            _undoEventId = null;
+            _undoEventLabel = null;
+            IsMergeArmed = false;
+            await LoadEventsAsync();
+            SelectedEvent = Events.FirstOrDefault(item => item.Event.Id == result.MergedEvent.Id) ?? SelectedEvent;
+            StatusMessage = $"已合并 {result.Sources.Count} 条记录（可撤销）。媒体与原文保留在原记录中，如需反映到日报请重新生成。";
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "合并失败，请检查本地存储权限。";
+            StatusMessage = "合并失败";
+        }
+        finally
+        {
+            IsMutating = false;
+            OnPropertyChanged(nameof(CanUndoDelete));
+            OnPropertyChanged(nameof(UndoDeleteText));
+            OnPropertyChanged(nameof(CanUndoMerge));
+            OnPropertyChanged(nameof(UndoMergeText));
+        }
+    }
+
+    private async Task UndoMergeAsync()
+    {
+        if (_undoMergeEventId is null || IsMutating)
+        {
+            return;
+        }
+
+        var mergedId = _undoMergeEventId;
+        var sourceId = _undoMergeSourceId;
+        IsMutating = true;
+        try
+        {
+            if (!await _timeline.UndoMergeAsync(mergedId, _disposeCts.Token))
+            {
+                StatusMessage = "撤销失败：合并记录已过期或被清理。";
+                return;
+            }
+
+            _undoMergeEventId = null;
+            _undoMergeEventLabel = null;
+            _undoMergeSourceId = null;
+            IsMergeArmed = false;
+            await LoadEventsAsync();
+            SelectedEvent = sourceId is null
+                ? Events.FirstOrDefault()
+                : Events.FirstOrDefault(item => item.Event.Id == sourceId) ?? Events.FirstOrDefault();
+            StatusMessage = "已撤销合并，原始记录已恢复。";
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "撤销合并失败，请检查本地存储权限。";
+            StatusMessage = "撤销合并失败";
+        }
+        finally
+        {
+            IsMutating = false;
+            OnPropertyChanged(nameof(CanUndoDelete));
+            OnPropertyChanged(nameof(UndoDeleteText));
+            OnPropertyChanged(nameof(CanUndoMerge));
+            OnPropertyChanged(nameof(UndoMergeText));
+        }
+    }
+
     private async Task ExcludeSelectedAppAsync()
     {
         if (SelectedEvent is null || IsMutating)
@@ -745,6 +912,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
         if (!IsExcludeArmed)
         {
+            IsMergeArmed = false;
             IsExcludeArmed = true;
             StatusMessage = $"再次点击「确认排除此应用」后，{SelectedEvent.AppName} 将不再被采集。";
             return;
