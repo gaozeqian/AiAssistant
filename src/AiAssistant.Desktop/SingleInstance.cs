@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using AiAssistant.Application.Diagnostics;
 
 namespace AiAssistant.Desktop;
 
@@ -15,6 +16,7 @@ public sealed class SingleInstance : IDisposable
 {
     private const string ShowMessage = "show";
     private const string ShowReportsMessage = "show-reports";
+    private const byte MessageTerminator = (byte)'\n';
 
     private readonly string _socketPath;
     private readonly Lock _sync = new();
@@ -83,8 +85,49 @@ public sealed class SingleInstance : IDisposable
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Connect(new UnixDomainSocketEndPoint(effectivePath));
-            socket.Send(Encoding.UTF8.GetBytes(message));
-            return true;
+            var payload = Encoding.UTF8.GetBytes(message + "\n");
+            var sent = 0;
+            while (sent < payload.Length)
+            {
+                var chunk = socket.Send(payload.AsSpan(sent));
+                if (chunk <= 0)
+                {
+                    break;
+                }
+
+                sent += chunk;
+            }
+
+            // Signal the end of the request before disposing. On macOS, closing a Unix socket
+            // immediately after a partial send dropped the unread remainder of the message.
+            try
+            {
+                socket.Shutdown(SocketShutdown.Send);
+            }
+            catch (SocketException ex)
+            {
+                // The request is already queued; a missing half-close must not start a second app.
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "Desktop.SingleInstance.TryActivateExisting.Shutdown",
+                    ex);
+            }
+
+            // Wait briefly for the server's acknowledgement so this process does not dispose the
+            // socket before the peer has read the token. Older servers simply time out.
+            try
+            {
+                socket.ReceiveTimeout = 1000;
+                var acknowledgement = new byte[8];
+                _ = socket.Receive(acknowledgement);
+            }
+            catch (SocketException ex)
+            {
+                SuppressedExceptionLog.Trace(
+                    "Desktop.SingleInstance.TryActivateExisting.Ack",
+                    ex);
+            }
+
+            return sent == payload.Length;
         }
         catch (Exception ex) when (ex is SocketException or IOException or ArgumentException)
         {
@@ -155,7 +198,7 @@ public sealed class SingleInstance : IDisposable
                 PipeDirection.Out,
                 PipeOptions.Asynchronous);
             client.Connect(timeout: 1000);
-            client.Write(Encoding.UTF8.GetBytes(message));
+            client.Write(Encoding.UTF8.GetBytes(message + "\n"));
             client.Flush();
             return true;
         }
@@ -319,10 +362,26 @@ public sealed class SingleInstance : IDisposable
             try
             {
                 // Read the activation token before closing: disposing immediately after accept
-                // can break the client's pipe write before it returns.
+                // can break the client's pipe write before it returns. A pipe read can be
+                // partial, so accumulate until the newline terminator.
                 var buffer = new byte[32];
-                var read = await listener.ReadAsync(buffer, ct);
-                message = DecodeMessage(buffer.AsSpan(0, read));
+                var total = 0;
+                while (total < buffer.Length)
+                {
+                    var read = await listener.ReadAsync(buffer.AsMemory(total), ct);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                    if (buffer.AsSpan(0, total).Contains(MessageTerminator))
+                    {
+                        break;
+                    }
+                }
+
+                message = DecodeMessage(buffer.AsSpan(0, total));
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
             {
@@ -393,13 +452,39 @@ public sealed class SingleInstance : IDisposable
             try
             {
                 var buffer = new byte[32];
+                var total = 0;
                 client.ReceiveTimeout = 1000;
-                var read = client.Receive(buffer);
-                message = DecodeMessage(buffer.AsSpan(0, read));
+                while (total < buffer.Length)
+                {
+                    var read = client.Receive(buffer.AsSpan(total));
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                    if (buffer.AsSpan(0, total).Contains(MessageTerminator))
+                    {
+                        break;
+                    }
+                }
+
+                message = DecodeMessage(buffer.AsSpan(0, total));
             }
             catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
             {
                 // Connection itself is activation; a missing payload means "show".
+            }
+
+            try
+            {
+                // Uni-directional protocol ack: the client holds the socket until this arrives,
+                // so closing it cannot truncate the activation token on macOS.
+                client.Send(Encoding.UTF8.GetBytes("ok\n"));
+            }
+            catch (SocketException ex)
+            {
+                SuppressedExceptionLog.Trace("Desktop.SingleInstance.AcceptLoopAsync.Ack", ex);
             }
 
             client.Dispose();
