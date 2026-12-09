@@ -91,6 +91,7 @@ public sealed class MeetingReviewTests
         {
             Assert.NotEmpty(point.Evidence);
             Assert.DoesNotContain("[E", point.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("[]", point.Text, StringComparison.Ordinal);
         });
         Assert.All(summary.Points.SelectMany(point => point.Evidence),
             evidence => Assert.Contains(meeting.Evidence, item => item.EventId == evidence.EventId));
