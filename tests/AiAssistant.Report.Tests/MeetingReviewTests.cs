@@ -29,6 +29,8 @@ public sealed class MeetingReviewTests
             At("chat_2", 13, 10, SourceKind.WindowActivity, "ms-teams", "Chat | Bob"),
             At("doc_browser_1", 17, 0, SourceKind.WindowActivity, "chrome", "Weekly meeting notes - Google Docs"),
             At("doc_browser_2", 17, 10, SourceKind.WindowActivity, "chrome", "Weekly meeting notes - Google Docs"),
+            At("doc_cn_1", 18, 0, SourceKind.WindowActivity, "WINWORD", "视频会议安排.docx"),
+            At("doc_cn_2", 18, 10, SourceKind.WindowActivity, "WINWORD", "视频会议安排.docx"),
             At("short_zoom", 15, 0, SourceKind.WindowActivity, "Zoom", "Zoom Meeting")
         };
         var service = CreateService(events, new ScriptedModelGateway("", operational: false));
@@ -93,6 +95,50 @@ public sealed class MeetingReviewTests
         Assert.All(summary.Points.SelectMany(point => point.Evidence),
             evidence => Assert.Contains(meeting.Evidence, item => item.EventId == evidence.EventId));
         Assert.Equal(1, model.CompleteCalls);
+    }
+
+    [Fact]
+    public async Task Summarize_SplitsPrefixedLinesIntoSeparatePoints()
+    {
+        var service = CreateService(
+            MeetingEvents(),
+            new ScriptedModelGateway(
+                """
+                讨论：确认了迁移范围 [E1]
+                讨论：回滚演练安排在周五 [E2]
+                待办：灰度先覆盖内部账号 [E3]
+                """));
+        var meeting = Assert.Single(await service.ListMeetingsAsync(Date));
+
+        var summary = await service.SummarizeAsync(meeting);
+
+        Assert.False(summary.Degraded);
+        Assert.Equal(3, summary.Points.Count);
+        Assert.StartsWith("讨论：", summary.Points[0].Text, StringComparison.Ordinal);
+        Assert.StartsWith("待办：", summary.Points[2].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Summarize_RetriesOnceWhenModelReturnsTooFewPoints()
+    {
+        var model = new SequencedModelGateway(
+            """
+            讨论：确认了迁移范围 [E1]
+            讨论：回滚演练安排在周五 [E2]
+            """,
+            """
+            讨论：确认了迁移范围 [E1]
+            讨论：回滚演练安排在周五 [E2]
+            待办：灰度先覆盖内部账号 [E3]
+            """);
+        var service = CreateService(MeetingEvents(), model);
+        var meeting = Assert.Single(await service.ListMeetingsAsync(Date));
+
+        var summary = await service.SummarizeAsync(meeting);
+
+        Assert.False(summary.Degraded);
+        Assert.Equal(3, summary.Points.Count);
+        Assert.Equal(2, model.CompleteCalls);
     }
 
     [Fact]
@@ -251,6 +297,49 @@ public sealed class MeetingReviewTests
                 ["browser.audible"] = "true"
             }
         };
+
+    /// <summary>Returns the queued completions in order, repeating the last one.</summary>
+    private sealed class SequencedModelGateway(params string[] completions) : IModelGateway
+    {
+        private int _index;
+
+        public int CompleteCalls { get; private set; }
+
+        public CapabilityState Capability =>
+            CapabilityState.Supported(CapabilityKind.ModelGateway, "fake model");
+
+        public string ChatModelId => "fake-chat";
+
+        public string EmbeddingModelId => "fake-embedding";
+
+        public Task<ModelCompletionResult> CompleteAsync(ModelCompletionRequest request, CancellationToken ct)
+        {
+            CompleteCalls++;
+            var index = Math.Min(_index, completions.Length - 1);
+            _index++;
+            return Task.FromResult(new ModelCompletionResult(
+                completions[index],
+                ChatModelId,
+                request.Tier,
+                false,
+                TimeSpan.Zero));
+        }
+
+        public Task<ModelEmbeddingResult> EmbedAsync(ModelEmbeddingRequest request, CancellationToken ct) =>
+            Task.FromResult(new ModelEmbeddingResult(
+                request.Inputs.Select(_ => new ReadOnlyMemory<float>([0.1f, 0.2f, 0.3f])).ToArray(),
+                EmbeddingModelId,
+                3));
+
+        public Task<ModelCapabilitySnapshot> ProbeAsync(CancellationToken ct) =>
+            Task.FromResult(new ModelCapabilitySnapshot(
+                true,
+                true,
+                ChatModelId,
+                EmbeddingModelId,
+                ModelEndpointTier.LocalOffline,
+                "ok"));
+    }
 
     /// <summary>Minimal mutable repository for the deletion-cascade assertion.</summary>
     private sealed class MutableEventRepository(IEnumerable<ActivityEvent> events) : IEventRepository

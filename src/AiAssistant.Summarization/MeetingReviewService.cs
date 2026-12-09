@@ -49,14 +49,19 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
         "chrome", "firefox", "edge", "safari", "brave", "arc", "opera"
     ];
 
-    // Specific enough that a document merely containing “会议” does not qualify. These phrases
-    // are accepted for any app; generic single words require one of the collaboration apps above.
-    private static readonly string[] StrongTitlePhrases =
+    // Product names are specific enough for any app; generic Chinese meeting words are not,
+    // because a Word document called “视频会议安排” must not become a meeting.
+    private static readonly string[] SpecificTitlePhrases =
     [
-        "zoom meeting", "zoom webinar", "google meet", "meet - ", "meeting - ",
-        "microsoft teams meeting", "teams meeting", "webex meeting", "腾讯会议", "钉钉会议",
-        "飞书会议", "视频会议", "语音会议", "电话会议", "线上会议", "会议进行中",
-        "meeting in progress", "huddle", "call with"
+        "zoom meeting", "zoom webinar", "google meet", "microsoft teams meeting",
+        "teams meeting", "webex meeting", "腾讯会议", "钉钉会议", "飞书会议"
+    ];
+
+    /// <summary>Only trusted for browsers and collaboration apps, never for documents/IDEs.</summary>
+    private static readonly string[] GenericTitlePhrases =
+    [
+        "meet - ", "meeting - ", "视频会议", "语音会议", "电话会议", "线上会议",
+        "会议进行中", "meeting in progress", "huddle", "call with"
     ];
 
     private static readonly string[] CollaborationTitlePhrases =
@@ -145,16 +150,21 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
                 $"[E{index + 1}] {item.OccurredAtUtc.ToLocalTime():HH:mm} [{SourceLabel(item.Source)}] {item.AppName} | {item.WindowTitle} | {Excerpt(item.Text)}");
         }
 
+        const string systemPrompt =
+            """
+            你是本机会议纪要助手。只能使用提供的证据，禁止编造。
+            输出 3-5 行，每行以「决策：」「待办：」或「讨论：」开头；每条结尾必须引用证据编号，如 [E1]。
+            没有证据支撑的内容不要输出。使用简体中文，不要输出 Markdown 表格或额外标题。
+            """;
+        var userPrompt =
+            $"会议：{meeting.Title}\n时间：{meeting.StartedAtUtc.ToLocalTime():HH:mm}-{meeting.EndedAtUtc.ToLocalTime():HH:mm}\n证据：\n{evidenceBlock}";
+
         try
         {
             var response = await _model.CompleteAsync(
                 new ModelCompletionRequest(
-                    """
-                    你是本机会议纪要助手。只能使用提供的证据，禁止编造。
-                    输出 3-5 行，每行以「决策：」「待办：」或「讨论：」开头；每条结尾必须引用证据编号，如 [E1]。
-                    没有证据支撑的内容不要输出。使用简体中文，不要输出 Markdown 表格或额外标题。
-                    """,
-                    $"会议：{meeting.Title}\n时间：{meeting.StartedAtUtc.ToLocalTime():HH:mm}-{meeting.EndedAtUtc.ToLocalTime():HH:mm}\n证据：\n{evidenceBlock}",
+                    systemPrompt,
+                    userPrompt,
                     Tier: _tier,
                     Purpose: "meeting-summary",
                     Temperature: 0.1,
@@ -162,6 +172,38 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
                 ct);
 
             var points = ParsePoints(response.Text, selected);
+            if (points.Count < 3)
+            {
+                // One corrective pass: some local models return only two conclusions even when
+                // asked for 3-5. Keep the better response, and never invent an uncited point.
+                try
+                {
+                    var retry = await _model.CompleteAsync(
+                        new ModelCompletionRequest(
+                            systemPrompt + "\n上次输出少于 3 条；本次必须输出 3-5 条可引用结论。",
+                            userPrompt,
+                            Tier: _tier,
+                            Purpose: "meeting-summary-retry",
+                            Temperature: 0.1,
+                            MaxOutputTokens: 900),
+                        ct);
+                    var retryPoints = ParsePoints(retry.Text, selected);
+                    if (retryPoints.Count > points.Count)
+                    {
+                        response = retry;
+                        points = retryPoints;
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug("Meeting summary retry degraded with {ExceptionType}.", ex.GetType().Name);
+                }
+            }
+
             if (points.Count == 0)
             {
                 return Degraded(meeting.Id, response.ModelId, "uncited-model-output");
@@ -331,7 +373,7 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
 
             var audible = item.Metadata.TryGetValue("browser.audible", out var audibleValue) &&
                           string.Equals(audibleValue, "true", StringComparison.OrdinalIgnoreCase);
-            if (audible && ContainsStrongTitle(item.WindowTitle))
+            if (audible && (ContainsSpecificTitle(item.WindowTitle) || ContainsGenericTitle(item.WindowTitle)))
             {
                 return new MeetingMatch(false, true, "浏览器会议标题（有声）");
             }
@@ -351,17 +393,24 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
             return new MeetingMatch(false, true, $"会议应用：{app}");
         }
 
-        if (ContainsStrongTitle(title))
+        if (ContainsSpecificTitle(title))
         {
             return new MeetingMatch(false, true, $"会议标题：{title}");
         }
 
-        if (BrowserAppTokens.Any(token => Contains(app, token)))
+        var isBrowser = BrowserAppTokens.Any(token => Contains(app, token));
+        var isCollaboration = AmbiguousAppTokens.Any(token => Contains(app, token));
+        if ((isBrowser || isCollaboration) && ContainsGenericTitle(title))
+        {
+            return new MeetingMatch(false, true, $"会议标题：{title}");
+        }
+
+        if (isBrowser)
         {
             return null;
         }
 
-        if (AmbiguousAppTokens.Any(token => Contains(app, token)) &&
+        if (isCollaboration &&
             CollaborationTitlePhrases.Any(phrase => Contains(title, phrase)))
         {
             return new MeetingMatch(false, true, $"协作应用会议标题：{title}");
@@ -370,8 +419,11 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
         return null;
     }
 
-    private static bool ContainsStrongTitle(string title) =>
-        StrongTitlePhrases.Any(phrase => Contains(title, phrase));
+    private static bool ContainsSpecificTitle(string title) =>
+        SpecificTitlePhrases.Any(phrase => Contains(title, phrase));
+
+    private static bool ContainsGenericTitle(string title) =>
+        GenericTitlePhrases.Any(phrase => Contains(title, phrase));
 
     private static bool Contains(string value, string token) =>
         value.Contains(token, StringComparison.OrdinalIgnoreCase);
@@ -467,7 +519,18 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
             var startsItem = line.StartsWith("- ", StringComparison.Ordinal) ||
                              line.StartsWith("* ", StringComparison.Ordinal) ||
                              line.StartsWith("• ", StringComparison.Ordinal) ||
-                             NumberedItemRegex().IsMatch(line);
+                             NumberedItemRegex().IsMatch(line) ||
+                             ConclusionPrefixRegex().IsMatch(line);
+            // Some models emit one uncited paragraph; when consecutive lines each carry a citation,
+            // treat them as separate conclusions instead of collapsing everything into one point.
+            if (!startsItem &&
+                CitationRegex().IsMatch(line) &&
+                current.Length > 0 &&
+                CitationRegex().IsMatch(current.ToString()))
+            {
+                startsItem = true;
+            }
+
             if (startsItem)
             {
                 if (current.Length > 0)
@@ -568,4 +631,9 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
 
     [GeneratedRegex(@"^\d+[\.\)]\s+", RegexOptions.CultureInvariant)]
     private static partial Regex NumberedItemRegex();
+
+    [GeneratedRegex(
+        @"^(决策|待办|讨论|决定|行动项|decision|to-?do|discussion|action)\s*[:：]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConclusionPrefixRegex();
 }
