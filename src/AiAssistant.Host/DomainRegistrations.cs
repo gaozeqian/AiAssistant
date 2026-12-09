@@ -328,6 +328,8 @@ internal static class DomainRegistrations
             configuration.Policy.DefaultTier,
             documentStyle,
             provider.GetRequiredService<IRebuildCheckpointStore>()));
+        services.AddSingleton<IVectorRebuildProgressSource>(
+            provider => provider.GetRequiredService<EventEmbeddingIndexer>());
         // The reconciler is registered only when an embedding model exists; a chat-only setup uses
         // keyword retrieval. A public-cloud endpoint additionally requires runtime consent, checked
         // before each batch, so revoking it stops outbound event text immediately.

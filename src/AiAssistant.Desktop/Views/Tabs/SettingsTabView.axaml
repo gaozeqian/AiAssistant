@@ -147,6 +147,31 @@
                      Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
           <TextBlock Text="{Binding ModelConfig.ConnectionTestStatus}" FontSize="{DynamicResource FontSizeBody}"
                      Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          <TextBlock Text="{Binding VectorRebuildStatus}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasVectorRebuildStatus}" />
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+              Padding="{DynamicResource SpaceLg}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="本机数据地图" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="下列内容默认只在本机产生与保存；只有模型请求和本地 MCP 会离开当前进程边界。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+            <TextBlock Text="活动事件（应用、窗口标题、提取文本）" TextWrapping="Wrap" />
+            <TextBlock Grid.Column="1" Text="加密 SQLite · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="1" Text="截图与会议音频" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="AES-GCM 加密媒体 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="2" Text="日报、周报与导出文件" />
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="本地文件 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="3" Text="模型请求（日报、问答、向量索引）" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ModelConfig.DataMapModelDestinationText}"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="4" Text="本地 MCP 与浏览器标签写入" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="4" Grid.Column="1" Text="127.0.0.1 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+          </Grid>
         </StackPanel>
       </Border>
 

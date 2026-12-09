@@ -1,6 +1,6 @@
 # 命令行参数与退出码
 
-> **状态**：living ｜ **最后更新**：2026-12-07 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：增删参数、默认值或退出码语义变化时
+> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：增删参数、默认值或退出码语义变化时
 
 本文件是发布态可执行文件 `AiAssistant.exe` / `AiAssistant` / `aiassistant` 的 CLI 权威清单。命令实现位于 `src/AiAssistant.Host/Commands/`。
 
@@ -82,4 +82,13 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
 - 日期格式固定 `yyyy-MM-dd`；整数参数越界会被钳制到允许区间。
 - 破坏性命令必须带对应 `--confirm-*`；缺失时返回 3，不执行任何写入。
 - 控制台统一 UTF-8；无控制台环境（服务/托盘）自动降级。
+
+## 9. GUI 启动
+
+| 参数 | 说明 |
+|---|---|
+| `--show-window` | 启动后显示主窗口（保存模型等需要重启时使用） |
+| `--show-reports` | 唤回已有实例并打开日报页；系统通知点击通过该参数回到报告 |
+
+两者只影响 GUI 启动；若检测到已有实例，新进程在传递激活请求后立即退出，不会启动第二个采集器。
 - 全局配置见 [配置](configuration.md)，环境变量见 [环境变量](environment-variables.md)。

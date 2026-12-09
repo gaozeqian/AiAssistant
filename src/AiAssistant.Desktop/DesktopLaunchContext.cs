@@ -13,4 +13,5 @@ public sealed record DesktopLaunchContext(
     string? InstanceSocketPath,
     bool TrayAvailable,
     Func<MainWindow, ShellViewModel, Task<Exception?>, Action<int>, string, Task<int>>? UiE2ERunner = null,
-    bool ShowWindowOnStart = false);
+    bool ShowWindowOnStart = false,
+    bool ShowReportsOnStart = false);

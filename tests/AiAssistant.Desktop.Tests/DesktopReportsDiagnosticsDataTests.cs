@@ -727,6 +727,7 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => viewModel.Versions.Count == 1);
         var notified = Assert.Single(notifications.Sent);
         Assert.Contains("日报已生成", notified.Title + notified.Message, StringComparison.Ordinal);
+        Assert.Equal("--show-reports", notified.ActivationArguments);
         Assert.Equal(1, jobsChanged);
 
         // Replaying the same completion must not notify or refresh again.
@@ -1415,6 +1416,38 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public Task Diagnostics_ShowsVectorRebuildProgress() => RunInHeadlessSession(async () =>
+    {
+        var progress = new FakeVectorRebuildProgressSource();
+        using var viewModel = new DiagnosticsViewModel(
+            new DiagnosticsUseCase(
+                new ActionCapabilityProvider(),
+                new FakeMaintenanceService(),
+                new FakeCaptureCoordinator(),
+                new TwentyJobsQueue()),
+            vectorRebuildProgress: progress);
+
+        progress.Raise(new VectorRebuildProgress(
+            VectorRebuildStage.Embedding,
+            120,
+            "已处理 120 条",
+            50));
+
+        Assert.True(viewModel.HasVectorRebuildStatus);
+        Assert.Contains("已处理 120 条", viewModel.VectorRebuildStatus, StringComparison.Ordinal);
+        Assert.Contains("50%", viewModel.VectorRebuildStatus, StringComparison.Ordinal);
+
+        progress.Raise(new VectorRebuildProgress(
+            VectorRebuildStage.Failed,
+            0,
+            "失败",
+            Error: "endpoint down"));
+
+        Assert.Contains("暂时使用关键词", viewModel.VectorRebuildStatus, StringComparison.Ordinal);
+        await Task.CompletedTask;
+    });
+
+    [Fact]
     public void ModelConfigEditor_PublicCloudConsent_RequiresAcknowledgementAndRevokesImmediately()
     {
         var consent = new FakePublicCloudConsentAdmin();
@@ -1504,6 +1537,13 @@ public sealed partial class DesktopViewModelTests
         public event EventHandler<ReportProgress>? ProgressChanged;
 
         public void Raise(ReportProgress progress) => ProgressChanged?.Invoke(this, progress);
+    }
+
+    private sealed class FakeVectorRebuildProgressSource : IVectorRebuildProgressSource
+    {
+        public event EventHandler<VectorRebuildProgress>? ProgressChanged;
+
+        public void Raise(VectorRebuildProgress progress) => ProgressChanged?.Invoke(this, progress);
     }
 
     private sealed class FakeNotificationService : IDesktopNotificationService

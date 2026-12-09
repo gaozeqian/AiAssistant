@@ -14,12 +14,14 @@ public sealed class EventEmbeddingIndexer(
     IModelGateway model,
     ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
     string documentStyle = "default",
-    IRebuildCheckpointStore? checkpointStore = null)
+    IRebuildCheckpointStore? checkpointStore = null) : IVectorRebuildProgressSource
 {
     private const string ModelVersion = "1.0";
     private const int MaxIndexTextLength = 800;
     private const int BatchSize = 24;
     private const int PageSize = 1000;
+
+    public event EventHandler<VectorRebuildProgress>? ProgressChanged;
 
     public async Task<int> IndexDateAsync(DateOnly localDate, CancellationToken ct)
     {
@@ -100,7 +102,7 @@ public sealed class EventEmbeddingIndexer(
             if (vectorIndex is IStagedVectorIndex staged)
             {
                 // Keep the old complete index queryable while the new model/dimension is built.
-                return await RebuildResumableAsync(descriptor, staged, ct);
+                return await RebuildResumableAsync(descriptor, staged, metadata.IndexedCount, ct);
             }
 
             await checkpointStore.ClearAsync(VectorIndexNames.Primary, ct);
@@ -117,7 +119,7 @@ public sealed class EventEmbeddingIndexer(
             return 0;
         }
 
-        return await RebuildResumableAsync(descriptor, staged: null, ct);
+        return await RebuildResumableAsync(descriptor, staged: null, metadata.IndexedCount, ct);
     }
 
     private async Task<int> RebuildAtomicAsync(CancellationToken ct)
@@ -144,6 +146,33 @@ public sealed class EventEmbeddingIndexer(
     private async Task<int> RebuildResumableAsync(
         VectorModelDescriptor descriptor,
         IStagedVectorIndex? staged,
+        long total,
+        CancellationToken ct)
+    {
+        ProgressChanged?.Invoke(
+            this,
+            new VectorRebuildProgress(VectorRebuildStage.Preparing, 0, "正在准备向量索引重建…"));
+        try
+        {
+            return await RebuildResumableCoreAsync(descriptor, staged, total, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ProgressChanged?.Invoke(
+                this,
+                new VectorRebuildProgress(
+                    VectorRebuildStage.Failed,
+                    0,
+                    "向量索引重建失败",
+                    Error: ex.Message));
+            throw;
+        }
+    }
+
+    private async Task<int> RebuildResumableCoreAsync(
+        VectorModelDescriptor descriptor,
+        IStagedVectorIndex? staged,
+        long total,
         CancellationToken ct)
     {
         var checkpointName = staged is null ? VectorIndexNames.Primary : VectorIndexNames.Staging;
@@ -214,15 +243,32 @@ public sealed class EventEmbeddingIndexer(
             await checkpointStore.SaveAsync(checkpointName, checkpoint, ct);
             cursor = new EventCursor(last.Timestamp.OccurredAtUtc, last.Id);
             indexed += page.Count;
+            Report(VectorRebuildStage.Embedding, indexed, $"已处理 {indexed} 条", total);
         }
 
+        Report(VectorRebuildStage.Committing, indexed, "正在切换向量索引…", total);
         if (staged is not null)
         {
             await staged.CommitStagedRebuildAsync(ct);
         }
 
         await checkpointStore.ClearAsync(checkpointName, ct);
+        ProgressChanged?.Invoke(
+            this,
+            new VectorRebuildProgress(
+                VectorRebuildStage.Completed,
+                indexed,
+                $"向量索引已重建（{indexed} 条）",
+                Percent: 100));
         return indexed;
+    }
+
+    private void Report(VectorRebuildStage stage, int processed, string message, long total)
+    {
+        var percent = total > 0
+            ? (int?)Math.Clamp(processed * 100L / total, 0, 99)
+            : null;
+        ProgressChanged?.Invoke(this, new VectorRebuildProgress(stage, processed, message, percent));
     }
 
     private async Task<VectorModelDescriptor?> ResolveDescriptorAsync(ActivityEvent item, CancellationToken ct)

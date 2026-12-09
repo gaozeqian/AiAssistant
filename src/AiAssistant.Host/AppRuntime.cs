@@ -756,7 +756,8 @@ public sealed class AppRuntime : IAsyncDisposable
             preferences,
             CreateRuntimeDiagnosticsSummary(),
             _services.GetRequiredService<IPublicCloudConsentAdmin>(),
-            _services.GetRequiredService<IModelConnectionTester>());
+            _services.GetRequiredService<IModelConnectionTester>(),
+            _services.GetService<IVectorRebuildProgressSource>());
         var onboarding = new OnboardingViewModel(
             preferences,
             _services.GetService<ICapabilityProvider>(),
