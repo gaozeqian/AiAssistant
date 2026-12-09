@@ -1,5 +1,6 @@
 using AiAssistant.Core.Configuration;
 using AiAssistant.Desktop;
+using AiAssistant.Diagnostics.Host.Benchmarks;
 using AiAssistant.Diagnostics.Host.UiE2E;
 using AiAssistant.Host;
 using AiAssistant.Host.Benchmarks;
@@ -25,6 +26,7 @@ internal static class Program
                   --benchmark-asr [--samples <dir>] [--output <path>]
                   --benchmark-kws [--samples <dir>] [--output <path>]
                   --benchmark-ocr [--samples <dir>] [--output <path>]
+                  --meeting-acceptance --samples <json> [--output <path>]
                   --ui-e2e [--output <dir>]
                 """);
             return 0;
@@ -55,6 +57,25 @@ internal static class Program
         var runtime = AppRuntime.CreateAsync().GetAwaiter().GetResult();
         try
         {
+            if (args.Contains("--meeting-acceptance", StringComparer.OrdinalIgnoreCase))
+            {
+                var samplesPath = OptionValue(args, "--samples");
+                if (string.IsNullOrWhiteSpace(samplesPath))
+                {
+                    Console.Error.WriteLine("--meeting-acceptance requires --samples <json>.");
+                    return 2;
+                }
+
+                var output = OptionValue(args, "--output") ?? OutputPath("meeting-acceptance");
+                return MeetingAcceptanceCommand
+                    .RunAsync(
+                        samplesPath,
+                        output,
+                        runtime.Services.ModelGateway,
+                        CancellationToken.None)
+                    .GetAwaiter().GetResult();
+            }
+
             if (args.Contains("--benchmark-retrieval", StringComparer.OrdinalIgnoreCase))
             {
                 return new RetrievalBenchmarkCommand(runtime.Services.ModelGateway)
@@ -126,6 +147,12 @@ internal static class Program
         {
             runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
+    }
+
+    private static string? OptionValue(string[] args, string option)
+    {
+        var index = Array.FindIndex(args, arg => string.Equals(arg, option, StringComparison.OrdinalIgnoreCase));
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 
     private static int ParseEventCount(string[] args)

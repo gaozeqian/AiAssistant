@@ -90,7 +90,13 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 
 # 真实窗口自驱动 E2E（截图/报告写入 artifacts/test-results/e2e）
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
+
+# 会议识别 + 摘要受控样本（真实模型；样本 JSON 不入库）
+dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
+  --meeting-acceptance --samples <samples.json>
 ```
+
+会议验收 manifest 含 `meetings`（id/date/app/title/transcripts）与 `nonMeetings`（id/date/events）；会议转录可用 AMI Meeting Corpus（CC BY 4.0）等公开真实会议语料，窗口包装为受控证据。报告写入 `artifacts/test-results/meeting-acceptance/`，会议摘要需未降级且 3–5 条结论、每条有证据，非会议不得检出片段；≥8/10 摘要且 ≤1/10 误报时退出码 0。
 
 检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取、软删除/合并与暂存重建；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker`、checkpoint 续跑、模型/维度变化的 staging 重建与启动续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖，10 万事件 LIKE 成本由 `--benchmark-search-100k` 覆盖。
 
