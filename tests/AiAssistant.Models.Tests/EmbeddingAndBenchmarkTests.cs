@@ -229,6 +229,14 @@ public sealed class EmbeddingAndBenchmarkTests
         await worker.StartAsync(CancellationToken.None);
         await vectors.Upserted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // Upserted fires inside the batch; the checkpoint is cleared only after the loop ends.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None) is not null &&
+               DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(10, CancellationToken.None);
+        }
+
         Assert.Contains(vectors.Upserts, upsert => upsert.EventId == "e1");
         Assert.Null(await checkpoints.GetAsync(VectorIndexNames.Primary, CancellationToken.None));
     }
