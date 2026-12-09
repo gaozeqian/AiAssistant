@@ -140,6 +140,9 @@
                 <Button Classes="secondary" Content="{Binding ExcludeButtonText}"
                         Command="{Binding ExcludeSelectedAppCommand}"
                         automation:AutomationProperties.Name="排除选中事件的应用" />
+                <Button Classes="secondary" Content="{Binding MeetingMarkerButtonText}"
+                        Command="{Binding ToggleMeetingMarkerCommand}" IsVisible="{Binding ShowMeetingMarkerButton}"
+                        automation:AutomationProperties.Name="标记或取消会议片段" />
                 <Button Classes="secondary" Content="去日报页重新生成"
                         Command="{Binding OpenReportsCommand}"
                         automation:AutomationProperties.Name="去日报页重新生成" />

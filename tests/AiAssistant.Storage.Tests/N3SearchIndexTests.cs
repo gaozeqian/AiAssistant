@@ -203,6 +203,70 @@ public sealed class N3SearchIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task MeetingSchema_AddsNoSpeakerColumnsOrMeetingTable()
+    {
+        var fixture = await CreateFixtureAsync("meeting-schema");
+        await using var connection = await fixture.Factory.OpenConnectionAsync(CancellationToken.None);
+
+        var columns = new List<string>();
+        await using (var pragma = connection.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info(events);";
+            await using var reader = await pragma.ExecuteReaderAsync(CancellationToken.None);
+            while (await reader.ReadAsync(CancellationToken.None))
+            {
+                columns.Add(reader.GetString(1));
+            }
+        }
+
+        Assert.DoesNotContain(columns, name =>
+            name.Contains("speaker", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("voiceprint", StringComparison.OrdinalIgnoreCase));
+
+        await using var tables = connection.CreateCommand();
+        tables.CommandText = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'meeting%';";
+        var meetingTables = Convert.ToInt64(
+            await tables.ExecuteScalarAsync(CancellationToken.None),
+            CultureInfo.InvariantCulture);
+        Assert.Equal(0, meetingTables);
+    }
+
+    [Fact]
+    public async Task MeetingMarker_PersistsAndClearsWithoutTouchingContent()
+    {
+        var fixture = await CreateFixtureAsync("meeting-marker");
+        await fixture.Repository.AppendBatchAsync(
+        [
+            Event("evt_meeting", "2026-12-09", "Zoom", "确认迁移范围", "Zoom Meeting")
+        ], CancellationToken.None);
+
+        Assert.True(await fixture.Repository.SetMeetingMarkerAsync(
+            "evt_meeting",
+            marked: true,
+            CancellationToken.None));
+
+        var marked = await fixture.Repository.GetByIdAsync("evt_meeting", CancellationToken.None);
+        Assert.NotNull(marked);
+        Assert.True(MeetingMetadata.IsManual(marked.Metadata));
+        Assert.Equal("确认迁移范围", marked.ExtractedText);
+        Assert.Equal("Zoom Meeting", marked.WindowTitle);
+
+        Assert.True(await fixture.Repository.SetMeetingMarkerAsync(
+            "evt_meeting",
+            marked: false,
+            CancellationToken.None));
+        var cleared = await fixture.Repository.GetByIdAsync("evt_meeting", CancellationToken.None);
+        Assert.NotNull(cleared);
+        Assert.False(MeetingMetadata.IsManual(cleared.Metadata));
+        Assert.Equal("确认迁移范围", cleared.ExtractedText);
+
+        Assert.False(await fixture.Repository.SetMeetingMarkerAsync(
+            "evt_missing",
+            marked: true,
+            CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Merge_HidesSourcesAndDropsTheirVectors_AndUndoRestoresEverything()
     {
         var fixture = await CreateFixtureAsync("merge");

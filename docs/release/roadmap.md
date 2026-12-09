@@ -30,7 +30,7 @@ bash tools/audit-conventions.sh
 python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 ```
 
-- 当前测试：559 例（554 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。
+- 当前测试：576 例（571 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。
 - 架构测试 13 项，审计 50+ 项；SBOM CycloneDX 1.6 校验通过。
 - macOS Swift 构建/测试/`--smoke-check` 由 macOS CI 与本地 `build/native/mac-helper.sh` 验证。
 
@@ -54,6 +54,7 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 ### P2（能力扩展）
 
 - [x] 会议转录与浏览器采集的桌面端开关，纳入「隐私与控制」页「证据通道」卡片统一管理；选择写入 `<数据目录>/privacy-channels.json`，环境变量显式设置时改为固定该通道（界面只读）。
+- [x] 会议薄切片：规则识别 + 时间线手动兜底，按需生成带 `[E#]` 证据回链的摘要；不新增会议表、不持久化摘要、不落库说话人身份。
 - [ ] 浏览器扩展适配 Firefox MV3 命名空间，并把端口从扩展设置改为自动发现。
 - [x] macOS / Linux X11 原生键鼠空闲探针（CGEventSource / XScreenSaver）；Wayland 不提供全局输入时间，继续回退“内容稳定度”近似。
 - [x] Windows 用 UI Automation 替代 `EnumChildWindows` 读取浏览器与 Electron 应用文本：Chromium/Electron（`Chrome_WidgetWin_*`）、Firefox、WinUI 框架窗口直接走 UIA，并按需发送 MSAA 根请求激活 Chromium 的渲染器无障碍；其余窗口保留 Win32 快路径，读不到再降级 UIA，最后才是 OCR。

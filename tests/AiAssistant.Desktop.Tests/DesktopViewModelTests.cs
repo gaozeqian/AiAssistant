@@ -332,6 +332,28 @@ public sealed partial class DesktopViewModelTests
         public Task<bool> UndoDeleteEventAsync(string eventId, CancellationToken ct) =>
             Task.FromResult(!_mergedInto.ContainsKey(eventId) && _deleted.Remove(eventId));
 
+        public Task<bool> SetMeetingMarkerAsync(string eventId, bool marked, CancellationToken ct)
+        {
+            var index = Events.FindIndex(item => string.Equals(item.Id, eventId, StringComparison.Ordinal));
+            if (index < 0 || !IsVisible(eventId))
+            {
+                return Task.FromResult(false);
+            }
+
+            var metadata = new Dictionary<string, string>(Events[index].Metadata, StringComparer.Ordinal);
+            if (marked)
+            {
+                metadata[MeetingMetadata.ManualKey] = MeetingMetadata.ManualValue;
+            }
+            else
+            {
+                metadata.Remove(MeetingMetadata.ManualKey);
+            }
+
+            Events[index] = Events[index] with { Metadata = metadata };
+            return Task.FromResult(true);
+        }
+
         public Task<bool> MergeEventsAsync(
             ActivityEvent mergedEvent,
             IReadOnlyList<string> sourceEventIds,

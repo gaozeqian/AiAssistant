@@ -443,6 +443,12 @@ public sealed class AppRuntime : IAsyncDisposable
             configuration.Policy.DefaultTier,
             provider.GetRequiredService<ReportGenerationOptions>(),
             provider.GetRequiredService<AppCategoryCatalog>()));
+        services.AddSingleton<IMeetingReviewService>(provider => new MeetingReviewService(
+            provider.GetRequiredService<IEventRepository>(),
+            provider.GetRequiredService<IModelGateway>(),
+            provider.GetRequiredService<ITextRedactor>(),
+            provider.GetRequiredService<ILogger<MeetingReviewService>>(),
+            configuration.Policy.DefaultTier));
         services.AddSingleton<IReportRasterizer, SkiaReportRasterizer>();
         services.AddSingleton<IReportDocumentRenderer, SkiaReportDocumentRenderer>();
         services.AddSingleton<RangeReportUseCase>();
@@ -801,7 +807,10 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<IRetentionService>(),
                 _services.GetRequiredService<RetentionSettingsUseCase>()),
             preferences,
-            onboarding);
+            onboarding,
+            new MeetingsViewModel(
+                _services.GetRequiredService<IMeetingReviewService>(),
+                Services.Clock));
     }
 
     public async ValueTask DisposeAsync()
