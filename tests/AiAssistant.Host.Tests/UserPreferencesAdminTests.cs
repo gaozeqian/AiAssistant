@@ -89,6 +89,18 @@ public sealed class UserPreferencesAdminTests
         Assert.False(admin.Current.ReportIncludeTimeline);
         Assert.False(admin.Current.ReportIncludeStandup);
 
+        var catalog = new AppCategoryCatalog(admin);
+        Assert.Equal(ActivityCategory.Development, catalog.Resolve("Rider"));
+        await admin.SetAppCategoryOverridesAsync(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Rider"] = "文档",
+                ["Internal Wiki"] = "Documentation"
+            },
+            CancellationToken.None);
+        Assert.Equal("Documentation", admin.Current.AppCategoryOverrides?["Rider"]);
+        Assert.Equal(ActivityCategory.Documentation, catalog.Resolve("rider"));
+
         // A fresh admin reads the same choices back from preferences.json.
         var reloaded = CreateAdmin(directory, new UserPreferencesStore(directory.Path).Load(), out _, out _);
         Assert.Equal(120, reloaded.Current.CaptureIdleSeconds);
@@ -106,6 +118,10 @@ public sealed class UserPreferencesAdminTests
         Assert.False(reloaded.Current.ReportIncludeTimeline);
         Assert.True(reloaded.Current.ReportIncludeStats);
         Assert.False(reloaded.Current.ReportIncludeStandup);
+        Assert.Equal("Documentation", reloaded.Current.AppCategoryOverrides?["Rider"]);
+        Assert.Equal(
+            ActivityCategory.Documentation,
+            new AppCategoryCatalog(reloaded).Resolve("RIDER"));
     }
 
     [Fact]

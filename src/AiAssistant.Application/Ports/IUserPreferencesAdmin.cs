@@ -25,7 +25,8 @@ public sealed record UserPreferencesSnapshot(
     bool ReportIncludeSummary = true,
     bool ReportIncludeTimeline = true,
     bool ReportIncludeStats = true,
-    bool ReportIncludeStandup = true);
+    bool ReportIncludeStandup = true,
+    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -51,7 +52,8 @@ public sealed record UserPreferencesData(
     bool? ReportIncludeSummary = null,
     bool? ReportIncludeTimeline = null,
     bool? ReportIncludeStats = null,
-    bool? ReportIncludeStandup = null);
+    bool? ReportIncludeStandup = null,
+    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -137,5 +139,10 @@ public interface IUserPreferencesAdmin
         bool includeTimeline,
         bool includeStats,
         bool includeStandup,
+        CancellationToken ct = default);
+
+    /// <summary>Persists per-application category overrides; keys are app names, values are category ids.</summary>
+    Task SetAppCategoryOverridesAsync(
+        IReadOnlyDictionary<string, string> overrides,
         CancellationToken ct = default);
 }

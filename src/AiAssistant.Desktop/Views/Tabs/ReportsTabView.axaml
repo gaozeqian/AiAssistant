@@ -76,6 +76,23 @@
                          Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" TextWrapping="Wrap" />
             </StackPanel>
           </Expander>
+
+          <Expander Header="应用分类覆盖" HorizontalAlignment="Stretch" IsExpanded="False">
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <TextBlock Text="每行一条：应用名=类别。可选：开发、沟通、文档、会议、浏览、设计、媒体、文件、效率、未分类。"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <TextBox Text="{Binding CategoryOverridesText, UpdateSourceTrigger=PropertyChanged}"
+                       AcceptsReturn="True" MinHeight="96" MaxHeight="180"
+                       PlaceholderText="Rider=开发&#10;Slack=沟通"
+                       automation:AutomationProperties.Name="应用分类覆盖" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding CategoryOverridesStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="secondary" Content="保存分类" Command="{Binding SaveCategoryOverridesCommand}"
+                        automation:AutomationProperties.Name="保存应用分类覆盖" />
+              </Grid>
+            </StackPanel>
+          </Expander>
         </StackPanel>
 
         <!-- 2. 四种操作两边完全一致。 -->
@@ -296,24 +313,46 @@
           </Grid>
         </Grid>
 
-        <!-- 周报正文：柱状统计 + 区间报告 -->
+        <!-- 周报正文：洞察 + 柱状统计 + 区间报告 -->
         <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding IsWeeklyView}">
-          <ItemsControl ItemsSource="{Binding WeeklyBars}"
-                        automation:AutomationProperties.Name="本周每日分布">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:DailyBarItem">
-                <Grid ColumnDefinitions="56,*,90" Margin="0,2">
-                  <TextBlock Text="{Binding DateText}" FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
-                  <!-- 比例条：填满可用宽度，窗口多宽都不会缩成固定 240px。 -->
-                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
-                               Height="10" VerticalAlignment="Center" Margin="0,0,8,0"
-                               automation:AutomationProperties.Name="当日活动量" />
-                  <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource FontSizeBody}"
-                             Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
-                </Grid>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <ItemsControl ItemsSource="{Binding WeeklyInsights}" IsVisible="{Binding HasWeeklyInsights}"
+                          automation:AutomationProperties.Name="周度洞察">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:WeeklyInsightItem">
+                  <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                          Padding="{DynamicResource SpaceMd}" Margin="0,2">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                      <StackPanel Spacing="{DynamicResource SpacingXs}">
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+                      </StackPanel>
+                      <Button Grid.Column="1" Classes="secondary" Content="查看时间线"
+                              Command="{Binding OpenCommand}" CommandParameter="{Binding}"
+                              VerticalAlignment="Center"
+                              automation:AutomationProperties.Name="查看洞察对应时间线" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding WeeklyBars}"
+                          automation:AutomationProperties.Name="本周每日分布">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:DailyBarItem">
+                  <Grid ColumnDefinitions="56,*,90" Margin="0,2">
+                    <TextBlock Text="{Binding DateText}" FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
+                    <!-- 比例条：填满可用宽度，窗口多宽都不会缩成固定 240px。 -->
+                    <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
+                                 Height="10" VerticalAlignment="Center" Margin="0,0,8,0"
+                                 automation:AutomationProperties.Name="当日活动量" />
+                    <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource FontSizeBody}"
+                               Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
           <Grid Grid.Row="1" Margin="0,12,0,0">
             <md:MarkdownScrollViewer Markdown="{Binding WeeklyMarkdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有周报。先在左侧选择日期并点击「生成」。"

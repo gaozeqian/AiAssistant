@@ -1124,5 +1124,13 @@ public sealed partial class DesktopViewModelTests
             };
             return Task.CompletedTask;
         }
+
+        public Task SetAppCategoryOverridesAsync(
+            IReadOnlyDictionary<string, string> overrides,
+            CancellationToken ct = default)
+        {
+            Current = Current with { AppCategoryOverrides = overrides };
+            return Task.CompletedTask;
+        }
     }
 }

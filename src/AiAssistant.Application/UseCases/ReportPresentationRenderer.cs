@@ -142,7 +142,8 @@ public static class ReportPresentationRenderer
         }
 
         if (heading.Contains("统计", StringComparison.Ordinal) ||
-            heading.Contains("应用分布", StringComparison.Ordinal))
+            heading.Contains("应用分布", StringComparison.Ordinal) ||
+            heading.Contains("应用分类", StringComparison.Ordinal))
         {
             return SectionKind.Stats;
         }
@@ -150,7 +151,8 @@ public static class ReportPresentationRenderer
         if (heading.Contains("概览", StringComparison.Ordinal) ||
             heading.Contains("总结", StringComparison.Ordinal) ||
             heading.Contains("成果", StringComparison.Ordinal) ||
-            heading.Contains("项目进展", StringComparison.Ordinal))
+            heading.Contains("项目进展", StringComparison.Ordinal) ||
+            heading.Contains("洞察", StringComparison.Ordinal))
         {
             return SectionKind.Summary;
         }

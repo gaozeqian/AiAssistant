@@ -446,6 +446,81 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             : "该记录不在当前日期列表中，可能已被保留策略清理。";
     }
 
+    /// <summary>
+    /// Jumps to a date with optional app/source filters, used by report insight drill-downs.
+    /// The date is inserted into the selector when it is not already present.
+    /// </summary>
+    public async Task NavigateToDateAsync(
+        DateOnly date,
+        string? appName = null,
+        SourceKind? source = null)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var target = ActiveDates.FirstOrDefault(item => item.Date == date);
+        if (target is null)
+        {
+            target = new TimelineDateItem(date);
+            var index = 0;
+            while (index < ActiveDates.Count && ActiveDates[index].Date > date)
+            {
+                index++;
+            }
+
+            ActiveDates.Insert(index, target);
+        }
+
+        _suppressDateSelection = true;
+        SelectedDate = target;
+        _suppressDateSelection = false;
+        SearchText = string.Empty;
+        _suppressFilterReload = true;
+        try
+        {
+            var appOption = AppFilterOption.All;
+            if (!string.IsNullOrWhiteSpace(appName))
+            {
+                appOption = AppFilterOptions.FirstOrDefault(option =>
+                                string.Equals(option.Value, appName, StringComparison.OrdinalIgnoreCase))
+                            ?? new AppFilterOption(appName, appName);
+                if (!AppFilterOptions.Contains(appOption))
+                {
+                    AppFilterOptions.Add(appOption);
+                }
+            }
+
+            SelectedAppFilter = appOption;
+            SelectedSourceFilter = source is null
+                ? SourceFilterOption.All
+                : SourceFilterOptions.FirstOrDefault(option => option.Value == source)
+                  ?? SourceFilterOption.All;
+        }
+        finally
+        {
+            _suppressFilterReload = false;
+        }
+
+        try
+        {
+            await LoadEventsAsync();
+            StatusMessage = appName is null && source is null
+                ? "已定位到洞察对应日期。"
+                : $"已按洞察筛选：{appName ?? "全部应用"} · {(source is null ? "全部来源" : SourceLabel(source.Value))}";
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "无法加载洞察对应日期，请稍后重试。";
+            StatusMessage = "定位失败";
+        }
+    }
+
     /// <summary>Pages backwards until the cited event is materialized (or the day is exhausted).</summary>
     private async Task EnsureEventLoadedAsync(string eventId)
     {

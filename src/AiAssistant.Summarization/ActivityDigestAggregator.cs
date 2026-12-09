@@ -32,6 +32,8 @@ public sealed record TimelineSlot(
 /// summary prompt. All counters are computed over the full event set, never a truncated prefix, and
 /// every selection is deterministic so regenerating the same day yields the same report skeleton.
 /// </summary>
+public sealed record LongestAppBlock(string AppName, DateOnly Date, int Minutes);
+
 public sealed record ActivityDigest(
     int EventCount,
     IReadOnlyDictionary<DateOnly, int> EventCountByDay,
@@ -39,7 +41,10 @@ public sealed record ActivityDigest(
     IReadOnlyDictionary<string, int> AppCounts,
     IReadOnlyDictionary<DateOnly, IReadOnlyDictionary<string, int>> AppCountsByDay,
     IReadOnlyList<TimelineSlot> TimelineSlots,
-    IReadOnlyList<ActivityEvent> RepresentativeEvents)
+    IReadOnlyList<ActivityEvent> RepresentativeEvents,
+    IReadOnlyDictionary<int, int> EventCountByLocalHour,
+    int ContextSwitchCount,
+    IReadOnlyDictionary<string, LongestAppBlock> LongestBlocksByApp)
 {
     public int TotalActiveMinutes => ActiveMinutesByDay.Values.Sum();
 }
@@ -63,6 +68,15 @@ public sealed class ActivityDigestAggregator
     private readonly Dictionary<DateOnly, Dictionary<string, int>> _appCountsByDay = new();
     private readonly Dictionary<DateOnly, BitArray> _activeMinutes = new();
     private readonly Dictionary<(DateOnly Date, int Slot), SlotAccumulator> _slots = new();
+    private readonly Dictionary<int, int> _eventCountByLocalHour = new();
+    private readonly List<SequencePoint> _sequence = [];
+
+    private sealed record SequencePoint(
+        DateTimeOffset AtUtc,
+        DateTimeOffset? EndedAtUtc,
+        string AppName,
+        string Id,
+        DateOnly LocalDate);
 
     public ActivityDigestAggregator(
         int slotMinutes = 60,
@@ -91,6 +105,17 @@ public sealed class ActivityDigestAggregator
         {
             return;
         }
+
+        var localHour = item.Timestamp.OccurredAtUtc
+            .ToOffset(TimeSpan.FromMinutes(item.Timestamp.UtcOffsetMinutes))
+            .Hour;
+        Increment(_eventCountByLocalHour, localHour);
+        _sequence.Add(new SequencePoint(
+            item.Timestamp.OccurredAtUtc,
+            item.EndedAtUtc,
+            item.AppName,
+            item.Id,
+            item.Timestamp.LocalDate));
 
         MarkActiveMinutes(item);
         AddToSlot(item);
@@ -134,6 +159,8 @@ public sealed class ActivityDigestAggregator
             .ThenBy(item => item.Id, StringComparer.Ordinal)
             .ToArray();
 
+        var (contextSwitches, longestBlocks) = AnalyzeSequence();
+
         return new ActivityDigest(
             _eventCount,
             new Dictionary<DateOnly, int>(_eventCountByDay),
@@ -141,7 +168,84 @@ public sealed class ActivityDigestAggregator
             new Dictionary<string, int>(_appCounts, StringComparer.OrdinalIgnoreCase),
             appCountsByDay,
             timeline,
-            Downsample(samplePool, _representativeLimit));
+            Downsample(samplePool, _representativeLimit),
+            new Dictionary<int, int>(_eventCountByLocalHour),
+            contextSwitches,
+            longestBlocks);
+    }
+
+    private (int ContextSwitches, IReadOnlyDictionary<string, LongestAppBlock> LongestBlocks) AnalyzeSequence()
+    {
+        var switches = 0;
+        var blocks = new Dictionary<string, LongestAppBlock>(StringComparer.OrdinalIgnoreCase);
+        SequencePoint? previous = null;
+        SequencePoint? blockStart = null;
+        DateTimeOffset blockEnd = default;
+
+        void CloseBlock()
+        {
+            if (blockStart is null)
+            {
+                return;
+            }
+
+            var minutes = Math.Max(1, (int)Math.Round((blockEnd - blockStart.AtUtc).TotalMinutes));
+            if (!blocks.TryGetValue(blockStart.AppName, out var existing) || minutes > existing.Minutes)
+            {
+                blocks[blockStart.AppName] = new LongestAppBlock(
+                    blockStart.AppName,
+                    blockStart.LocalDate,
+                    minutes);
+            }
+
+            blockStart = null;
+        }
+
+        foreach (var point in _sequence
+                     .OrderBy(item => item.AtUtc)
+                     .ThenBy(item => item.Id, StringComparer.Ordinal))
+        {
+            var end = SafeEnd(point);
+            if (blockStart is not null &&
+                (!string.Equals(blockStart.AppName, point.AppName, StringComparison.OrdinalIgnoreCase) ||
+                 point.AtUtc - blockEnd > TimeSpan.FromMinutes(5)))
+            {
+                CloseBlock();
+            }
+
+            if (blockStart is null)
+            {
+                blockStart = point;
+                blockEnd = end;
+            }
+            else
+            {
+                blockEnd = end > blockEnd ? end : blockEnd;
+            }
+
+            if (previous is not null &&
+                !string.Equals(previous.AppName, point.AppName, StringComparison.OrdinalIgnoreCase) &&
+                point.AtUtc - SafeEnd(previous) <= TimeSpan.FromMinutes(30))
+            {
+                switches++;
+            }
+
+            previous = point;
+        }
+
+        CloseBlock();
+        return (switches, blocks);
+    }
+
+    private DateTimeOffset SafeEnd(SequencePoint point)
+    {
+        var end = point.EndedAtUtc ?? point.AtUtc;
+        if (end < point.AtUtc)
+        {
+            return point.AtUtc;
+        }
+
+        return end - point.AtUtc > _maxEventDuration ? point.AtUtc + _maxEventDuration : end;
     }
 
     private int CountActiveMinutes(DateOnly date, int slotIndex)
@@ -264,6 +368,9 @@ public sealed class ActivityDigestAggregator
         counts[key] = counts.GetValueOrDefault(key) + 1;
 
     private static void Increment(Dictionary<DateOnly, int> counts, DateOnly key) =>
+        counts[key] = counts.GetValueOrDefault(key) + 1;
+
+    private static void Increment(Dictionary<int, int> counts, int key) =>
         counts[key] = counts.GetValueOrDefault(key) + 1;
 
     private static int CompareEvents(ActivityEvent left, ActivityEvent right)

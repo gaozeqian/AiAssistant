@@ -432,13 +432,16 @@ public sealed class AppRuntime : IAsyncDisposable
         BrowserTabIngestOptions browserTabOptions,
         int? savedMcpPort)
     {
+        services.AddSingleton(provider => new AppCategoryCatalog(
+            provider.GetRequiredService<IUserPreferencesAdmin>()));
         services.AddSingleton<IRangeReportService>(provider => new ActivityRangeReportService(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IModelGateway>(),
             provider.GetRequiredService<ITextRedactor>(),
             provider.GetRequiredService<ILogger<ActivityRangeReportService>>(),
             configuration.Policy.DefaultTier,
-            provider.GetRequiredService<ReportGenerationOptions>()));
+            provider.GetRequiredService<ReportGenerationOptions>(),
+            provider.GetRequiredService<AppCategoryCatalog>()));
         services.AddSingleton<IReportRasterizer, SkiaReportRasterizer>();
         services.AddSingleton<IReportDocumentRenderer, SkiaReportDocumentRenderer>();
         services.AddSingleton<RangeReportUseCase>();
