@@ -524,6 +524,40 @@ public sealed class EncryptedStorageTests : IDisposable
         Assert.DoesNotContain("e9999", afterInsert);
     }
 
+    [Fact]
+    public async Task SqliteEventRepository_AggregatesDayAppCountsWithoutTheQueryPageCap()
+    {
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "aggregate") };
+        var key = RandomNumberGenerator.GetBytes(32);
+        var factory = new EncryptedSqliteConnectionFactory(options, new StaticKeyStore(key));
+        var maintenance = new SqliteDatabaseMaintenanceService(factory);
+        var mediaStore = new AesGcmMediaStore(factory, new StaticKeyStore(key));
+        var repository = new SqliteEventRepository(factory, mediaStore);
+        await maintenance.InitializeAsync(CancellationToken.None);
+
+        var day1 = new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
+        var day2 = day1.AddDays(1);
+        await repository.AppendBatchAsync(
+        [
+            new ActivityEvent("a1", OccurredTimestamp.FromInstant(day1, TimeZoneInfo.Utc), SourceKind.WindowActivity, "Rider", "one"),
+            new ActivityEvent("a2", OccurredTimestamp.FromInstant(day1.AddMinutes(1), TimeZoneInfo.Utc), SourceKind.WindowActivity, "rider", "two"),
+            new ActivityEvent("a3", OccurredTimestamp.FromInstant(day1.AddMinutes(2), TimeZoneInfo.Utc), SourceKind.WindowActivity, "Chrome", "three"),
+            new ActivityEvent("a4", OccurredTimestamp.FromInstant(day2, TimeZoneInfo.Utc), SourceKind.WindowActivity, "Chrome", "four")
+        ], CancellationToken.None);
+
+        var buckets = await repository.GetActivityDayAppCountsAsync(
+            new DateOnly(2026, 11, 20),
+            new DateOnly(2026, 11, 21),
+            CancellationToken.None);
+
+        var firstDay = buckets.Where(item => item.LocalDate == new DateOnly(2026, 11, 20)).ToArray();
+        Assert.Contains(firstDay, item => item.AppName == "Rider" && item.EventCount == 2);
+        Assert.Contains(firstDay, item => item.AppName == "Chrome" && item.EventCount == 1);
+        Assert.Contains(buckets, item =>
+            item.LocalDate == new DateOnly(2026, 11, 21) && item.AppName == "Chrome" && item.EventCount == 1);
+        Assert.Equal(4, buckets.Sum(item => item.EventCount));
+    }
+
     private static EventCursor CursorFor(IReadOnlyList<ActivityEvent> events, string eventId)
     {
         var match = events.First(item => item.Id == eventId);

@@ -725,6 +725,39 @@ public sealed class LoopbackMcpServerTests
     }
 
     [Fact]
+    public async Task ActivityStats_CountsEveryEventBeyondTheLegacyTenThousandCap()
+    {
+        var start = new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
+        var events = Enumerable.Range(0, 10_001)
+            .Select(index => new ActivityEvent(
+                $"e{index:D5}",
+                OccurredTimestamp.FromInstant(start.AddSeconds(index % 3600), TimeZoneInfo.Utc),
+                SourceKind.WindowActivity,
+                index % 2 == 0 ? "Rider" : "Chrome",
+                "row"))
+            .ToArray();
+        await using var harness = await McpHarness.StartAsync(
+            maxRequestsPerMinute: 30,
+            new QueryableEventRepository(events));
+
+        var response = await harness.PostAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"activity_stats","arguments":{"fromDate":"2026-11-20","toDate":"2026-11-20"}}}""",
+            harness.Token);
+
+        Assert.Equal(200, response.Status);
+        using var document = JsonDocument.Parse(response.Body);
+        var text = document.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        using var payload = JsonDocument.Parse(text);
+        Assert.Equal(10_001, payload.RootElement.GetProperty("totalEvents").GetInt32());
+        var day = payload.RootElement.GetProperty("days")[0];
+        Assert.Equal(10_001, day.GetProperty("eventCount").GetInt32());
+        var topApps = day.GetProperty("topApps").EnumerateArray().ToArray();
+        Assert.Equal(2, topApps.Length);
+        Assert.Equal(5_001, topApps[0].GetProperty("count").GetInt32());
+        Assert.Equal("Rider", topApps[0].GetProperty("app").GetString());
+    }
+
+    [Fact]
     public async Task Token_IsStoredEncryptedAndRotatable()
     {
         var directory = TestDirectories.Create("mcp-token");
