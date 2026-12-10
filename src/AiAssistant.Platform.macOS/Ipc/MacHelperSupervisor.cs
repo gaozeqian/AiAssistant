@@ -128,6 +128,14 @@ public sealed class MacHelperSupervisor : IMacHelperSupervisor
                 // Normal shutdown
                 AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Platform.macOS.Ipc.MacHelperSupervisor.DisposeAsync", ex);
             }
+            catch (Exception ex)
+            {
+                // The supervision loop is background work; its failure must be observable in logs
+                // but must never turn application shutdown into a crash.
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "Platform.macOS.Ipc.MacHelperSupervisor.DisposeAsync.SupervisionTask",
+                    ex);
+            }
         }
 
         await TearDownCurrentSessionAsync(sendGracefulShutdown: true);
@@ -153,10 +161,32 @@ public sealed class MacHelperSupervisor : IMacHelperSupervisor
                 (_currentProcess is null || !_currentProcess.HasExited))
             {
                 await Task.Delay(_options.HeartbeatInterval, ct);
-                var ping = await activeClient.SendAsync(
-                    new MacIpcRequest(string.Empty, MacHelperProtocol.Methods.Ping),
-                    _options.RequestTimeout,
-                    ct);
+                MacIpcResponse ping;
+                try
+                {
+                    ping = await activeClient.SendAsync(
+                        new MacIpcRequest(string.Empty, MacHelperProtocol.Methods.Ping),
+                        _options.RequestTimeout,
+                        ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Defence in depth: SendAsync already turns transport failures into a
+                    // Disconnected response, but one heartbeat failure must never fault the
+                    // supervision loop (DisposeAsync awaits it).
+                    _logger.LogWarning(
+                        "macOS helper heartbeat transport failed with {ExceptionType}; scheduling restart.",
+                        ex.GetType().Name);
+                    ping = new MacIpcResponse(
+                        string.Empty,
+                        Ok: false,
+                        ErrorCode: MacHelperProtocol.ErrorCodes.Disconnected,
+                        ErrorMessage: "heartbeat transport failed");
+                }
 
                 if (ping.Ok)
                 {

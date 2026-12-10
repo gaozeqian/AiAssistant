@@ -63,6 +63,7 @@
 
 ### Fixed
 
+- macOS Helper 监督循环把心跳写入期间的 `Broken pipe` 视为普通断连并进入重启退避，退出时后台监督任务的异常也不再从 `DisposeAsync` 抛出；修复 Linux CI 上 `TccRevocationDegradesOnlyAffectedCapabilities_AndCrashRestartsWithFreshToken` 的间歇失败。
 - NuGet 审计：`Microsoft.Extensions.*` 升级到 11.0.1，传递依赖 `System.Text.Json` 随之升到 11.0.1，消除 GHSA-jhxf-6qff-p2jg 高危告警；`--warnaserror` 构建不再需要关闭 `NuGetAudit`。
 - 只读 MCP 的 `activity_stats` 改为仓储层 GROUP BY 聚合，不再在 10,000 条事件处静默截断；区间统计现在覆盖完整事件集。
 - 无托盘桌面（如 GNOME）关闭窗口后不再只隐藏：此前代码会取消关闭并把窗口藏起来，采集继续但没有任何可达入口；现在关闭即退出，有托盘时仍保持“关闭隐藏、显式退出”。

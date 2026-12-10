@@ -197,6 +197,46 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
     }
 
     [Fact]
+    public async Task RepeatedCrashesDuringHeartbeat_DoNotFaultSupervisionOrDispose()
+    {
+        // Regression: a heartbeat write racing with a helper crash used to surface as an unhandled
+        // broken pipe from the supervision task, which then escaped DisposeAsync and failed the
+        // test (and could turn application shutdown into a crash).
+        var behavior = new FakeHelperBehavior();
+        var launcher = new FakeMacHelperLauncher(behavior);
+        var supervisor = CreateSupervisor(
+            launcher,
+            out _,
+            heartbeatMs: 5,
+            requestTimeoutMs: 1_000,
+            initialBackoffMs: 10,
+            maxBackoffMs: 20);
+        try
+        {
+            await supervisor.StartAsync(CancellationToken.None);
+            await WaitUntilAsync(() => supervisor.Status == MacHelperSupervisorStatus.Healthy);
+
+            for (var iteration = 1; iteration <= 3; iteration++)
+            {
+                await launcher.Instances[^1].CrashAsync();
+                var expectedRestarts = iteration;
+                await WaitUntilAsync(() =>
+                    supervisor.RestartCount >= expectedRestarts &&
+                    supervisor.Status == MacHelperSupervisorStatus.Healthy);
+
+                var window = new WindowActivitySource(supervisor, new SystemClock());
+                var recovered = await window.GetCurrentForegroundAsync(CancellationToken.None);
+                Assert.Equal($"Xcode-Restart{iteration + 1}", recovered?.AppName);
+            }
+        }
+        finally
+        {
+            // Must not throw the supervision task's transport exception.
+            await supervisor.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task TtsPlaybackSendsFloat32PcmToHelper_AndCapabilityFollowsHelperHealth()
     {
         var behavior = new FakeHelperBehavior();

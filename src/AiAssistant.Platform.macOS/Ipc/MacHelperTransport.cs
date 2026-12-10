@@ -203,6 +203,19 @@ public sealed class UnixDomainSocketMacHelperClient : IAsyncDisposable
         {
             return new MacIpcResponse(reqId, Ok: false, ErrorCode: MacHelperProtocol.ErrorCodes.Timeout, ErrorMessage: "IPC call timed out.");
         }
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+        {
+            // The peer can disappear between the read loop's last observation and this write; a
+            // broken pipe is a normal disconnect, not an error that should fault the caller or the
+            // supervisor task.
+            _faulted = true;
+            FailAllPending();
+            return new MacIpcResponse(
+                reqId,
+                Ok: false,
+                ErrorCode: MacHelperProtocol.ErrorCodes.Disconnected,
+                ErrorMessage: "macOS helper connection closed.");
+        }
         finally
         {
             _pending.TryRemove(reqId, out _);
