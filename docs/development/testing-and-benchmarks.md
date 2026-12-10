@@ -51,10 +51,14 @@ CI 按 RID 运行完整测试并输出 Cobertura：
 ```bash
 dotnet test --solution AiAssistant.sln -c Release --no-build \
   --coverage --coverage-output-format cobertura \
-  --coverage-output artifacts/test-results/coverage/coverage.cobertura.xml
+  --coverage-output coverage.cobertura.xml
 ```
 
-报告随 CI 产物上传；`tests/testconfig.json` 的结果目录固定为 `artifacts/test-results`。
+`--coverage-output` **只传文件名**。MTP v2 下每个测试工程是独立宿主进程，报告会按工程分别写入
+`artifacts/test/<工程>/<配置>/coverage.cobertura.xml`；如果传绝对路径，多个宿主会争抢同一个文件，
+抛出 `IOException: The process cannot access the file ... being used by another process`。
+
+报告随 CI 产物上传（按 RID 各一份，保留 1 天）；`tests/testconfig.json` 的结果目录固定为 `artifacts/test-results`。
 
 ## 5. 真机与浸泡开关
 

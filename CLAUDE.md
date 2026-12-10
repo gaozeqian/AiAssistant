@@ -60,7 +60,7 @@ dotnet test tests/AiAssistant.Architecture.Tests/AiAssistant.Architecture.Tests.
 dotnet test --solution AiAssistant.sln -c Release --filter-trait "Category=Unit"
 ```
 
-`Category` 取 `Unit` / `Integration` / `UI` / `Soak` / `LiveHardware`；平台用例另有 `OS=Windows|macOS|Linux`。测试结果与覆盖率写入 `artifacts/test-results/`。
+`Category` 取 `Unit` / `Integration` / `UI` / `Soak` / `LiveHardware`；平台用例另有 `OS=Windows|macOS|Linux`。测试结果写入 `artifacts/test-results/`；覆盖率报告在 MTP v2 下按测试工程写入 `artifacts/test/<工程>/<配置>/`。
 
 ### 打包与原生
 
