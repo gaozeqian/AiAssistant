@@ -53,8 +53,8 @@
 | `Whisper.net.Runtime` | 1.9.1 | MIT | Whisper 原生运行时 |
 | `NAudio` | 3.3.0 | MIT | Windows 音频 |
 | `Microsoft.ML.OnnxRuntime.Managed` | 1.28.0 | MIT | 托管绑定 |
-| `xunit.v3` | 3.2.2 | MIT | 测试框架 |
-| `Microsoft.Testing.Extensions.CodeCoverage` | 17.14.2 | MIT | 覆盖率 |
+| `xunit.v3` | 4.0.4 | MIT | 测试框架 |
+| `Microsoft.Testing.Extensions.CodeCoverage` | 18.12.0 | MIT | 覆盖率 |
 | `NetArchTest.Rules` | 1.3.2 | MIT | 架构测试 |
 
 Swift Helper 仅使用 Apple 系统框架（AppKit、AVFoundation、ScreenCaptureKit、Vision、CoreServices），无第三方 Swift 包。

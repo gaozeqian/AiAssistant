@@ -51,11 +51,13 @@
   </ItemGroup>
 
   <ItemGroup Label="Testing (Microsoft.Testing.Platform / xunit.v3)">
-    <!-- xunit.v3 3.x 使用 MTP v1（当前解析到 Microsoft.Testing.Platform 1.9.1），
-         兼容 .NET 10 的 MTP dotnet test 模式（要求 MTP >= 1.7）。
+    <!-- xunit.v3 4.x 使用 MTP v2（当前解析到 Microsoft.Testing.Platform 2.5.0），
+         兼容 .NET 10 的 MTP dotnet test 模式。
+         CodeCoverage 必须与 MTP 主版本对齐：17.x 面向 MTP v1、18.x 面向 MTP v2，
+         混用会在测试宿主启动时抛 MissingMethodException（GetTestHostWorkingDirectory）。
          不再引用 Microsoft.NET.Test.Sdk / xunit.runner.visualstudio / coverlet.collector。 -->
-    <PackageVersion Include="xunit.v3" Version="3.2.2" />
-    <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="17.14.2" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageVersion Include="NetArchTest.Rules" Version="1.3.2" />
   </ItemGroup>
 </Project>
