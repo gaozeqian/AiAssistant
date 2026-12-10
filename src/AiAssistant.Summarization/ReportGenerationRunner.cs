@@ -158,6 +158,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                     Overview = document.Overview,
                     Highlights = document.Highlights,
                     Projects = document.Projects,
+                    Actions = document.Actions,
                     Timeline = timeline,
                     Standup = document.Standup
                 };
@@ -341,8 +342,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         只输出一个合法 JSON 对象，不要 Markdown 代码围栏或额外解释。结构必须严格为：
         {{ReportJsonSchema.SchemaDescription}}
         事实必须来自输入；无法确定的计划或阻塞项使用空字符串/空数组。禁止输出密码、密钥、完整路径或个人信息。
-        关键成果与项目进展的每一条都必须在句末标注证据编号，如 [E1] 或 [E2, E3]；只能使用输入中出现的编号。
-        没有证据支持的结论不要输出。timeline 允许为空数组：系统会用确定性时间线补齐缺失时段。如填写，
+        关键成果、项目进展与下一步行动的每一条都必须在句末标注证据编号，如 [E1] 或 [E2, E3]；只能使用输入中出现的编号。
+        没有证据支持的结论不要输出；actions 只写从证据中能直接看出的下一步，不要编造计划。timeline 允许为空数组：系统会用确定性时间线补齐缺失时段。如填写，
         只能使用给定时间线中出现过的时段，activity 用一句话说明该时段实际做了什么，不要重复应用名，不得虚构。
         """;
 
@@ -453,6 +454,16 @@ internal static class ReportMarkdownBuilder
             {
                 builder.AppendLine(CultureInfo.InvariantCulture,
                     $"| {EscapeCell(project.Name)} | {EscapeCell(project.Summary)} | {project.DurationMinutes} 分钟 |");
+            }
+        }
+
+        if (document.Actions.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 下一步");
+            foreach (var action in document.Actions)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture, $"- {action.Trim()}");
             }
         }
 

@@ -171,12 +171,28 @@ internal static class ReportClaimBinder
             }
         }
 
+        var actions = new List<string>();
+        foreach (var action in document.Actions)
+        {
+            var parsed = ReportCitationParser.Parse(action, max);
+            if (parsed.Text.Length == 0 || parsed.Numbers.Count == 0)
+            {
+                // An action without evidence is exactly the kind of invented todo the report must
+                // not carry; unlike prose claims it is dropped instead of merely flagged.
+                continue;
+            }
+
+            actions.Add(ReportCitationParser.WithCitations(parsed.Text, parsed.Numbers));
+            claims.Add(new ReportClaimEvidence("actions", actions.Count - 1, parsed.Text, parsed.Numbers));
+        }
+
         return new ReportClaimBinding(
             document with
             {
                 Overview = ReportCitationParser.WithCitations(overview.Text, overview.Numbers),
                 Highlights = highlights.Where(item => item.Length > 0).ToArray(),
-                Projects = projects
+                Projects = projects,
+                Actions = actions
             },
             claims);
     }

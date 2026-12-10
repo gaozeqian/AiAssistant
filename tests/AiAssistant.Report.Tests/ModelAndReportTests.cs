@@ -169,7 +169,14 @@ public sealed class ReportGenerationTests
         Assert.True(ReportJsonSchema.TryParse(nullCollections, out var nullDocument, out _));
         Assert.Empty(nullDocument!.Timeline);
         Assert.Empty(nullDocument.Projects);
+        Assert.Empty(nullDocument.Actions);
         Assert.Empty(nullDocument.Standup.Blockers);
+
+        const string withActions = """
+            {"overview":"完成日报闭环","highlights":["接入模型"],"actions":["补充测试 [E1]",""],"timeline":[],"standup":{"yesterday":"","today":"","blockers":[]}}
+            """;
+        Assert.True(ReportJsonSchema.TryParse(withActions, out var actionDocument, out _));
+        Assert.Equal(new[] { "补充测试 [E1]" }, actionDocument!.Actions);
     }
 
     [Fact]
@@ -205,6 +212,34 @@ public sealed class ReportGenerationTests
         Assert.Equal("接入模型网关", highlights[0].GetProperty("Claim").GetString());
         Assert.Equal(1, highlights[0].GetProperty("EvidenceNumbers")[0].GetInt32());
         Assert.Equal(0, highlights[1].GetProperty("EvidenceNumbers").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Generator_KeepsOnlyCitedActions_AndRendersTheNextStepsSection()
+    {
+        var events = new InMemoryEventRepository([Event("e1", BaseUtc, "Rider", "Main.cs", "实现模型网关")]);
+        var model = new ScriptedModelGateway
+        {
+            CustomReduce = """
+                {"overview":"完成日报闭环 [E1]","highlights":["接入模型网关 [E1]"],"projects":[],"actions":["补充回归测试 [E1]","未引用证据的待办"],"timeline":[],"standup":{"yesterday":"","today":"","blockers":[]}}
+                """
+        };
+        var runner = CreateRunner(events, model, new InMemoryReportRepository());
+
+        var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        Assert.Contains("## 下一步", outcome.Report!.Markdown, StringComparison.Ordinal);
+        Assert.Contains("补充回归测试 [E1]", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("未引用证据的待办", outcome.Report.Markdown, StringComparison.Ordinal);
+
+        using var stats = JsonDocument.Parse(outcome.Report.StatsJson);
+        var actions = stats.RootElement.GetProperty("Citations").EnumerateArray()
+            .Where(claim => claim.GetProperty("Section").GetString() == "actions")
+            .ToArray();
+        Assert.Single(actions);
+        Assert.Equal("补充回归测试", actions[0].GetProperty("Claim").GetString());
+        Assert.Equal(1, actions[0].GetProperty("EvidenceNumbers")[0].GetInt32());
     }
 
     private static ReportGenerationRunner CreateRunner(
@@ -262,7 +297,7 @@ public sealed class ReportGenerationTests
             var text = invalid
                 ? "这不是 JSON"
                 : CustomReduce ?? """
-                  {"overview":"完成日报闭环 [E1]","highlights":["接入模型网关 [E1]","完成版本化日报 [E2]"],"projects":[{"name":"AiAssistant","summary":"S5 [E1]","durationMinutes":120}],"timeline":[{"time":"09:00","activity":"开发"}],"standup":{"yesterday":"S4","today":"S5 联调","blockers":[]}}
+                  {"overview":"完成日报闭环 [E1]","highlights":["接入模型网关 [E1]","完成版本化日报 [E2]"],"projects":[{"name":"AiAssistant","summary":"S5 [E1]","durationMinutes":120}],"actions":["跟进测试 [E1]"],"timeline":[{"time":"09:00","activity":"开发"}],"standup":{"yesterday":"S4","today":"S5 联调","blockers":[]}}
                   """;
             return Task.FromResult(Result(text));
         }
