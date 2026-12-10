@@ -75,7 +75,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 3
           name: coverage-${{ matrix.rid }}
           path: artifacts/test-results/coverage/
           if-no-files-found: ignore
@@ -85,7 +85,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 3
           name: soak-report-${{ matrix.rid }}
           path: artifacts/test-results/soak/*.md
           if-no-files-found: ignore
@@ -95,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 3
           name: benchmark-reports-${{ matrix.rid }}
           path: artifacts/test-results/benchmarks/*.md
           if-no-files-found: ignore
@@ -206,7 +206,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 3
           name: package-${{ matrix.rid }}
           path: |
             artifacts/dist/**/*.zip
@@ -238,7 +238,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 3
           name: sbom-cyclonedx
           path: artifacts/dist/*/AiAssistant-*-sbom.cdx.json
 
