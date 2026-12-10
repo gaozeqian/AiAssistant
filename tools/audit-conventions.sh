@@ -42,6 +42,10 @@ for entry in * .[!.]*; do
   [[ -e "$entry" ]] || continue
   case "$entry" in
     .git) continue ;;
+    # MTP v2 的 dotnet test --solution 会在仓库根创建空的 TestResults/；仅在被忽略时放行。
+    TestResults)
+      git check-ignore -q "TestResults/" || fail "根目录出现未被忽略的 TestResults/"
+      continue ;;
     .*) [[ " $ALLOWED_HIDDEN " == *" $entry "* ]] || fail "根目录出现白名单外隐藏条目：$entry" ;;
     *)  [[ " $ALLOWED " == *" $entry "* ]] || fail "根目录出现白名单外条目：$entry" ;;
   esac
