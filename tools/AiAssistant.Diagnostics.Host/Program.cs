@@ -123,21 +123,25 @@ internal static class Program
 
     private static int RunUiE2E(string[] args)
     {
+        Environment.SetEnvironmentVariable(EnvironmentNames.UiE2E, "1");
+        Environment.SetEnvironmentVariable(
+            EnvironmentNames.UiE2EOutput,
+            Environment.GetEnvironmentVariable(EnvironmentNames.UiE2EOutput)
+            ?? ArtifactPaths.Resolve(["test-results", "e2e"]));
+        _ = UiE2ESeedData.PrepareAsync(CancellationToken.None).GetAwaiter().GetResult();
         var runtime = AppRuntime.CreateAsync().GetAwaiter().GetResult();
         try
         {
-            Environment.SetEnvironmentVariable(EnvironmentNames.UiE2E, "1");
-            Environment.SetEnvironmentVariable(
-                EnvironmentNames.UiE2EOutput,
-                Environment.GetEnvironmentVariable(EnvironmentNames.UiE2EOutput)
-                ?? ArtifactPaths.Resolve(["test-results", "e2e"]));
+            // The normal CLI path starts the runtime before the desktop; this host bypasses the
+            // router, so start report/index workers here. Capture stays behind the onboarding gate.
+            runtime.StartAsync(startCapture: false, CancellationToken.None).GetAwaiter().GetResult();
 
             // The diagnostics host injects the self-driving runner; the shipped Desktop assembly
             // only knows the delegate type and the immutable launch context.
             var launchContext = new DesktopLaunchContext(
                 runtime.CreateShellViewModel,
                 runtime.InstanceSocketPath,
-                TrayAvailable: false,
+                TrayAvailable: true,
                 UiE2ERunner.RunAsync);
 
             return AiAssistant.Host.Program.BuildAvaloniaApp(launchContext)

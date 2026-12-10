@@ -16,6 +16,7 @@ public sealed record RuntimeServices(
     ILocalMcpControl McpControl,
     IDatabaseMaintenanceService DatabaseMaintenance,
     IDataDeletionService DataDeletion,
+    IEventRepository EventRepository,
     ModelBenchmarkRunner ModelBenchmark,
     IModelGateway ModelGateway,
     EventEmbeddingIndexer EmbeddingIndexer,

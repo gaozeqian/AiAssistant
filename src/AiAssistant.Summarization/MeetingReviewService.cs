@@ -575,7 +575,8 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
                 continue;
             }
 
-            var clean = CitationRegex().Replace(conclusion, string.Empty).Replace("  ", " ", StringComparison.Ordinal).Trim();
+            var clean = CitationBracketRegex().Replace(conclusion, string.Empty);
+            clean = CitationRegex().Replace(clean, string.Empty).Replace("  ", " ", StringComparison.Ordinal).Trim();
             if (clean.Length == 0)
             {
                 continue;
@@ -628,6 +629,9 @@ public sealed partial class MeetingReviewService : IMeetingReviewService
 
     [GeneratedRegex(@"\bE(\d+)\b", RegexOptions.CultureInvariant)]
     private static partial Regex CitationRegex();
+
+    [GeneratedRegex(@"\[\s*E\d+(?:\s*[,，]\s*E\d+)*\s*\]", RegexOptions.CultureInvariant)]
+    private static partial Regex CitationBracketRegex();
 
     [GeneratedRegex(@"^\d+[\.\)]\s+", RegexOptions.CultureInvariant)]
     private static partial Regex NumberedItemRegex();

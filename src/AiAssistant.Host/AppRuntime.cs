@@ -54,6 +54,7 @@ public sealed class AppRuntime : IAsyncDisposable
             services.GetRequiredService<ILocalMcpControl>(),
             services.GetRequiredService<IDatabaseMaintenanceService>(),
             services.GetRequiredService<IDataDeletionService>(),
+            services.GetRequiredService<IEventRepository>(),
             services.GetRequiredService<ModelBenchmarkRunner>(),
             services.GetRequiredService<IModelGateway>(),
             services.GetRequiredService<EventEmbeddingIndexer>(),
