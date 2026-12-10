@@ -12,7 +12,10 @@ public sealed record RangeReport(
     bool Degraded,
     string? DegradedReason,
     IReadOnlyList<CategoryStat>? CategoryStats = null,
-    IReadOnlyList<WeeklyInsight>? Insights = null)
+    IReadOnlyList<WeeklyInsight>? Insights = null,
+    IReadOnlyList<HourlyActivityStat>? HourlyActivity = null,
+    IReadOnlyList<AppTransitionStat>? AppTransitions = null,
+    int ContextSwitchCount = 0)
 {
     public int TotalEvents => DailyStats.Sum(item => item.EventCount);
 

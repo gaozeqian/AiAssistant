@@ -576,6 +576,35 @@ public sealed class RangeReportTests
     }
 
     [Fact]
+    public async Task Report_IncludesWeekdayHourBucketsAndDirectedAppTransitions()
+    {
+        var day = new DateTimeOffset(2026, 11, 17, 9, 0, 0, TimeSpan.Zero);
+        var events = new QueryableEventRepository(
+        [
+            HybridSearchAndEvidenceTests.Event("e1", day, "Rider", "开发"),
+            HybridSearchAndEvidenceTests.Event("e2", day.AddMinutes(10), "Chrome", "查资料"),
+            HybridSearchAndEvidenceTests.Event("e3", day.AddMinutes(30), "Rider", "回到开发")
+        ]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway("unused", operational: false),
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance);
+
+        var report = await service.GenerateAsync(
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 22),
+            CancellationToken.None);
+
+        Assert.NotNull(report.HourlyActivity);
+        Assert.Contains(report.HourlyActivity!, item => item.Hour == 9 && item.EventCount == 3);
+        Assert.NotNull(report.AppTransitions);
+        Assert.Contains(report.AppTransitions!, item => item.FromApp == "Rider" && item.ToApp == "Chrome");
+        Assert.Contains(report.AppTransitions!, item => item.FromApp == "Chrome" && item.ToApp == "Rider");
+        Assert.Equal(2, report.ContextSwitchCount);
+    }
+
+    [Fact]
     public async Task Report_WithNoEvents_ReturnsNoEvidenceWithoutModelCall()
     {
         var model = new ScriptedModelGateway("unused");
@@ -722,6 +751,39 @@ public sealed class LoopbackMcpServerTests
         Assert.Contains("\"mediaAvailable\":false", text, StringComparison.Ordinal);
         Assert.DoesNotContain(new string('a', 64), text, StringComparison.Ordinal);
         Assert.DoesNotContain("base64", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ActivityStats_CountsEveryEventBeyondTheLegacyTenThousandCap()
+    {
+        var start = new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
+        var events = Enumerable.Range(0, 10_001)
+            .Select(index => new ActivityEvent(
+                $"e{index:D5}",
+                OccurredTimestamp.FromInstant(start.AddSeconds(index % 3600), TimeZoneInfo.Utc),
+                SourceKind.WindowActivity,
+                index % 2 == 0 ? "Rider" : "Chrome",
+                "row"))
+            .ToArray();
+        await using var harness = await McpHarness.StartAsync(
+            maxRequestsPerMinute: 30,
+            new QueryableEventRepository(events));
+
+        var response = await harness.PostAsync(
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"activity_stats","arguments":{"fromDate":"2026-11-20","toDate":"2026-11-20"}}}""",
+            harness.Token);
+
+        Assert.Equal(200, response.Status);
+        using var document = JsonDocument.Parse(response.Body);
+        var text = document.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        using var payload = JsonDocument.Parse(text);
+        Assert.Equal(10_001, payload.RootElement.GetProperty("totalEvents").GetInt32());
+        var day = payload.RootElement.GetProperty("days")[0];
+        Assert.Equal(10_001, day.GetProperty("eventCount").GetInt32());
+        var topApps = day.GetProperty("topApps").EnumerateArray().ToArray();
+        Assert.Equal(2, topApps.Length);
+        Assert.Equal(5_001, topApps[0].GetProperty("count").GetInt32());
+        Assert.Equal("Rider", topApps[0].GetProperty("app").GetString());
     }
 
     [Fact]

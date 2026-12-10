@@ -73,6 +73,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Capture.RestartRequested += OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged += OnReportJobsChanged;
         Reports.InsightNavigationRequested += OnInsightNavigationRequested;
+        Reports.EvidenceNavigationRequested += OnEvidenceNavigationRequested;
         Timeline.ReportRefreshRequested += OnTimelineReportRefreshRequested;
         if (Onboarding is not null)
         {
@@ -612,6 +613,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Capture.RestartRequested -= OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged -= OnReportJobsChanged;
         Reports.InsightNavigationRequested -= OnInsightNavigationRequested;
+        Reports.EvidenceNavigationRequested -= OnEvidenceNavigationRequested;
         Timeline.ReportRefreshRequested -= OnTimelineReportRefreshRequested;
         _exitArmCts?.Cancel();
         _exitArmCts?.Dispose();

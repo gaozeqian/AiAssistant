@@ -14,6 +14,17 @@ namespace AiAssistant.Desktop.ViewModels;
 
 public sealed class ReportsViewModel : ObservableObject, IDisposable
 {
+    private static readonly (DayOfWeek Day, string Label)[] WeekdayOrder =
+    [
+        (DayOfWeek.Monday, "周一"),
+        (DayOfWeek.Tuesday, "周二"),
+        (DayOfWeek.Wednesday, "周三"),
+        (DayOfWeek.Thursday, "周四"),
+        (DayOfWeek.Friday, "周五"),
+        (DayOfWeek.Saturday, "周六"),
+        (DayOfWeek.Sunday, "周日")
+    ];
+
     private readonly ReportUseCase _reports;
     private readonly RangeReportUseCase? _range;
     private readonly WeeklyReportUseCase? _weekly;
@@ -28,6 +39,12 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private ReportVersionItem? _selectedVersion;
     private string _markdown = string.Empty;
     private string _standupText = "尚无站会数据";
+    private string _reportEvidenceSummary = string.Empty;
+    private bool _isDiffVisible;
+    private ReportVersionItem? _diffLeftVersion;
+    private ReportVersionItem? _diffRightVersion;
+    private string _diffSummary = "选择两个版本查看差异";
+    private string _weeklyRhythmSummary = string.Empty;
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
     private TimeSpan? _scheduleTime;
@@ -124,6 +141,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         RangeLast7DaysCommand = new RelayCommand(() => SetRangeDays(7));
         RangeLast30DaysCommand = new RelayCommand(() => SetRangeDays(30));
         CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
+        ToggleDiffCommand = new RelayCommand(ToggleDiff, () => CanCompareVersions);
         SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
         OpenInsightTimelineCommand = new RelayCommand<WeeklyInsightItem?>(item =>
         {
@@ -158,12 +176,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         });
         ShowWeeklyCommand = new RelayCommand(() =>
         {
+            CloseDiff();
             IsWeeklyView = true;
             IsRangeView = false;
             CollapseScheduleEditors();
         });
         ShowRangeCommand = new RelayCommand(() =>
         {
+            CloseDiff();
             IsWeeklyView = false;
             IsRangeView = true;
             CollapseScheduleEditors();
@@ -173,6 +193,13 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(HasVersions));
             OnPropertyChanged(nameof(ShowDailyStatus));
+            OnPropertyChanged(nameof(CanCompareVersions));
+            ToggleDiffCommand.NotifyCanExecuteChanged();
+            if (_isDiffVisible)
+            {
+                SelectDefaultDiffVersions();
+                RefreshDiff();
+            }
         };
         WeeklyVersions.CollectionChanged += (_, _) =>
         {
@@ -187,6 +214,48 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     }
 
     public ObservableCollection<ReportVersionItem> Versions { get; } = [];
+
+    /// <summary>Claim-level evidence rows parsed from the selected report's stats sidecar.</summary>
+    public ObservableCollection<ReportClaimItem> ReportClaims { get; } = [];
+
+    public bool HasReportClaims => ReportClaims.Count > 0;
+
+    public string ReportEvidenceSummary => _reportEvidenceSummary;
+
+    /// <summary>Line-level diff of the current daily versions, rendered instead of the Markdown body.</summary>
+    public ObservableCollection<DiffLineItem> DiffLines { get; } = [];
+
+    public bool CanCompareVersions => Versions.Count > 1;
+
+    public bool IsDiffVisible => _isDiffVisible;
+
+    public string DiffButtonText => _isDiffVisible ? "关闭对比" : "版本对比";
+
+    public ReportVersionItem? DiffLeftVersion
+    {
+        get => _diffLeftVersion;
+        set
+        {
+            if (SetProperty(ref _diffLeftVersion, value))
+            {
+                RefreshDiff();
+            }
+        }
+    }
+
+    public ReportVersionItem? DiffRightVersion
+    {
+        get => _diffRightVersion;
+        set
+        {
+            if (SetProperty(ref _diffRightVersion, value))
+            {
+                RefreshDiff();
+            }
+        }
+    }
+
+    public string DiffSummary => _diffSummary;
 
     /// <summary>True when the selected date already has at least one report version.</summary>
     public bool HasVersions => Versions.Count > 0;
@@ -228,6 +297,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// <summary>Copies the currently displayed (template-applied) Markdown.</summary>
     public IAsyncRelayCommand CopyMarkdownCommand { get; }
 
+    /// <summary>Opens or closes the version comparison panel for the daily report.</summary>
+    public IRelayCommand ToggleDiffCommand { get; }
+
     public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
 
     public IRelayCommand<WeeklyInsightItem?> OpenInsightTimelineCommand { get; }
@@ -267,6 +339,20 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public bool HasWeeklyInsights => WeeklyInsights.Count > 0;
 
+    /// <summary>Weekday × hour heatmap rows (Monday first); cells without activity stay empty.</summary>
+    public ObservableCollection<HeatmapRowItem> WeeklyHeatmapRows { get; } = [];
+
+    /// <summary>Top directed application switches for the selected week.</summary>
+    public ObservableCollection<AppTransitionItem> WeeklyTransitions { get; } = [];
+
+    public bool HasWeeklyRhythm =>
+        WeeklyHeatmapRows.Any(row => row.Cells.Any(cell => cell.Count > 0)) ||
+        WeeklyTransitions.Count > 0;
+
+    public bool HasWeeklyTransitions => WeeklyTransitions.Count > 0;
+
+    public string WeeklyRhythmSummary => _weeklyRhythmSummary;
+
     public string CategoryOverridesText
     {
         get => _categoryOverridesText;
@@ -292,6 +378,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 _weeklyStats = null;
                 WeeklyBars.Clear();
                 WeeklyInsights.Clear();
+                WeeklyHeatmapRows.Clear();
+                WeeklyTransitions.Clear();
+                _weeklyRhythmSummary = "本周没有足够的活动数据。";
                 if (value is not null &&
                     WeeklyReportUseCase.ToRangeReport(value.Report) is { } payload)
                 {
@@ -306,9 +395,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                     {
                         WeeklyInsights.Add(new WeeklyInsightItem(insight, OpenInsightTimelineCommand));
                     }
+
+                    PopulateWeeklyRhythm(payload);
                 }
 
                 OnPropertyChanged(nameof(HasWeeklyInsights));
+                OnPropertyChanged(nameof(HasWeeklyRhythm));
+                OnPropertyChanged(nameof(HasWeeklyTransitions));
+                OnPropertyChanged(nameof(WeeklyRhythmSummary));
                 WeeklyMarkdown = RenderPresentation(_weeklyCanonicalMarkdown, _weeklyStats);
                 OnPropertyChanged(nameof(HasWeeklyReport));
                 OnPropertyChanged(nameof(WeeklyVersionText));
@@ -669,6 +763,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedDate, value))
             {
+                CloseDiff();
                 _ = RefreshAsync();
                 _ = RefreshWeeklyAsync();
             }
@@ -685,6 +780,12 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 _dailyCanonicalMarkdown = value?.Report.Markdown ?? string.Empty;
                 Markdown = RenderPresentation(_dailyCanonicalMarkdown);
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
+                LoadReportEvidence(value?.Report);
+                if (_isDiffVisible && value is not null)
+                {
+                    DiffRightVersion = value;
+                }
+
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -762,6 +863,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised on report completion/failure so the shell can refresh the failure badge.</summary>
     public event EventHandler? ReportJobsChanged;
+
+    /// <summary>Raised when a claim evidence chip asks the shell to open the exact timeline event.</summary>
+    public event EventHandler<EvidenceNavigationRequest>? EvidenceNavigationRequested;
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
@@ -1523,6 +1627,312 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void PopulateWeeklyRhythm(RangeReport payload)
+    {
+        var hourly = payload.HourlyActivity ?? [];
+        var max = hourly.Count == 0 ? 0 : hourly.Max(item => item.EventCount);
+        var buckets = new Dictionary<(DayOfWeek Weekday, int Hour), HourlyActivityStat>();
+        foreach (var item in hourly)
+        {
+            // Defensive: old or hand-edited payloads may repeat a bucket; the last row wins.
+            buckets[(item.Weekday, item.Hour)] = item;
+        }
+        foreach (var (day, label) in WeekdayOrder)
+        {
+            var cells = new List<HeatmapCellItem>(24);
+            for (var hour = 0; hour < 24; hour++)
+            {
+                var stat = buckets.GetValueOrDefault((day, hour));
+                var count = stat?.EventCount ?? 0;
+                var intensity = count == 0 || max == 0
+                    ? 0
+                    : Math.Clamp(0.18 + (0.82 * count / max), 0, 1);
+                cells.Add(new HeatmapCellItem(
+                    label,
+                    hour,
+                    count,
+                    intensity,
+                    stat?.EvidenceDate,
+                    NavigateToHeatmap));
+            }
+
+            WeeklyHeatmapRows.Add(new HeatmapRowItem(day, label, cells));
+        }
+
+        var transitions = payload.AppTransitions ?? [];
+        // The transition list is capped for payload size; use the true switch count for the
+        // summary and percentage denominator when the payload carries it.
+        var total = payload.ContextSwitchCount > 0
+            ? payload.ContextSwitchCount
+            : transitions.Sum(item => item.Count);
+        foreach (var item in transitions.Take(5))
+        {
+            WeeklyTransitions.Add(new AppTransitionItem(
+                item.FromApp,
+                item.ToApp,
+                item.Count,
+                total,
+                item.EvidenceDate,
+                NavigateToTransition));
+        }
+
+        _weeklyRhythmSummary = BuildWeeklyRhythmSummary(hourly, total);
+    }
+
+    private static string BuildWeeklyRhythmSummary(
+        IReadOnlyList<HourlyActivityStat> hourly,
+        int totalTransitions)
+    {
+        var peak = hourly
+            .OrderByDescending(item => item.EventCount)
+            .ThenBy(item => item.Weekday)
+            .ThenBy(item => item.Hour)
+            .FirstOrDefault();
+        var peakText = peak is null
+            ? "本周没有足够的活动数据"
+            : $"最活跃时段 {WeekdayLabel(peak.Weekday)} {peak.Hour:00}:00（{peak.EventCount} 条）";
+        return totalTransitions == 0
+            ? $"{peakText}。"
+            : $"{peakText} · 应用切换 {totalTransitions} 次。";
+    }
+
+    private static string WeekdayLabel(DayOfWeek day) =>
+        WeekdayOrder.First(item => item.Day == day).Label;
+
+    private void NavigateToHeatmap(HeatmapCellItem cell)
+    {
+        if (cell.EvidenceDate is { } date)
+        {
+            InsightNavigationRequested?.Invoke(this, new InsightTimelineRequest(date, null, null));
+        }
+    }
+
+    private void NavigateToTransition(AppTransitionItem item)
+    {
+        if (item.EvidenceDate is { } date)
+        {
+            InsightNavigationRequested?.Invoke(this, new InsightTimelineRequest(date, item.ToApp, null));
+        }
+    }
+
+    private void ToggleDiff()
+    {
+        if (_isDiffVisible)
+        {
+            CloseDiff();
+            return;
+        }
+
+        if (!CanCompareVersions)
+        {
+            return;
+        }
+
+        SelectDefaultDiffVersions();
+        SetDiffVisible(true);
+        RefreshDiff();
+    }
+
+    private void CloseDiff()
+    {
+        SetDiffVisible(false);
+        DiffLines.Clear();
+        _diffSummary = "选择两个版本查看差异";
+        OnPropertyChanged(nameof(DiffSummary));
+    }
+
+    private void SelectDefaultDiffVersions()
+    {
+        var right = SelectedVersion ?? Versions.FirstOrDefault();
+        var left = right is null
+            ? Versions.Skip(1).FirstOrDefault()
+            : Versions.FirstOrDefault(item => item.Report.Version < right.Report.Version)
+              ?? Versions.FirstOrDefault(item => !ReferenceEquals(item, right));
+
+        _diffRightVersion = right;
+        _diffLeftVersion = left;
+        OnPropertyChanged(nameof(DiffRightVersion));
+        OnPropertyChanged(nameof(DiffLeftVersion));
+    }
+
+    private void SetDiffVisible(bool value)
+    {
+        if (_isDiffVisible == value)
+        {
+            return;
+        }
+
+        _isDiffVisible = value;
+        OnPropertyChanged(nameof(IsDiffVisible));
+        OnPropertyChanged(nameof(DiffButtonText));
+    }
+
+    private void RefreshDiff()
+    {
+        DiffLines.Clear();
+        if (!_isDiffVisible || _diffLeftVersion is null || _diffRightVersion is null)
+        {
+            _diffSummary = "选择两个版本查看差异";
+            OnPropertyChanged(nameof(DiffSummary));
+            return;
+        }
+
+        var lines = MarkdownDiff.Compute(
+            _diffLeftVersion.Report.Markdown,
+            _diffRightVersion.Report.Markdown);
+        foreach (var line in lines)
+        {
+            DiffLines.Add(new DiffLineItem(line.Kind, line.Text));
+        }
+
+        var added = lines.Count(line => line.Kind == DiffLineKind.Added);
+        var removed = lines.Count(line => line.Kind == DiffLineKind.Removed);
+        _diffSummary = added == 0 && removed == 0
+            ? $"v{_diffLeftVersion.Report.Version} 与 v{_diffRightVersion.Report.Version} 正文一致。"
+            : $"v{_diffLeftVersion.Report.Version} → v{_diffRightVersion.Report.Version} · +{added} 行 · −{removed} 行";
+        OnPropertyChanged(nameof(DiffSummary));
+    }
+
+    /// <summary>
+    /// Parses the evidence catalog and claim citations written by the report runner. Old versions
+    /// have no such fields; they simply show an explanatory summary instead of stale rows.
+    /// </summary>
+    private void LoadReportEvidence(DailyReport? report)
+    {
+        ReportClaims.Clear();
+        _reportEvidenceSummary = string.Empty;
+        if (report is null)
+        {
+            OnPropertyChanged(nameof(ReportEvidenceSummary));
+            OnPropertyChanged(nameof(HasReportClaims));
+            return;
+        }
+
+        var isExtractive = string.Equals(report.ModelId, "extractive", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            using var document = JsonDocument.Parse(report.StatsJson);
+            var root = document.RootElement;
+            var links = new Dictionary<int, ReportEvidenceLinkItem>();
+            if (TryGetProperty(root, "Evidence", out var evidence) &&
+                evidence.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in evidence.EnumerateArray())
+                {
+                    var number = ReadJsonInt32(item, "Number");
+                    var eventId = ReadJsonString(item, "EventId");
+                    if (number <= 0 || eventId.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    links[number] = new ReportEvidenceLinkItem(
+                        number,
+                        eventId,
+                        ReadJsonString(item, "LocalDate"),
+                        ReadJsonString(item, "LocalTime"),
+                        ReadJsonString(item, "AppName"),
+                        ReadJsonString(item, "Title"),
+                        NavigateToReportEvidence);
+                }
+            }
+
+            var cited = 0;
+            var uncited = 0;
+            if (TryGetProperty(root, "Citations", out var citations) &&
+                citations.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var claim in citations.EnumerateArray())
+                {
+                    var text = ReadJsonString(claim, "Claim");
+                    if (text.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var claimLinks = new List<ReportEvidenceLinkItem>();
+                    if (TryGetProperty(claim, "EvidenceNumbers", out var numbers) &&
+                        numbers.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var numberElement in numbers.EnumerateArray())
+                        {
+                            if (numberElement.TryGetInt32(out var number) &&
+                                links.TryGetValue(number, out var link) &&
+                                !claimLinks.Contains(link))
+                            {
+                                claimLinks.Add(link);
+                            }
+                        }
+                    }
+
+                    if (claimLinks.Count > 0)
+                    {
+                        cited++;
+                    }
+                    else
+                    {
+                        uncited++;
+                    }
+
+                    ReportClaims.Add(new ReportClaimItem(
+                        DescribeEvidenceSection(ReadJsonString(claim, "Section")),
+                        text,
+                        claimLinks,
+                        showUncitedWarning: !isExtractive));
+                }
+            }
+
+            _reportEvidenceSummary = ReportClaims.Count == 0
+                ? "该版本没有证据回链信息。"
+                : isExtractive
+                    ? "统计模式：本版本未调用模型，结论来自确定性统计。"
+                    : uncited == 0
+                        ? $"{cited} 条结论已回链到时间线证据。"
+                        : $"{cited} 条结论已回链 · {uncited} 条未引用证据。";
+        }
+        catch (JsonException)
+        {
+            _reportEvidenceSummary = "证据数据格式不可用。";
+        }
+
+        OnPropertyChanged(nameof(ReportEvidenceSummary));
+        OnPropertyChanged(nameof(HasReportClaims));
+    }
+
+    private void NavigateToReportEvidence(ReportEvidenceLinkItem item)
+    {
+        if (DateOnly.TryParseExact(
+                item.LocalDate,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var date))
+        {
+            EvidenceNavigationRequested?.Invoke(this, new EvidenceNavigationRequest(date, item.EventId));
+        }
+    }
+
+    private static string DescribeEvidenceSection(string section) => section switch
+    {
+        "overview" => "概览",
+        "highlights" => "关键成果",
+        "projects" => "项目进展",
+        "actions" => "行动项",
+        _ => "结论"
+    };
+
+    private static string ReadJsonString(JsonElement element, string property) =>
+        TryGetProperty(element, property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static int ReadJsonInt32(JsonElement element, string property) =>
+        TryGetProperty(element, property, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var result)
+            ? result
+            : 0;
+
     /// <summary>
     /// Reads the standup block out of the persisted stats JSON. The model-facing schema uses
     /// lowercase field names (yesterday/today/blockers) while older hand-written fixtures use
@@ -1789,6 +2199,177 @@ public sealed class RangeReportVersionItem(RangeReportRecord record)
     public string DisplayText { get; } = string.Create(
         CultureInfo.InvariantCulture,
         $"v{record.Version} · {record.FromDate:MM-dd}~{record.ToDate:MM-dd} · {record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}");
+}
+
+/// <summary>One weekday/hour heatmap cell. Clicking opens the most recent day with activity there.</summary>
+public sealed class HeatmapCellItem
+{
+    public HeatmapCellItem(
+        string dayLabel,
+        int hour,
+        int count,
+        double intensity,
+        DateOnly? evidenceDate,
+        Action<HeatmapCellItem> open)
+    {
+        DayLabel = dayLabel;
+        Hour = hour;
+        Count = count;
+        Intensity = intensity;
+        EvidenceDate = evidenceDate;
+        Tooltip = $"{dayLabel} {hour:00}:00 · {count} 条活动";
+        OpenCommand = new RelayCommand(() => open(this), () => EvidenceDate.HasValue);
+    }
+
+    public string DayLabel { get; }
+
+    public int Hour { get; }
+
+    public int Count { get; }
+
+    /// <summary>0..1 opacity over the accent fill; zero keeps the cell's neutral background.</summary>
+    public double Intensity { get; }
+
+    public DateOnly? EvidenceDate { get; }
+
+    public string Tooltip { get; }
+
+    public IRelayCommand OpenCommand { get; }
+}
+
+/// <summary>One heatmap row (a weekday) with 24 hour cells.</summary>
+public sealed class HeatmapRowItem(
+    DayOfWeek day,
+    string dayLabel,
+    IReadOnlyList<HeatmapCellItem> cells)
+{
+    public DayOfWeek Day { get; } = day;
+
+    public string DayLabel { get; } = dayLabel;
+
+    public IReadOnlyList<HeatmapCellItem> Cells { get; } = cells;
+}
+
+/// <summary>One directed app switch, e.g. Rider → Chrome; clicking filters the timeline by target app.</summary>
+public sealed class AppTransitionItem
+{
+    public AppTransitionItem(
+        string fromApp,
+        string toApp,
+        int count,
+        int total,
+        DateOnly? evidenceDate,
+        Action<AppTransitionItem> open)
+    {
+        FromApp = fromApp;
+        ToApp = toApp;
+        Count = count;
+        EvidenceDate = evidenceDate;
+        Percent = total <= 0 ? 0 : (int)Math.Round(count * 100.0 / total);
+        DisplayText = $"{fromApp} → {toApp}";
+        DetailText = $"{count} 次 · {Percent}%";
+        OpenCommand = new RelayCommand(() => open(this), () => EvidenceDate.HasValue);
+    }
+
+    public string FromApp { get; }
+
+    public string ToApp { get; }
+
+    public int Count { get; }
+
+    public int Percent { get; }
+
+    public DateOnly? EvidenceDate { get; }
+
+    public string DisplayText { get; }
+
+    public string DetailText { get; }
+
+    public IRelayCommand OpenCommand { get; }
+}
+
+/// <summary>One rendered diff row; the marker and classes keep changed lines scannable.</summary>
+public sealed class DiffLineItem
+{
+    internal DiffLineItem(DiffLineKind kind, string text)
+    {
+        IsAdded = kind == DiffLineKind.Added;
+        IsRemoved = kind == DiffLineKind.Removed;
+        var marker = IsAdded ? "+" : IsRemoved ? "-" : " ";
+        DisplayText = $"{marker} {text}";
+    }
+
+    public string DisplayText { get; }
+
+    public bool IsAdded { get; }
+
+    public bool IsRemoved { get; }
+}
+
+/// <summary>One claim with its clickable evidence chips; empty evidence is shown as a warning.</summary>
+public sealed class ReportClaimItem
+{
+    public ReportClaimItem(
+        string sectionLabel,
+        string claim,
+        IReadOnlyList<ReportEvidenceLinkItem> evidence,
+        bool showUncitedWarning)
+    {
+        SectionLabel = sectionLabel;
+        Claim = claim;
+        Evidence = evidence;
+        IsUncited = showUncitedWarning && evidence.Count == 0;
+    }
+
+    public string SectionLabel { get; }
+
+    public string Claim { get; }
+
+    public IReadOnlyList<ReportEvidenceLinkItem> Evidence { get; }
+
+    public bool HasEvidence => Evidence.Count > 0;
+
+    public bool IsUncited { get; }
+}
+
+/// <summary>One evidence chip; clicking opens the exact event in the timeline.</summary>
+public sealed class ReportEvidenceLinkItem
+{
+    public ReportEvidenceLinkItem(
+        int number,
+        string eventId,
+        string localDate,
+        string localTime,
+        string appName,
+        string title,
+        Action<ReportEvidenceLinkItem> open)
+    {
+        Number = number;
+        EventId = eventId;
+        LocalDate = localDate;
+        LocalTime = localTime;
+        AppName = appName;
+        Title = title;
+        OpenCommand = new RelayCommand(() => open(this));
+    }
+
+    public int Number { get; }
+
+    public string EventId { get; }
+
+    public string LocalDate { get; }
+
+    public string LocalTime { get; }
+
+    public string AppName { get; }
+
+    public string Title { get; }
+
+    public string DisplayText => string.IsNullOrWhiteSpace(Title)
+        ? $"[E{Number}] {LocalTime} {AppName}"
+        : $"[E{Number}] {LocalTime} {AppName} · {Title}";
+
+    public IRelayCommand OpenCommand { get; }
 }
 
 /// <summary>内置报告模板选项（日报 / 周报 / 站会）。</summary>

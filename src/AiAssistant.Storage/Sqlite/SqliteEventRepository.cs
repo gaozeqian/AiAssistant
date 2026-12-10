@@ -238,6 +238,40 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         }
     }
 
+    public async Task<IReadOnlyList<ActivityDayAppCount>> GetActivityDayAppCountsAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT e.local_date, MIN(e.app_name), COUNT(*)
+            FROM events e
+            WHERE e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
+              AND e.local_date >= $fromLocalDate AND e.local_date <= $toLocalDate
+            GROUP BY e.local_date, e.app_name COLLATE NOCASE
+            ORDER BY e.local_date, COUNT(*) DESC, MIN(e.app_name);
+            """;
+        cmd.Parameters.AddWithValue("$fromLocalDate", fromDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$toLocalDate", toDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+        var results = new List<ActivityDayAppCount>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var date = DateOnly.ParseExact(
+                reader.GetString(0),
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture);
+            var appName = reader.GetString(1);
+            var count = (int)Math.Min(int.MaxValue, reader.GetInt64(2));
+            results.Add(new ActivityDayAppCount(date, appName, count));
+        }
+
+        return results;
+    }
+
     public async IAsyncEnumerable<ActivityEvent> QueryUnindexedAsync(
         int limit,
         [EnumeratorCancellation] CancellationToken ct)

@@ -5,6 +5,23 @@
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Tabs.ReportsTabView"
              x:DataType="vm:ShellViewModel">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.diffAdded">
+      <Setter Property="Foreground" Value="{DynamicResource SuccessForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.diffRemoved">
+      <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
+    </Style>
+    <Style Selector="Button.heatCell">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="16" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+  </UserControl.Styles>
   <Grid x:Name="LayoutGrid" DataContext="{Binding Reports}" x:DataType="vm:ReportsViewModel"
         ColumnDefinitions="360,*" Margin="0,12,0,0">
     <Border Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
@@ -288,13 +305,20 @@
             <TextBlock Text="{Binding RangeVersionText}" Foreground="{DynamicResource MutedBrush}"
                        IsVisible="{Binding IsRangeView}" />
           </StackPanel>
-          <Button Grid.Column="1" Classes="secondary" Content="复制 Markdown"
-                  Command="{Binding CopyMarkdownCommand}" VerticalAlignment="Top"
-                  automation:AutomationProperties.Name="复制当前报告 Markdown" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}"
+                      VerticalAlignment="Top">
+            <Button Classes="secondary" Content="{Binding DiffButtonText}"
+                    Command="{Binding ToggleDiffCommand}" IsVisible="{Binding ShowDailyView}"
+                    IsEnabled="{Binding CanCompareVersions}"
+                    automation:AutomationProperties.Name="对比日报历史版本" />
+            <Button Classes="secondary" Content="复制 Markdown"
+                    Command="{Binding CopyMarkdownCommand}"
+                    automation:AutomationProperties.Name="复制当前报告 Markdown" />
+          </StackPanel>
         </Grid>
 
         <!-- 日报正文 -->
-        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
           <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
                   Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12">
             <StackPanel Spacing="{DynamicResource SpacingSm}">
@@ -302,14 +326,100 @@
               <TextBlock Text="{Binding StandupText}" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
+          <!-- 结论级证据回链：Markdown 里的 [E#] 在这里变成可点击的时间线入口。 -->
+          <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12" IsVisible="{Binding HasReportClaims}">
+            <StackPanel Spacing="{DynamicResource SpacingSm}">
+              <TextBlock Text="证据回链" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding ReportEvidenceSummary}" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" />
+              <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding ReportClaims}"
+                              automation:AutomationProperties.Name="报告结论证据回链">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ReportClaimItem">
+                      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                              Padding="{DynamicResource SpaceSm}" Margin="0,2">
+                        <StackPanel Spacing="{DynamicResource SpacingXs}">
+                          <TextBlock Text="{Binding SectionLabel}" Foreground="{DynamicResource MutedBrush}"
+                                     FontSize="{DynamicResource FontSizeCaption}" />
+                          <TextBlock Text="{Binding Claim}" TextWrapping="Wrap" />
+                          <ItemsControl ItemsSource="{Binding Evidence}" IsVisible="{Binding HasEvidence}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <WrapPanel />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:ReportEvidenceLinkItem">
+                                <Button Classes="secondary" Content="{Binding DisplayText}"
+                                        Command="{Binding OpenCommand}" Margin="0,0,6,4"
+                                        automation:AutomationProperties.Name="查看证据对应时间线" />
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="未引用证据" Foreground="{DynamicResource WarningForegroundBrush}"
+                                     TextWrapping="Wrap" IsVisible="{Binding IsUncited}" />
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </StackPanel>
+          </Border>
           <!-- 正文铺满阅读区：不再限宽，窗口拉宽时 Markdown 跟着变宽。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
-          <Grid Grid.Row="1">
-            <!-- 切换版本时不沿用上一次的滚动位置。 -->
-            <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
-            <TextBlock Text="还没有可显示的日报正文。先在左侧选择日期并生成。"
-                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
-                       VerticalAlignment="Center" Margin="24"
-                       IsVisible="{Binding !HasMarkdown}" />
+          <Grid Grid.Row="2">
+            <Grid IsVisible="{Binding !IsDiffVisible}">
+              <!-- 切换版本时不沿用上一次的滚动位置。 -->
+              <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
+              <TextBlock Text="还没有可显示的日报正文。先在左侧选择日期并生成。"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
+                         VerticalAlignment="Center" Margin="24"
+                         IsVisible="{Binding !HasMarkdown}" />
+            </Grid>
+            <!-- 版本对比：左旧右新，行级 diff；不修改任何已保存版本。 -->
+            <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsDiffVisible}">
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                  <ComboBox Width="220" ItemsSource="{Binding Versions}" SelectedItem="{Binding DiffLeftVersion}"
+                            automation:AutomationProperties.Name="对比左版本">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ReportVersionItem">
+                        <TextBlock Text="{Binding DisplayText}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <TextBlock Text="→" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                  <ComboBox Width="220" ItemsSource="{Binding Versions}" SelectedItem="{Binding DiffRightVersion}"
+                            automation:AutomationProperties.Name="对比右版本">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ReportVersionItem">
+                        <TextBlock Text="{Binding DisplayText}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                </StackPanel>
+                <TextBlock Text="{Binding DiffSummary}" Foreground="{DynamicResource MutedBrush}"
+                           TextWrapping="Wrap" Classes="liveStatus" />
+              </StackPanel>
+              <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                      Padding="{DynamicResource SpaceMd}" Margin="0,12,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                  <ItemsControl ItemsSource="{Binding DiffLines}"
+                                automation:AutomationProperties.Name="报告版本差异">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DiffLineItem">
+                        <TextBlock Text="{Binding DisplayText}" TextWrapping="NoWrap"
+                                   FontFamily="Cascadia Mono,Consolas,monospace"
+                                   Classes.diffAdded="{Binding IsAdded}"
+                                   Classes.diffRemoved="{Binding IsRemoved}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Border>
+            </Grid>
           </Grid>
         </Grid>
 
@@ -336,6 +446,68 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <!-- 周度节奏：7×24 热力图 + 主要应用切换；全部来自确定性聚合。 -->
+            <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                    Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasWeeklyRhythm}">
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="周度节奏" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding WeeklyRhythmSummary}" Foreground="{DynamicResource MutedBrush}"
+                           TextWrapping="Wrap" Classes="liveStatus" />
+                <TextBlock Text="颜色越深表示该时段活动越多；点击跳到最近一天。"
+                           FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                           TextWrapping="Wrap" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding WeeklyHeatmapRows}"
+                                automation:AutomationProperties.Name="周度热力图">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:HeatmapRowItem">
+                        <Grid ColumnDefinitions="40,*" Margin="0,1">
+                          <TextBlock Text="{Binding DayLabel}" FontSize="{DynamicResource FontSizeCaption}"
+                                     VerticalAlignment="Center" />
+                          <ItemsControl Grid.Column="1" ItemsSource="{Binding Cells}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:HeatmapCellItem">
+                                <Button Classes="heatCell" Command="{Binding OpenCommand}"
+                                        ToolTip.Tip="{Binding Tooltip}"
+                                        automation:AutomationProperties.Name="{Binding Tooltip}">
+                                  <Border Width="14" Height="14" Background="{DynamicResource SubtleCardBrush}"
+                                          CornerRadius="2">
+                                    <Border Background="{DynamicResource AccentBrush}" Opacity="{Binding Intensity}"
+                                            CornerRadius="2" />
+                                  </Border>
+                                </Button>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+                <ItemsControl ItemsSource="{Binding WeeklyTransitions}" IsVisible="{Binding HasWeeklyTransitions}"
+                              automation:AutomationProperties.Name="主要应用切换">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AppTransitionItem">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,2">
+                        <StackPanel Spacing="0">
+                          <TextBlock Text="{Binding DisplayText}" />
+                          <TextBlock Text="{Binding DetailText}" FontSize="{DynamicResource FontSizeCaption}"
+                                     Foreground="{DynamicResource MutedBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="secondary" Content="查看时间线"
+                                Command="{Binding OpenCommand}" VerticalAlignment="Center"
+                                automation:AutomationProperties.Name="查看应用切换对应时间线" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
             <ItemsControl ItemsSource="{Binding WeeklyBars}"
                           automation:AutomationProperties.Name="本周每日分布">
               <ItemsControl.ItemTemplate>

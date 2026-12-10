@@ -116,6 +116,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 25,
                 $"已读取 {digest.EventCount} 条活动记录"));
             var stats = BuildStats(request.TargetDate, digest);
+            var evidence = ReportEvidenceCatalog.Build(digest);
             progress?.Report(new ReportGenerationProgress(
                 ReportGenerationStage.Summarizing,
                 40,
@@ -136,6 +137,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 digest,
                 promptRows,
                 stats,
+                evidence,
                 ct);
 
             var degraded = document is null || reduceResult is null;
@@ -156,16 +158,21 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                     Overview = document.Overview,
                     Highlights = document.Highlights,
                     Projects = document.Projects,
+                    Actions = document.Actions,
                     Timeline = timeline,
                     Standup = document.Standup
                 };
 
+            var binding = ReportClaimBinder.Bind(document, evidence);
+            document = binding.Document;
             stats = stats with
             {
                 Standup = document.Standup,
                 ModelId = degraded ? "extractive" : reduceResult!.ModelId,
                 EndpointTier = (degraded ? _options.DefaultTier : reduceResult!.Tier).ToString(),
-                RedactionApplied = !degraded && (reduceResult!.RedactionApplied)
+                RedactionApplied = !degraded && (reduceResult!.RedactionApplied),
+                Evidence = evidence,
+                Citations = binding.Claims
             };
 
             var markdown = ReportMarkdownBuilder.Build(request.TargetDate, document, stats);
@@ -271,6 +278,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         ActivityDigest digest,
         IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
+        IReadOnlyList<ReportEvidenceItem> evidence,
         CancellationToken ct)
     {
         if (!_model.Capability.IsOperational)
@@ -282,7 +290,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         for (var attempt = 0; attempt <= _options.MaxStructuredRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            var userPrompt = BuildSummaryPrompt(date, digest, timeline, stats, lastSchemaError);
+            var userPrompt = BuildSummaryPrompt(date, timeline, stats, evidence, lastSchemaError);
             ModelCompletionResult result;
             try
             {
@@ -330,19 +338,20 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
     }
 
     private static string BuildReduceSystemPrompt() => $$"""
-        你是本机个人活动追踪助手的日报生成器。请根据给定的聚合统计、时间线与代表性记录生成简体中文日报。
+        你是本机个人活动追踪助手的日报生成器。请根据给定的聚合统计、时间线与证据编号生成简体中文日报。
         只输出一个合法 JSON 对象，不要 Markdown 代码围栏或额外解释。结构必须严格为：
         {{ReportJsonSchema.SchemaDescription}}
         事实必须来自输入；无法确定的计划或阻塞项使用空字符串/空数组。禁止输出密码、密钥、完整路径或个人信息。
-        timeline 允许为空数组：系统会用确定性时间线补齐缺失时段。如填写，只能使用给定时间线中出现过的时段，
-        activity 用一句话说明该时段实际做了什么，不要重复应用名，不得虚构。
+        关键成果、项目进展与下一步行动的每一条都必须在句末标注证据编号，如 [E1] 或 [E2, E3]；只能使用输入中出现的编号。
+        没有证据支持的结论不要输出；actions 只写从证据中能直接看出的下一步，不要编造计划。timeline 允许为空数组：系统会用确定性时间线补齐缺失时段。如填写，
+        只能使用给定时间线中出现过的时段，activity 用一句话说明该时段实际做了什么，不要重复应用名，不得虚构。
         """;
 
     private static string BuildSummaryPrompt(
         DateOnly date,
-        ActivityDigest digest,
         IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
+        IReadOnlyList<ReportEvidenceItem> evidence,
         string? lastSchemaError)
     {
         var builder = new StringBuilder();
@@ -357,20 +366,12 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             builder.AppendLine(CultureInfo.InvariantCulture, $"- {ReportTimelineBuilder.FormatTime(row)} {row.Text}");
         }
 
-        builder.AppendLine("代表性记录：");
-        foreach (var item in digest.RepresentativeEvents)
+        builder.AppendLine("证据（关键成果与项目进展必须引用以下编号；无证据支持的内容不要输出）：");
+        foreach (var item in evidence)
         {
-            var text = (item.Summary ?? item.ExtractedText ?? string.Empty)
-                .Replace('\r', ' ')
-                .Replace('\n', ' ')
-                .Trim();
-            if (text.Length > 160)
-            {
-                text = text[..160];
-            }
-
+            var summary = item.Summary is { Length: > 0 } ? $" | {item.Summary}" : string.Empty;
             builder.AppendLine(CultureInfo.InvariantCulture,
-                $"- {item.Timestamp.LocalDate:yyyy-MM-dd} {item.AppName} | {item.WindowTitle} | {text}");
+                $"[E{item.Number}] {item.LocalDate} {item.LocalTime} {item.AppName} | {item.Title}{summary}");
         }
 
         if (!string.IsNullOrEmpty(lastSchemaError))
@@ -423,7 +424,9 @@ internal sealed record DailyReportStats(
     ReportStandup Standup,
     string ModelId,
     string EndpointTier,
-    bool RedactionApplied);
+    bool RedactionApplied,
+    IReadOnlyList<ReportEvidenceItem>? Evidence = null,
+    IReadOnlyList<ReportClaimEvidence>? Citations = null);
 
 internal static class ReportMarkdownBuilder
 {
@@ -454,6 +457,16 @@ internal static class ReportMarkdownBuilder
             }
         }
 
+        if (document.Actions.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 下一步");
+            foreach (var action in document.Actions)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture, $"- {action.Trim()}");
+            }
+        }
+
         if (document.Timeline.Count > 0)
         {
             builder.AppendLine();
@@ -471,6 +484,27 @@ internal static class ReportMarkdownBuilder
         builder.AppendLine(document.Standup.Blockers.Count == 0
             ? "- **阻塞项**：无"
             : $"- **阻塞项**：{string.Join("；", document.Standup.Blockers)}");
+
+        var citedNumbers = stats.Citations?
+            .SelectMany(claim => claim.EvidenceNumbers)
+            .Distinct()
+            .OrderBy(number => number)
+            .ToHashSet();
+        var citedEvidence = stats.Evidence?
+            .Where(item => citedNumbers is not null && citedNumbers.Contains(item.Number))
+            .ToArray();
+        if (citedEvidence is { Length: > 0 })
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 证据");
+            foreach (var item in citedEvidence)
+            {
+                var title = string.IsNullOrWhiteSpace(item.Title) ? string.Empty : $" · {item.Title}";
+                builder.AppendLine(CultureInfo.InvariantCulture,
+                    $"- [E{item.Number}] {item.LocalTime} {item.AppName}{title}");
+            }
+        }
+
         builder.AppendLine();
         builder.AppendLine("---");
         builder.AppendLine(CultureInfo.InvariantCulture,

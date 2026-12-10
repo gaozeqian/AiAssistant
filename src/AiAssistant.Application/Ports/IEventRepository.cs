@@ -48,4 +48,47 @@ public interface IEventRepository
         Task.FromResult(false);
 
     Task<int> PurgeDateAsync(DateOnly localDate, CancellationToken ct);
+
+    /// <summary>
+    /// Counts visible events per local date and application over an inclusive range. The default
+    /// implementation streams the full range (no 10,000-row cap); storage adapters with SQL access
+    /// override it with a GROUP BY so large ranges do not materialise every event.
+    /// </summary>
+    Task<IReadOnlyList<ActivityDayAppCount>> GetActivityDayAppCountsAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct) =>
+        EventRepositoryActivityStats.CollectAsync(this, fromDate, toDate, ct);
+}
+
+internal static class EventRepositoryActivityStats
+{
+    public static async Task<IReadOnlyList<ActivityDayAppCount>> CollectAsync(
+        IEventRepository repository,
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct)
+    {
+        var counts = new Dictionary<DateOnly, Dictionary<string, int>>();
+        await foreach (var item in repository.QueryAsync(
+                           new EventQuery(FromLocalDate: fromDate, ToLocalDate: toDate, Limit: int.MaxValue),
+                           ct))
+        {
+            var day = item.Timestamp.LocalDate;
+            if (!counts.TryGetValue(day, out var apps))
+            {
+                apps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                counts[day] = apps;
+            }
+
+            apps[item.AppName] = apps.GetValueOrDefault(item.AppName) + 1;
+        }
+
+        return counts
+            .OrderBy(pair => pair.Key)
+            .SelectMany(pair => pair.Value
+                .OrderBy(app => app.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(app => new ActivityDayAppCount(pair.Key, app.Key, app.Value)))
+            .ToArray();
+    }
 }

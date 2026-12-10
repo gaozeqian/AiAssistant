@@ -173,20 +173,17 @@ public sealed class McpToolCatalog
         }
 
         var total = 0;
-        await foreach (var item in _events.QueryAsync(
-                           new EventQuery(FromLocalDate: from, ToLocalDate: to, Limit: 10_000),
-                           ct))
+        foreach (var bucket in await _events.GetActivityDayAppCountsAsync(from, to, ct))
         {
-            var date = item.Timestamp.LocalDate;
-            if (!perDay.TryGetValue(date, out var bucket))
+            if (!perDay.TryGetValue(bucket.LocalDate, out var day))
             {
                 continue;
             }
 
-            total++;
-            var apps = bucket.Apps;
-            apps[item.AppName] = apps.GetValueOrDefault(item.AppName) + 1;
-            perDay[date] = (bucket.Count + 1, apps);
+            total += bucket.EventCount;
+            var apps = day.Apps;
+            apps[bucket.AppName] = apps.GetValueOrDefault(bucket.AppName) + bucket.EventCount;
+            perDay[bucket.LocalDate] = (day.Count + bucket.EventCount, apps);
         }
 
         var days = new List<DayStat>(perDay.Count);

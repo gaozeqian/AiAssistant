@@ -327,6 +327,55 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Reports_WeeklyRhythmShowsHeatmapAndAppTransitions() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var week = new DateOnly(2026, 11, 16);
+        var payload = new RangeReport(
+            week,
+            week.AddDays(6),
+            "# 周报",
+            "{}",
+            [],
+            "none",
+            false,
+            null,
+            null,
+            null,
+            [new HourlyActivityStat(DayOfWeek.Monday, 9, 3, week)],
+            [new AppTransitionStat("Rider", "Chrome", 2, week)],
+            ContextSwitchCount: 2);
+        var range = new RangeReportUseCase(new FakeRangeReportService(payload), clock);
+        var weekly = new WeeklyReportUseCase(range, new FakeWeeklyRepository(), clock);
+        using var reports = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+            TempArtifactDirectory.CreatePath("reports-rhythm"),
+            clock,
+            range: range,
+            weekly: weekly);
+
+        await reports.WeeklyReportCommand.ExecuteAsync(null);
+
+        Assert.True(reports.HasWeeklyRhythm);
+        Assert.Equal(7, reports.WeeklyHeatmapRows.Count);
+        Assert.All(reports.WeeklyHeatmapRows, row => Assert.Equal(24, row.Cells.Count));
+        var mondayNine = reports.WeeklyHeatmapRows[0].Cells[9];
+        Assert.Equal(3, mondayNine.Count);
+        Assert.True(mondayNine.Intensity > 0);
+        var transition = Assert.Single(reports.WeeklyTransitions);
+        Assert.Equal("Rider → Chrome", transition.DisplayText);
+        Assert.Contains("最活跃时段 周一 09:00", reports.WeeklyRhythmSummary, StringComparison.Ordinal);
+
+        InsightTimelineRequest? request = null;
+        reports.InsightNavigationRequested += (_, value) => request = value;
+        transition.OpenCommand.Execute(null);
+
+        Assert.NotNull(request);
+        Assert.Equal(week, request!.Date);
+        Assert.Equal("Chrome", request.AppName);
+    });
+
+    [Fact]
     public Task Reports_RangeReport_GeneratesStoresCopiesAndPersistsTemplate() => RunInHeadlessSession(async () =>
     {
         var clock = new SystemClock();
