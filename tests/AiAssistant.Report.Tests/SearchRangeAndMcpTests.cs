@@ -576,6 +576,35 @@ public sealed class RangeReportTests
     }
 
     [Fact]
+    public async Task Report_IncludesWeekdayHourBucketsAndDirectedAppTransitions()
+    {
+        var day = new DateTimeOffset(2026, 11, 17, 9, 0, 0, TimeSpan.Zero);
+        var events = new QueryableEventRepository(
+        [
+            HybridSearchAndEvidenceTests.Event("e1", day, "Rider", "开发"),
+            HybridSearchAndEvidenceTests.Event("e2", day.AddMinutes(10), "Chrome", "查资料"),
+            HybridSearchAndEvidenceTests.Event("e3", day.AddMinutes(30), "Rider", "回到开发")
+        ]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway("unused", operational: false),
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance);
+
+        var report = await service.GenerateAsync(
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 22),
+            CancellationToken.None);
+
+        Assert.NotNull(report.HourlyActivity);
+        Assert.Contains(report.HourlyActivity!, item => item.Hour == 9 && item.EventCount == 3);
+        Assert.NotNull(report.AppTransitions);
+        Assert.Contains(report.AppTransitions!, item => item.FromApp == "Rider" && item.ToApp == "Chrome");
+        Assert.Contains(report.AppTransitions!, item => item.FromApp == "Chrome" && item.ToApp == "Rider");
+        Assert.Equal(2, report.ContextSwitchCount);
+    }
+
+    [Fact]
     public async Task Report_WithNoEvents_ReturnsNoEvidenceWithoutModelCall()
     {
         var model = new ScriptedModelGateway("unused");

@@ -837,10 +837,10 @@ public sealed partial class DesktopViewModelTests
                 "no-evidence"));
     }
 
-    private sealed class FakeRangeReportService : IRangeReportService
+    private sealed class FakeRangeReportService(RangeReport? payload = null) : IRangeReportService
     {
         public Task<RangeReport> GenerateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct) =>
-            Task.FromResult(new RangeReport(
+            Task.FromResult(payload ?? new RangeReport(
                 fromDate,
                 toDate,
                 "# 区间报告",

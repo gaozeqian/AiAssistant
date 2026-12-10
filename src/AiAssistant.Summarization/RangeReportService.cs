@@ -132,7 +132,10 @@ public sealed class ActivityRangeReportService : IRangeReportService
                 ModelId = modelId,
                 Degraded = degraded,
                 CategoryStats = categoryStats,
-                Insights = insights
+                Insights = insights,
+                HourlyActivity = digest.HourlyActivity,
+                AppTransitions = digest.AppTransitions,
+                ContextSwitchCount = digest.ContextSwitchCount
             },
             JsonOptions);
         return new RangeReport(
@@ -145,7 +148,10 @@ public sealed class ActivityRangeReportService : IRangeReportService
             degraded,
             degradedReason,
             categoryStats,
-            insights);
+            insights,
+            digest.HourlyActivity,
+            digest.AppTransitions,
+            digest.ContextSwitchCount);
     }
 
     private async Task<ActivityDigest> CollectAndAggregateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)

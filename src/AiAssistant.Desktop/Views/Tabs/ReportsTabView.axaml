@@ -12,6 +12,15 @@
     <Style Selector="TextBlock.diffRemoved">
       <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
     </Style>
+    <Style Selector="Button.heatCell">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="16" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
   </UserControl.Styles>
   <Grid x:Name="LayoutGrid" DataContext="{Binding Reports}" x:DataType="vm:ReportsViewModel"
         ColumnDefinitions="360,*" Margin="0,12,0,0">
@@ -437,6 +446,68 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <!-- 周度节奏：7×24 热力图 + 主要应用切换；全部来自确定性聚合。 -->
+            <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                    Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasWeeklyRhythm}">
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="周度节奏" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding WeeklyRhythmSummary}" Foreground="{DynamicResource MutedBrush}"
+                           TextWrapping="Wrap" Classes="liveStatus" />
+                <TextBlock Text="颜色越深表示该时段活动越多；点击跳到最近一天。"
+                           FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                           TextWrapping="Wrap" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding WeeklyHeatmapRows}"
+                                automation:AutomationProperties.Name="周度热力图">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:HeatmapRowItem">
+                        <Grid ColumnDefinitions="40,*" Margin="0,1">
+                          <TextBlock Text="{Binding DayLabel}" FontSize="{DynamicResource FontSizeCaption}"
+                                     VerticalAlignment="Center" />
+                          <ItemsControl Grid.Column="1" ItemsSource="{Binding Cells}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:HeatmapCellItem">
+                                <Button Classes="heatCell" Command="{Binding OpenCommand}"
+                                        ToolTip.Tip="{Binding Tooltip}"
+                                        automation:AutomationProperties.Name="{Binding Tooltip}">
+                                  <Border Width="14" Height="14" Background="{DynamicResource SubtleCardBrush}"
+                                          CornerRadius="2">
+                                    <Border Background="{DynamicResource AccentBrush}" Opacity="{Binding Intensity}"
+                                            CornerRadius="2" />
+                                  </Border>
+                                </Button>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+                <ItemsControl ItemsSource="{Binding WeeklyTransitions}" IsVisible="{Binding HasWeeklyTransitions}"
+                              automation:AutomationProperties.Name="主要应用切换">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AppTransitionItem">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,2">
+                        <StackPanel Spacing="0">
+                          <TextBlock Text="{Binding DisplayText}" />
+                          <TextBlock Text="{Binding DetailText}" FontSize="{DynamicResource FontSizeCaption}"
+                                     Foreground="{DynamicResource MutedBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="secondary" Content="查看时间线"
+                                Command="{Binding OpenCommand}" VerticalAlignment="Center"
+                                automation:AutomationProperties.Name="查看应用切换对应时间线" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
             <ItemsControl ItemsSource="{Binding WeeklyBars}"
                           automation:AutomationProperties.Name="本周每日分布">
               <ItemsControl.ItemTemplate>

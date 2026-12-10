@@ -164,6 +164,37 @@ public sealed class ActivityDigestAggregatorTests
     }
 
     [Fact]
+    public void Aggregator_BuildsWeekdayHourBuckets_AndDirectedAppTransitions()
+    {
+        var agg = new ActivityDigestAggregator(slotMinutes: 60);
+        var day = new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
+        agg.Add(Event("e1", day, "Rider"));
+        agg.Add(Event("e2", day.AddMinutes(10), "Chrome"));
+        agg.Add(Event("e3", day.AddMinutes(20), "Chrome"));
+        agg.Add(Event("e4", day.AddMinutes(40), "Rider"));
+
+        var digest = agg.Build();
+
+        var fridayNine = Assert.Single(
+            digest.HourlyActivity,
+            item => item.Weekday == DayOfWeek.Friday && item.Hour == 9);
+        Assert.Equal(4, fridayNine.EventCount);
+        Assert.Equal(new DateOnly(2026, 11, 20), fridayNine.EvidenceDate);
+
+        Assert.Equal(
+            new[]
+            {
+                ("Chrome", "Rider", 1),
+                ("Rider", "Chrome", 1)
+            },
+            digest.AppTransitions
+                .Select(item => (item.FromApp, item.ToApp, item.Count))
+                .OrderBy(item => item.Item1, StringComparer.Ordinal)
+                .ThenBy(item => item.Item2, StringComparer.Ordinal)
+                .ToArray());
+    }
+
+    [Fact]
     public void Aggregator_LongEvent_SpillsActiveMinutesAcrossMidnight()
     {
         var agg = new ActivityDigestAggregator(slotMinutes: 60);

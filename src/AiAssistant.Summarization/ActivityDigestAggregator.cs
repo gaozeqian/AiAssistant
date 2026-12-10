@@ -1,4 +1,5 @@
 using System.Collections;
+using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 
 namespace AiAssistant.Summarization;
@@ -44,7 +45,9 @@ public sealed record ActivityDigest(
     IReadOnlyList<ActivityEvent> RepresentativeEvents,
     IReadOnlyDictionary<int, int> EventCountByLocalHour,
     int ContextSwitchCount,
-    IReadOnlyDictionary<string, LongestAppBlock> LongestBlocksByApp)
+    IReadOnlyDictionary<string, LongestAppBlock> LongestBlocksByApp,
+    IReadOnlyList<HourlyActivityStat> HourlyActivity,
+    IReadOnlyList<AppTransitionStat> AppTransitions)
 {
     public int TotalActiveMinutes => ActiveMinutesByDay.Values.Sum();
 }
@@ -69,6 +72,9 @@ public sealed class ActivityDigestAggregator
     private readonly Dictionary<DateOnly, BitArray> _activeMinutes = new();
     private readonly Dictionary<(DateOnly Date, int Slot), SlotAccumulator> _slots = new();
     private readonly Dictionary<int, int> _eventCountByLocalHour = new();
+    private readonly Dictionary<(DayOfWeek Weekday, int Hour), (int Count, DateOnly Date)> _hourlyActivity = new();
+    private readonly Dictionary<string, Dictionary<string, (int Count, DateOnly Date)>> _appTransitions =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SequencePoint> _sequence = [];
 
     private sealed record SequencePoint(
@@ -110,6 +116,19 @@ public sealed class ActivityDigestAggregator
             .ToOffset(TimeSpan.FromMinutes(item.Timestamp.UtcOffsetMinutes))
             .Hour;
         Increment(_eventCountByLocalHour, localHour);
+        var localDate = item.Timestamp.LocalDate;
+        var hourlyKey = (localDate.DayOfWeek, localHour);
+        if (_hourlyActivity.TryGetValue(hourlyKey, out var hourly))
+        {
+            _hourlyActivity[hourlyKey] = (
+                hourly.Count + 1,
+                localDate > hourly.Date ? localDate : hourly.Date);
+        }
+        else
+        {
+            _hourlyActivity[hourlyKey] = (1, localDate);
+        }
+
         _sequence.Add(new SequencePoint(
             item.Timestamp.OccurredAtUtc,
             item.EndedAtUtc,
@@ -160,6 +179,26 @@ public sealed class ActivityDigestAggregator
             .ToArray();
 
         var (contextSwitches, longestBlocks) = AnalyzeSequence();
+        var hourly = _hourlyActivity
+            .OrderBy(pair => pair.Key.Weekday)
+            .ThenBy(pair => pair.Key.Hour)
+            .Select(pair => new HourlyActivityStat(
+                pair.Key.Weekday,
+                pair.Key.Hour,
+                pair.Value.Count,
+                pair.Value.Date))
+            .ToArray();
+        var transitions = _appTransitions
+            .SelectMany(pair => pair.Value.Select(target => new AppTransitionStat(
+                pair.Key,
+                target.Key,
+                target.Value.Count,
+                target.Value.Date)))
+            .OrderByDescending(item => item.Count)
+            .ThenBy(item => item.FromApp, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.ToApp, StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .ToArray();
 
         return new ActivityDigest(
             _eventCount,
@@ -171,7 +210,9 @@ public sealed class ActivityDigestAggregator
             Downsample(samplePool, _representativeLimit),
             new Dictionary<int, int>(_eventCountByLocalHour),
             contextSwitches,
-            longestBlocks);
+            longestBlocks,
+            hourly,
+            transitions);
     }
 
     private (int ContextSwitches, IReadOnlyDictionary<string, LongestAppBlock> LongestBlocks) AnalyzeSequence()
@@ -228,6 +269,7 @@ public sealed class ActivityDigestAggregator
                 point.AtUtc - SafeEnd(previous) <= TimeSpan.FromMinutes(30))
             {
                 switches++;
+                RecordTransition(previous.AppName, point.AppName, point.LocalDate);
             }
 
             previous = point;
@@ -235,6 +277,24 @@ public sealed class ActivityDigestAggregator
 
         CloseBlock();
         return (switches, blocks);
+    }
+
+    private void RecordTransition(string fromApp, string toApp, DateOnly date)
+    {
+        if (!_appTransitions.TryGetValue(fromApp, out var targets))
+        {
+            targets = new Dictionary<string, (int Count, DateOnly Date)>(StringComparer.OrdinalIgnoreCase);
+            _appTransitions[fromApp] = targets;
+        }
+
+        if (targets.TryGetValue(toApp, out var existing))
+        {
+            targets[toApp] = (existing.Count + 1, date > existing.Date ? date : existing.Date);
+        }
+        else
+        {
+            targets[toApp] = (1, date);
+        }
     }
 
     private DateTimeOffset SafeEnd(SequencePoint point)

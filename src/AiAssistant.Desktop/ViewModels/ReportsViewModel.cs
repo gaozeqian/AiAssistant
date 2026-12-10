@@ -14,6 +14,17 @@ namespace AiAssistant.Desktop.ViewModels;
 
 public sealed class ReportsViewModel : ObservableObject, IDisposable
 {
+    private static readonly (DayOfWeek Day, string Label)[] WeekdayOrder =
+    [
+        (DayOfWeek.Monday, "周一"),
+        (DayOfWeek.Tuesday, "周二"),
+        (DayOfWeek.Wednesday, "周三"),
+        (DayOfWeek.Thursday, "周四"),
+        (DayOfWeek.Friday, "周五"),
+        (DayOfWeek.Saturday, "周六"),
+        (DayOfWeek.Sunday, "周日")
+    ];
+
     private readonly ReportUseCase _reports;
     private readonly RangeReportUseCase? _range;
     private readonly WeeklyReportUseCase? _weekly;
@@ -33,6 +44,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private ReportVersionItem? _diffLeftVersion;
     private ReportVersionItem? _diffRightVersion;
     private string _diffSummary = "选择两个版本查看差异";
+    private string _weeklyRhythmSummary = string.Empty;
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
     private TimeSpan? _scheduleTime;
@@ -327,6 +339,20 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public bool HasWeeklyInsights => WeeklyInsights.Count > 0;
 
+    /// <summary>Weekday × hour heatmap rows (Monday first); cells without activity stay empty.</summary>
+    public ObservableCollection<HeatmapRowItem> WeeklyHeatmapRows { get; } = [];
+
+    /// <summary>Top directed application switches for the selected week.</summary>
+    public ObservableCollection<AppTransitionItem> WeeklyTransitions { get; } = [];
+
+    public bool HasWeeklyRhythm =>
+        WeeklyHeatmapRows.Any(row => row.Cells.Any(cell => cell.Count > 0)) ||
+        WeeklyTransitions.Count > 0;
+
+    public bool HasWeeklyTransitions => WeeklyTransitions.Count > 0;
+
+    public string WeeklyRhythmSummary => _weeklyRhythmSummary;
+
     public string CategoryOverridesText
     {
         get => _categoryOverridesText;
@@ -352,6 +378,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 _weeklyStats = null;
                 WeeklyBars.Clear();
                 WeeklyInsights.Clear();
+                WeeklyHeatmapRows.Clear();
+                WeeklyTransitions.Clear();
+                _weeklyRhythmSummary = "本周没有足够的活动数据。";
                 if (value is not null &&
                     WeeklyReportUseCase.ToRangeReport(value.Report) is { } payload)
                 {
@@ -366,9 +395,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                     {
                         WeeklyInsights.Add(new WeeklyInsightItem(insight, OpenInsightTimelineCommand));
                     }
+
+                    PopulateWeeklyRhythm(payload);
                 }
 
                 OnPropertyChanged(nameof(HasWeeklyInsights));
+                OnPropertyChanged(nameof(HasWeeklyRhythm));
+                OnPropertyChanged(nameof(HasWeeklyTransitions));
+                OnPropertyChanged(nameof(WeeklyRhythmSummary));
                 WeeklyMarkdown = RenderPresentation(_weeklyCanonicalMarkdown, _weeklyStats);
                 OnPropertyChanged(nameof(HasWeeklyReport));
                 OnPropertyChanged(nameof(WeeklyVersionText));
@@ -1593,6 +1627,94 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void PopulateWeeklyRhythm(RangeReport payload)
+    {
+        var hourly = payload.HourlyActivity ?? [];
+        var max = hourly.Count == 0 ? 0 : hourly.Max(item => item.EventCount);
+        var buckets = new Dictionary<(DayOfWeek Weekday, int Hour), HourlyActivityStat>();
+        foreach (var item in hourly)
+        {
+            // Defensive: old or hand-edited payloads may repeat a bucket; the last row wins.
+            buckets[(item.Weekday, item.Hour)] = item;
+        }
+        foreach (var (day, label) in WeekdayOrder)
+        {
+            var cells = new List<HeatmapCellItem>(24);
+            for (var hour = 0; hour < 24; hour++)
+            {
+                var stat = buckets.GetValueOrDefault((day, hour));
+                var count = stat?.EventCount ?? 0;
+                var intensity = count == 0 || max == 0
+                    ? 0
+                    : Math.Clamp(0.18 + (0.82 * count / max), 0, 1);
+                cells.Add(new HeatmapCellItem(
+                    label,
+                    hour,
+                    count,
+                    intensity,
+                    stat?.EvidenceDate,
+                    NavigateToHeatmap));
+            }
+
+            WeeklyHeatmapRows.Add(new HeatmapRowItem(day, label, cells));
+        }
+
+        var transitions = payload.AppTransitions ?? [];
+        // The transition list is capped for payload size; use the true switch count for the
+        // summary and percentage denominator when the payload carries it.
+        var total = payload.ContextSwitchCount > 0
+            ? payload.ContextSwitchCount
+            : transitions.Sum(item => item.Count);
+        foreach (var item in transitions.Take(5))
+        {
+            WeeklyTransitions.Add(new AppTransitionItem(
+                item.FromApp,
+                item.ToApp,
+                item.Count,
+                total,
+                item.EvidenceDate,
+                NavigateToTransition));
+        }
+
+        _weeklyRhythmSummary = BuildWeeklyRhythmSummary(hourly, total);
+    }
+
+    private static string BuildWeeklyRhythmSummary(
+        IReadOnlyList<HourlyActivityStat> hourly,
+        int totalTransitions)
+    {
+        var peak = hourly
+            .OrderByDescending(item => item.EventCount)
+            .ThenBy(item => item.Weekday)
+            .ThenBy(item => item.Hour)
+            .FirstOrDefault();
+        var peakText = peak is null
+            ? "本周没有足够的活动数据"
+            : $"最活跃时段 {WeekdayLabel(peak.Weekday)} {peak.Hour:00}:00（{peak.EventCount} 条）";
+        return totalTransitions == 0
+            ? $"{peakText}。"
+            : $"{peakText} · 应用切换 {totalTransitions} 次。";
+    }
+
+    private static string WeekdayLabel(DayOfWeek day) =>
+        WeekdayOrder.First(item => item.Day == day).Label;
+
+    private void NavigateToHeatmap(HeatmapCellItem cell)
+    {
+        if (cell.EvidenceDate is { } date)
+        {
+            InsightNavigationRequested?.Invoke(this, new InsightTimelineRequest(date, null, null));
+        }
+    }
+
+    private void NavigateToTransition(AppTransitionItem item)
+    {
+        if (item.EvidenceDate is { } date)
+        {
+            InsightNavigationRequested?.Invoke(this, new InsightTimelineRequest(date, item.ToApp, null));
+        }
+    }
+
     private void ToggleDiff()
     {
         if (_isDiffVisible)
@@ -2077,6 +2199,93 @@ public sealed class RangeReportVersionItem(RangeReportRecord record)
     public string DisplayText { get; } = string.Create(
         CultureInfo.InvariantCulture,
         $"v{record.Version} · {record.FromDate:MM-dd}~{record.ToDate:MM-dd} · {record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}");
+}
+
+/// <summary>One weekday/hour heatmap cell. Clicking opens the most recent day with activity there.</summary>
+public sealed class HeatmapCellItem
+{
+    public HeatmapCellItem(
+        string dayLabel,
+        int hour,
+        int count,
+        double intensity,
+        DateOnly? evidenceDate,
+        Action<HeatmapCellItem> open)
+    {
+        DayLabel = dayLabel;
+        Hour = hour;
+        Count = count;
+        Intensity = intensity;
+        EvidenceDate = evidenceDate;
+        Tooltip = $"{dayLabel} {hour:00}:00 · {count} 条活动";
+        OpenCommand = new RelayCommand(() => open(this), () => EvidenceDate.HasValue);
+    }
+
+    public string DayLabel { get; }
+
+    public int Hour { get; }
+
+    public int Count { get; }
+
+    /// <summary>0..1 opacity over the accent fill; zero keeps the cell's neutral background.</summary>
+    public double Intensity { get; }
+
+    public DateOnly? EvidenceDate { get; }
+
+    public string Tooltip { get; }
+
+    public IRelayCommand OpenCommand { get; }
+}
+
+/// <summary>One heatmap row (a weekday) with 24 hour cells.</summary>
+public sealed class HeatmapRowItem(
+    DayOfWeek day,
+    string dayLabel,
+    IReadOnlyList<HeatmapCellItem> cells)
+{
+    public DayOfWeek Day { get; } = day;
+
+    public string DayLabel { get; } = dayLabel;
+
+    public IReadOnlyList<HeatmapCellItem> Cells { get; } = cells;
+}
+
+/// <summary>One directed app switch, e.g. Rider → Chrome; clicking filters the timeline by target app.</summary>
+public sealed class AppTransitionItem
+{
+    public AppTransitionItem(
+        string fromApp,
+        string toApp,
+        int count,
+        int total,
+        DateOnly? evidenceDate,
+        Action<AppTransitionItem> open)
+    {
+        FromApp = fromApp;
+        ToApp = toApp;
+        Count = count;
+        EvidenceDate = evidenceDate;
+        Percent = total <= 0 ? 0 : (int)Math.Round(count * 100.0 / total);
+        DisplayText = $"{fromApp} → {toApp}";
+        DetailText = $"{count} 次 · {Percent}%";
+        OpenCommand = new RelayCommand(() => open(this), () => EvidenceDate.HasValue);
+    }
+
+    public string FromApp { get; }
+
+    public string ToApp { get; }
+
+    public int Count { get; }
+
+    public int Percent { get; }
+
+    public DateOnly? EvidenceDate { get; }
+
+    public string DisplayText { get; }
+
+    public string DetailText { get; }
+
+    public IRelayCommand OpenCommand { get; }
 }
 
 /// <summary>One rendered diff row; the marker and classes keep changed lines scannable.</summary>
