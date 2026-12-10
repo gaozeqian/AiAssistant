@@ -16,6 +16,11 @@ updates:
           - "xunit*"
           - "Microsoft.NET.Test.Sdk"
           - "coverlet.*"
+      # Avalonia 各包必须同版本：核心 Avalonia 新增接口成员后，旧版
+      # Avalonia.Headless 会在运行时抛 TypeLoadException，拆成多个 PR 必然互相破坏。
+      avalonia:
+        patterns:
+          - "Avalonia*"
     labels:
       - "dependencies"
       - "nuget"
