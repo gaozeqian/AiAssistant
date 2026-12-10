@@ -29,6 +29,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _markdown = string.Empty;
     private string _standupText = "尚无站会数据";
     private string _reportEvidenceSummary = string.Empty;
+    private bool _isDiffVisible;
+    private ReportVersionItem? _diffLeftVersion;
+    private ReportVersionItem? _diffRightVersion;
+    private string _diffSummary = "选择两个版本查看差异";
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
     private TimeSpan? _scheduleTime;
@@ -125,6 +129,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         RangeLast7DaysCommand = new RelayCommand(() => SetRangeDays(7));
         RangeLast30DaysCommand = new RelayCommand(() => SetRangeDays(30));
         CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
+        ToggleDiffCommand = new RelayCommand(ToggleDiff, () => CanCompareVersions);
         SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
         OpenInsightTimelineCommand = new RelayCommand<WeeklyInsightItem?>(item =>
         {
@@ -159,12 +164,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         });
         ShowWeeklyCommand = new RelayCommand(() =>
         {
+            CloseDiff();
             IsWeeklyView = true;
             IsRangeView = false;
             CollapseScheduleEditors();
         });
         ShowRangeCommand = new RelayCommand(() =>
         {
+            CloseDiff();
             IsWeeklyView = false;
             IsRangeView = true;
             CollapseScheduleEditors();
@@ -174,6 +181,13 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(HasVersions));
             OnPropertyChanged(nameof(ShowDailyStatus));
+            OnPropertyChanged(nameof(CanCompareVersions));
+            ToggleDiffCommand.NotifyCanExecuteChanged();
+            if (_isDiffVisible)
+            {
+                SelectDefaultDiffVersions();
+                RefreshDiff();
+            }
         };
         WeeklyVersions.CollectionChanged += (_, _) =>
         {
@@ -195,6 +209,41 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool HasReportClaims => ReportClaims.Count > 0;
 
     public string ReportEvidenceSummary => _reportEvidenceSummary;
+
+    /// <summary>Line-level diff of the current daily versions, rendered instead of the Markdown body.</summary>
+    public ObservableCollection<DiffLineItem> DiffLines { get; } = [];
+
+    public bool CanCompareVersions => Versions.Count > 1;
+
+    public bool IsDiffVisible => _isDiffVisible;
+
+    public string DiffButtonText => _isDiffVisible ? "关闭对比" : "版本对比";
+
+    public ReportVersionItem? DiffLeftVersion
+    {
+        get => _diffLeftVersion;
+        set
+        {
+            if (SetProperty(ref _diffLeftVersion, value))
+            {
+                RefreshDiff();
+            }
+        }
+    }
+
+    public ReportVersionItem? DiffRightVersion
+    {
+        get => _diffRightVersion;
+        set
+        {
+            if (SetProperty(ref _diffRightVersion, value))
+            {
+                RefreshDiff();
+            }
+        }
+    }
+
+    public string DiffSummary => _diffSummary;
 
     /// <summary>True when the selected date already has at least one report version.</summary>
     public bool HasVersions => Versions.Count > 0;
@@ -235,6 +284,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     /// <summary>Copies the currently displayed (template-applied) Markdown.</summary>
     public IAsyncRelayCommand CopyMarkdownCommand { get; }
+
+    /// <summary>Opens or closes the version comparison panel for the daily report.</summary>
+    public IRelayCommand ToggleDiffCommand { get; }
 
     public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
 
@@ -677,6 +729,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedDate, value))
             {
+                CloseDiff();
                 _ = RefreshAsync();
                 _ = RefreshWeeklyAsync();
             }
@@ -694,6 +747,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 Markdown = RenderPresentation(_dailyCanonicalMarkdown);
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
                 LoadReportEvidence(value?.Report);
+                if (_isDiffVisible && value is not null)
+                {
+                    DiffRightVersion = value;
+                }
+
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -1535,6 +1593,84 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void ToggleDiff()
+    {
+        if (_isDiffVisible)
+        {
+            CloseDiff();
+            return;
+        }
+
+        if (!CanCompareVersions)
+        {
+            return;
+        }
+
+        SelectDefaultDiffVersions();
+        SetDiffVisible(true);
+        RefreshDiff();
+    }
+
+    private void CloseDiff()
+    {
+        SetDiffVisible(false);
+        DiffLines.Clear();
+        _diffSummary = "选择两个版本查看差异";
+        OnPropertyChanged(nameof(DiffSummary));
+    }
+
+    private void SelectDefaultDiffVersions()
+    {
+        var right = SelectedVersion ?? Versions.FirstOrDefault();
+        var left = right is null
+            ? Versions.Skip(1).FirstOrDefault()
+            : Versions.FirstOrDefault(item => item.Report.Version < right.Report.Version)
+              ?? Versions.FirstOrDefault(item => !ReferenceEquals(item, right));
+
+        _diffRightVersion = right;
+        _diffLeftVersion = left;
+        OnPropertyChanged(nameof(DiffRightVersion));
+        OnPropertyChanged(nameof(DiffLeftVersion));
+    }
+
+    private void SetDiffVisible(bool value)
+    {
+        if (_isDiffVisible == value)
+        {
+            return;
+        }
+
+        _isDiffVisible = value;
+        OnPropertyChanged(nameof(IsDiffVisible));
+        OnPropertyChanged(nameof(DiffButtonText));
+    }
+
+    private void RefreshDiff()
+    {
+        DiffLines.Clear();
+        if (!_isDiffVisible || _diffLeftVersion is null || _diffRightVersion is null)
+        {
+            _diffSummary = "选择两个版本查看差异";
+            OnPropertyChanged(nameof(DiffSummary));
+            return;
+        }
+
+        var lines = MarkdownDiff.Compute(
+            _diffLeftVersion.Report.Markdown,
+            _diffRightVersion.Report.Markdown);
+        foreach (var line in lines)
+        {
+            DiffLines.Add(new DiffLineItem(line.Kind, line.Text));
+        }
+
+        var added = lines.Count(line => line.Kind == DiffLineKind.Added);
+        var removed = lines.Count(line => line.Kind == DiffLineKind.Removed);
+        _diffSummary = added == 0 && removed == 0
+            ? $"v{_diffLeftVersion.Report.Version} 与 v{_diffRightVersion.Report.Version} 正文一致。"
+            : $"v{_diffLeftVersion.Report.Version} → v{_diffRightVersion.Report.Version} · +{added} 行 · −{removed} 行";
+        OnPropertyChanged(nameof(DiffSummary));
+    }
+
     /// <summary>
     /// Parses the evidence catalog and claim citations written by the report runner. Old versions
     /// have no such fields; they simply show an explanatory summary instead of stale rows.
@@ -1941,6 +2077,24 @@ public sealed class RangeReportVersionItem(RangeReportRecord record)
     public string DisplayText { get; } = string.Create(
         CultureInfo.InvariantCulture,
         $"v{record.Version} · {record.FromDate:MM-dd}~{record.ToDate:MM-dd} · {record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}");
+}
+
+/// <summary>One rendered diff row; the marker and classes keep changed lines scannable.</summary>
+public sealed class DiffLineItem
+{
+    internal DiffLineItem(DiffLineKind kind, string text)
+    {
+        IsAdded = kind == DiffLineKind.Added;
+        IsRemoved = kind == DiffLineKind.Removed;
+        var marker = IsAdded ? "+" : IsRemoved ? "-" : " ";
+        DisplayText = $"{marker} {text}";
+    }
+
+    public string DisplayText { get; }
+
+    public bool IsAdded { get; }
+
+    public bool IsRemoved { get; }
 }
 
 /// <summary>One claim with its clickable evidence chips; empty evidence is shown as a warning.</summary>

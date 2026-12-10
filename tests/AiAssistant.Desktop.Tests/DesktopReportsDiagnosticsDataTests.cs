@@ -284,6 +284,50 @@ public sealed partial class DesktopViewModelTests
 
 
     [Fact]
+    public Task ReportsPanel_ComparesVersionsAndReportsTheDiffSummary() => RunInHeadlessSession(async () =>
+    {
+        var repository = new FakeReportRepository();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        await repository.AppendAsync(
+            date,
+            "# 日报\n\n- 旧结论",
+            """{"Standup":{"yesterday":"","today":"","blockers":[]}}""",
+            "gemma4:12b",
+            ModelEndpointTier.LocalOffline,
+            false,
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            CancellationToken.None);
+        await repository.AppendAsync(
+            date,
+            "# 日报\n\n- 新结论",
+            """{"Standup":{"yesterday":"","today":"","blockers":[]}}""",
+            "gemma4:12b",
+            ModelEndpointTier.LocalOffline,
+            false,
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var viewModel = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), repository, new SystemClock()),
+            TempArtifactDirectory.CreatePath("reports-diff"));
+
+        await viewModel.InitializeAsync();
+        Assert.True(viewModel.CanCompareVersions);
+
+        viewModel.ToggleDiffCommand.Execute(null);
+
+        Assert.True(viewModel.IsDiffVisible);
+        Assert.Contains(viewModel.DiffLines, line => line.IsRemoved && line.DisplayText.EndsWith("旧结论", StringComparison.Ordinal));
+        Assert.Contains(viewModel.DiffLines, line => line.IsAdded && line.DisplayText.EndsWith("新结论", StringComparison.Ordinal));
+        Assert.Contains("−1 行", viewModel.DiffSummary, StringComparison.Ordinal);
+        Assert.Contains("+1 行", viewModel.DiffSummary, StringComparison.Ordinal);
+
+        viewModel.ToggleDiffCommand.Execute(null);
+        Assert.False(viewModel.IsDiffVisible);
+    });
+
+    [Fact]
     public Task ReportsPanel_ShowsClaimEvidence_AndNavigatesToTheExactEvent() => RunInHeadlessSession(async () =>
     {
         var repository = new FakeReportRepository();
