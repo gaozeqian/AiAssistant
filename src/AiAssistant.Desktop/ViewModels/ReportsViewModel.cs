@@ -28,6 +28,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private ReportVersionItem? _selectedVersion;
     private string _markdown = string.Empty;
     private string _standupText = "尚无站会数据";
+    private string _reportEvidenceSummary = string.Empty;
     private string _statusMessage = "选择日期后可生成或查看日报";
     private string _errorMessage = string.Empty;
     private TimeSpan? _scheduleTime;
@@ -187,6 +188,13 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     }
 
     public ObservableCollection<ReportVersionItem> Versions { get; } = [];
+
+    /// <summary>Claim-level evidence rows parsed from the selected report's stats sidecar.</summary>
+    public ObservableCollection<ReportClaimItem> ReportClaims { get; } = [];
+
+    public bool HasReportClaims => ReportClaims.Count > 0;
+
+    public string ReportEvidenceSummary => _reportEvidenceSummary;
 
     /// <summary>True when the selected date already has at least one report version.</summary>
     public bool HasVersions => Versions.Count > 0;
@@ -685,6 +693,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 _dailyCanonicalMarkdown = value?.Report.Markdown ?? string.Empty;
                 Markdown = RenderPresentation(_dailyCanonicalMarkdown);
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
+                LoadReportEvidence(value?.Report);
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
                 OnPropertyChanged(nameof(CanExport));
@@ -762,6 +771,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised on report completion/failure so the shell can refresh the failure badge.</summary>
     public event EventHandler? ReportJobsChanged;
+
+    /// <summary>Raised when a claim evidence chip asks the shell to open the exact timeline event.</summary>
+    public event EventHandler<EvidenceNavigationRequest>? EvidenceNavigationRequested;
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
@@ -1524,6 +1536,146 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Parses the evidence catalog and claim citations written by the report runner. Old versions
+    /// have no such fields; they simply show an explanatory summary instead of stale rows.
+    /// </summary>
+    private void LoadReportEvidence(DailyReport? report)
+    {
+        ReportClaims.Clear();
+        _reportEvidenceSummary = string.Empty;
+        if (report is null)
+        {
+            OnPropertyChanged(nameof(ReportEvidenceSummary));
+            OnPropertyChanged(nameof(HasReportClaims));
+            return;
+        }
+
+        var isExtractive = string.Equals(report.ModelId, "extractive", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            using var document = JsonDocument.Parse(report.StatsJson);
+            var root = document.RootElement;
+            var links = new Dictionary<int, ReportEvidenceLinkItem>();
+            if (TryGetProperty(root, "Evidence", out var evidence) &&
+                evidence.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in evidence.EnumerateArray())
+                {
+                    var number = ReadJsonInt32(item, "Number");
+                    var eventId = ReadJsonString(item, "EventId");
+                    if (number <= 0 || eventId.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    links[number] = new ReportEvidenceLinkItem(
+                        number,
+                        eventId,
+                        ReadJsonString(item, "LocalDate"),
+                        ReadJsonString(item, "LocalTime"),
+                        ReadJsonString(item, "AppName"),
+                        ReadJsonString(item, "Title"),
+                        NavigateToReportEvidence);
+                }
+            }
+
+            var cited = 0;
+            var uncited = 0;
+            if (TryGetProperty(root, "Citations", out var citations) &&
+                citations.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var claim in citations.EnumerateArray())
+                {
+                    var text = ReadJsonString(claim, "Claim");
+                    if (text.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var claimLinks = new List<ReportEvidenceLinkItem>();
+                    if (TryGetProperty(claim, "EvidenceNumbers", out var numbers) &&
+                        numbers.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var numberElement in numbers.EnumerateArray())
+                        {
+                            if (numberElement.TryGetInt32(out var number) &&
+                                links.TryGetValue(number, out var link) &&
+                                !claimLinks.Contains(link))
+                            {
+                                claimLinks.Add(link);
+                            }
+                        }
+                    }
+
+                    if (claimLinks.Count > 0)
+                    {
+                        cited++;
+                    }
+                    else
+                    {
+                        uncited++;
+                    }
+
+                    ReportClaims.Add(new ReportClaimItem(
+                        DescribeEvidenceSection(ReadJsonString(claim, "Section")),
+                        text,
+                        claimLinks,
+                        showUncitedWarning: !isExtractive));
+                }
+            }
+
+            _reportEvidenceSummary = ReportClaims.Count == 0
+                ? "该版本没有证据回链信息。"
+                : isExtractive
+                    ? "统计模式：本版本未调用模型，结论来自确定性统计。"
+                    : uncited == 0
+                        ? $"{cited} 条结论已回链到时间线证据。"
+                        : $"{cited} 条结论已回链 · {uncited} 条未引用证据。";
+        }
+        catch (JsonException)
+        {
+            _reportEvidenceSummary = "证据数据格式不可用。";
+        }
+
+        OnPropertyChanged(nameof(ReportEvidenceSummary));
+        OnPropertyChanged(nameof(HasReportClaims));
+    }
+
+    private void NavigateToReportEvidence(ReportEvidenceLinkItem item)
+    {
+        if (DateOnly.TryParseExact(
+                item.LocalDate,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var date))
+        {
+            EvidenceNavigationRequested?.Invoke(this, new EvidenceNavigationRequest(date, item.EventId));
+        }
+    }
+
+    private static string DescribeEvidenceSection(string section) => section switch
+    {
+        "overview" => "概览",
+        "highlights" => "关键成果",
+        "projects" => "项目进展",
+        "actions" => "行动项",
+        _ => "结论"
+    };
+
+    private static string ReadJsonString(JsonElement element, string property) =>
+        TryGetProperty(element, property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
+    private static int ReadJsonInt32(JsonElement element, string property) =>
+        TryGetProperty(element, property, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var result)
+            ? result
+            : 0;
+
+    /// <summary>
     /// Reads the standup block out of the persisted stats JSON. The model-facing schema uses
     /// lowercase field names (yesterday/today/blockers) while older hand-written fixtures use
     /// PascalCase, so every lookup is case-insensitive.
@@ -1789,6 +1941,72 @@ public sealed class RangeReportVersionItem(RangeReportRecord record)
     public string DisplayText { get; } = string.Create(
         CultureInfo.InvariantCulture,
         $"v{record.Version} · {record.FromDate:MM-dd}~{record.ToDate:MM-dd} · {record.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm}");
+}
+
+/// <summary>One claim with its clickable evidence chips; empty evidence is shown as a warning.</summary>
+public sealed class ReportClaimItem
+{
+    public ReportClaimItem(
+        string sectionLabel,
+        string claim,
+        IReadOnlyList<ReportEvidenceLinkItem> evidence,
+        bool showUncitedWarning)
+    {
+        SectionLabel = sectionLabel;
+        Claim = claim;
+        Evidence = evidence;
+        IsUncited = showUncitedWarning && evidence.Count == 0;
+    }
+
+    public string SectionLabel { get; }
+
+    public string Claim { get; }
+
+    public IReadOnlyList<ReportEvidenceLinkItem> Evidence { get; }
+
+    public bool HasEvidence => Evidence.Count > 0;
+
+    public bool IsUncited { get; }
+}
+
+/// <summary>One evidence chip; clicking opens the exact event in the timeline.</summary>
+public sealed class ReportEvidenceLinkItem
+{
+    public ReportEvidenceLinkItem(
+        int number,
+        string eventId,
+        string localDate,
+        string localTime,
+        string appName,
+        string title,
+        Action<ReportEvidenceLinkItem> open)
+    {
+        Number = number;
+        EventId = eventId;
+        LocalDate = localDate;
+        LocalTime = localTime;
+        AppName = appName;
+        Title = title;
+        OpenCommand = new RelayCommand(() => open(this));
+    }
+
+    public int Number { get; }
+
+    public string EventId { get; }
+
+    public string LocalDate { get; }
+
+    public string LocalTime { get; }
+
+    public string AppName { get; }
+
+    public string Title { get; }
+
+    public string DisplayText => string.IsNullOrWhiteSpace(Title)
+        ? $"[E{Number}] {LocalTime} {AppName}"
+        : $"[E{Number}] {LocalTime} {AppName} · {Title}";
+
+    public IRelayCommand OpenCommand { get; }
 }
 
 /// <summary>内置报告模板选项（日报 / 周报 / 站会）。</summary>

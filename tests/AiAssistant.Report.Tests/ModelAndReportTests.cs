@@ -172,6 +172,41 @@ public sealed class ReportGenerationTests
         Assert.Empty(nullDocument.Standup.Blockers);
     }
 
+    [Fact]
+    public async Task Generator_BindsCitationsToEventIds_AndKeepsUncitedClaimsExplicit()
+    {
+        var events = new InMemoryEventRepository(
+        [
+            Event("e1", BaseUtc, "Rider", "Main.cs", "实现模型网关"),
+            Event("e2", BaseUtc.AddMinutes(5), "Rider", "Tests.cs", "编写测试")
+        ]);
+        var model = new ScriptedModelGateway
+        {
+            CustomReduce = """
+                {"overview":"完成日报闭环 [E1]","highlights":["接入模型网关 [E1]","未引用的结论 [E99]"],"projects":[],"timeline":[],"standup":{"yesterday":"","today":"","blockers":[]}}
+                """
+        };
+        var runner = CreateRunner(events, model, new InMemoryReportRepository());
+
+        var outcome = await runner.GenerateAsync(new ReportJobRequest(Date, ReportTriggerSource.Manual), CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        Assert.Contains("[E1]", outcome.Report!.Markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("[E99]", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("## 证据", outcome.Report.Markdown, StringComparison.Ordinal);
+
+        using var stats = JsonDocument.Parse(outcome.Report.StatsJson);
+        var root = stats.RootElement;
+        Assert.Contains("\"EventId\":\"e1\"", outcome.Report.StatsJson, StringComparison.Ordinal);
+        var highlights = root.GetProperty("Citations").EnumerateArray()
+            .Where(claim => claim.GetProperty("Section").GetString() == "highlights")
+            .ToArray();
+        Assert.Equal(2, highlights.Length);
+        Assert.Equal("接入模型网关", highlights[0].GetProperty("Claim").GetString());
+        Assert.Equal(1, highlights[0].GetProperty("EvidenceNumbers")[0].GetInt32());
+        Assert.Equal(0, highlights[1].GetProperty("EvidenceNumbers").GetArrayLength());
+    }
+
     private static ReportGenerationRunner CreateRunner(
         IEventRepository events,
         IModelGateway model,
@@ -206,6 +241,7 @@ public sealed class ReportGenerationTests
         public int SegmentCalls { get; private set; }
         public int ReduceCalls { get; private set; }
         public bool AlwaysInvalidReduce { get; init; }
+        public string? CustomReduce { get; init; }
         public bool Operational { get; init; } = true;
         public CapabilityState Capability => Operational
             ? CapabilityState.Supported(CapabilityKind.AccessibilityText, "fake model")
@@ -225,8 +261,8 @@ public sealed class ReportGenerationTests
             var invalid = AlwaysInvalidReduce || ReduceCalls == 1;
             var text = invalid
                 ? "这不是 JSON"
-                : """
-                  {"overview":"完成日报闭环","highlights":["接入模型网关","完成版本化日报"],"projects":[{"name":"AiAssistant","summary":"S5","durationMinutes":120}],"timeline":[{"time":"09:00","activity":"开发"}],"standup":{"yesterday":"S4","today":"S5 联调","blockers":[]}}
+                : CustomReduce ?? """
+                  {"overview":"完成日报闭环 [E1]","highlights":["接入模型网关 [E1]","完成版本化日报 [E2]"],"projects":[{"name":"AiAssistant","summary":"S5 [E1]","durationMinutes":120}],"timeline":[{"time":"09:00","activity":"开发"}],"standup":{"yesterday":"S4","today":"S5 联调","blockers":[]}}
                   """;
             return Task.FromResult(Result(text));
         }

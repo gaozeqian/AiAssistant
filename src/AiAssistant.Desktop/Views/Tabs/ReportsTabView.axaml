@@ -294,7 +294,7 @@
         </Grid>
 
         <!-- 日报正文 -->
-        <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}">
           <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
                   Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12">
             <StackPanel Spacing="{DynamicResource SpacingSm}">
@@ -302,8 +302,50 @@
               <TextBlock Text="{Binding StandupText}" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
+          <!-- 结论级证据回链：Markdown 里的 [E#] 在这里变成可点击的时间线入口。 -->
+          <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12" IsVisible="{Binding HasReportClaims}">
+            <StackPanel Spacing="{DynamicResource SpacingSm}">
+              <TextBlock Text="证据回链" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding ReportEvidenceSummary}" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" />
+              <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding ReportClaims}"
+                              automation:AutomationProperties.Name="报告结论证据回链">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ReportClaimItem">
+                      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                              Padding="{DynamicResource SpaceSm}" Margin="0,2">
+                        <StackPanel Spacing="{DynamicResource SpacingXs}">
+                          <TextBlock Text="{Binding SectionLabel}" Foreground="{DynamicResource MutedBrush}"
+                                     FontSize="{DynamicResource FontSizeCaption}" />
+                          <TextBlock Text="{Binding Claim}" TextWrapping="Wrap" />
+                          <ItemsControl ItemsSource="{Binding Evidence}" IsVisible="{Binding HasEvidence}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <WrapPanel />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:ReportEvidenceLinkItem">
+                                <Button Classes="secondary" Content="{Binding DisplayText}"
+                                        Command="{Binding OpenCommand}" Margin="0,0,6,4"
+                                        automation:AutomationProperties.Name="查看证据对应时间线" />
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="未引用证据" Foreground="{DynamicResource WarningForegroundBrush}"
+                                     TextWrapping="Wrap" IsVisible="{Binding IsUncited}" />
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </StackPanel>
+          </Border>
           <!-- 正文铺满阅读区：不再限宽，窗口拉宽时 Markdown 跟着变宽。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
-          <Grid Grid.Row="1">
+          <Grid Grid.Row="2">
             <!-- 切换版本时不沿用上一次的滚动位置。 -->
             <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False" />
             <TextBlock Text="还没有可显示的日报正文。先在左侧选择日期并生成。"

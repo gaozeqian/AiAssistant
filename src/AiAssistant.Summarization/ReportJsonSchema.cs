@@ -62,9 +62,9 @@ public static class ReportJsonSchema
 {
     public const string SchemaDescription = """
         {
-          "overview": "一段 80-200 字的中文总结",
-          "highlights": ["3-6 条关键成果"],
-          "projects": [{"name": "项目或主题", "summary": "进展", "durationMinutes": 60}],
+          "overview": "一段 80-200 字的中文总结，可在句末附证据编号如 [E1]",
+          "highlights": ["3-6 条关键成果，每条句末必须附证据编号如 [E1]"],
+          "projects": [{"name": "项目或主题", "summary": "进展，句末必须附证据编号如 [E2]", "durationMinutes": 60}],
           "timeline": [{"time": "HH:mm", "activity": "该时段的主要活动"}]  // 可为空数组
           "standup": {"yesterday": "昨天完成", "today": "今天计划", "blockers": ["阻塞项"]}
         }
