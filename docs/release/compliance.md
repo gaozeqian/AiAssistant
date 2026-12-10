@@ -41,12 +41,13 @@
 | `System.Security.Cryptography.ProtectedData` | 10.0.15 | MIT | Windows DPAPI |
 | `Microsoft.Extensions.AI` | 11.0.1 | MIT | AI 抽象 |
 | `Microsoft.Extensions.AI.Abstractions` | 11.0.1 | MIT | AI 抽象 |
-| `Microsoft.Extensions.DependencyInjection` | 11.0.0 | MIT | DI |
-| `Microsoft.Extensions.DependencyInjection.Abstractions` | 11.0.0 | MIT | DI 抽象 |
-| `Microsoft.Extensions.Hosting` | 11.0.0 | MIT | 宿主生命周期 |
-| `Microsoft.Extensions.Hosting.Abstractions` | 11.0.0 | MIT | 宿主抽象 |
-| `Microsoft.Extensions.Logging.Abstractions` | 11.0.0 | MIT | 日志抽象 |
-| `System.Numerics.Tensors` | 11.0.0 | MIT | 向量运算 |
+| `Microsoft.Extensions.DependencyInjection` | 11.0.1 | MIT | DI |
+| `Microsoft.Extensions.DependencyInjection.Abstractions` | 11.0.1 | MIT | DI 抽象 |
+| `Microsoft.Extensions.Hosting` | 11.0.1 | MIT | 宿主生命周期 |
+| `Microsoft.Extensions.Hosting.Abstractions` | 11.0.1 | MIT | 宿主抽象 |
+| `Microsoft.Extensions.Logging.Abstractions` | 11.0.1 | MIT | 日志抽象 |
+| `System.Numerics.Tensors` | 11.0.1 | MIT | 向量运算 |
+| `System.Text.Json` | 11.0.1 | MIT | JSON 序列化（经 Microsoft.Extensions 传递；11.0.1 修复 GHSA-jhxf-6qff-p2jg） |
 | `org.k2fsa.sherpa.onnx` | 2.0.3 | Apache-2.0 | 语音识别/唤醒/TTS |
 | `Whisper.net` | 1.9.1 | MIT | 可选 ASR |
 | `Whisper.net.Runtime` | 1.9.1 | MIT | Whisper 原生运行时 |
