@@ -39,8 +39,8 @@
 | `SQLite3MC.PCLRaw.bundle` | 2.7.1 | MIT | SQLite 加密 |
 | `HiraokaHyperTools.sqlite-vec` | 0.1.9 | MIT | 向量检索 |
 | `System.Security.Cryptography.ProtectedData` | 10.0.15 | MIT | Windows DPAPI |
-| `Microsoft.Extensions.AI` | 11.0.1 | MIT | AI 抽象 |
-| `Microsoft.Extensions.AI.Abstractions` | 11.0.1 | MIT | AI 抽象 |
+| `Microsoft.Extensions.AI` | 11.1.0 | MIT | AI 抽象 |
+| `Microsoft.Extensions.AI.Abstractions` | 11.1.0 | MIT | AI 抽象 |
 | `Microsoft.Extensions.DependencyInjection` | 11.0.1 | MIT | DI |
 | `Microsoft.Extensions.DependencyInjection.Abstractions` | 11.0.1 | MIT | DI 抽象 |
 | `Microsoft.Extensions.Hosting` | 11.0.1 | MIT | 宿主生命周期 |
