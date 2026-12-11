@@ -507,7 +507,7 @@ public sealed class MultiDaySoakTests : IDisposable
                     return;
                 }
 
-                var directory = ArtifactPaths.Resolve(root, "test-results", "soak");
+                var directory = ArtifactPaths.ResolveFrom(root, "test-results", "soak");
                 Directory.CreateDirectory(directory);
                 await File.WriteAllTextAsync(
                     Path.Combine(directory, $"soak-{report.SimulatedDays}d.md"),

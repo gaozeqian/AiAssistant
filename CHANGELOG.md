@@ -70,6 +70,7 @@
 - 会议摘要清理引用标记后不再残留空的 `[]`：拆分带前缀结论时同时移除完整 `[E#]` / `[E1, E2]` 标记。
 - 删除事件、按日清理与全量清理时同步删除 `vec_events` 派生索引，避免 stale 向量占用 TopK（虚拟表没有外键级联）。
 - 中文检索：≥3 字走 FTS5 trigram；2 字查询因 trigram 限制回退 `LIKE`。新增 `--benchmark-search-100k`，在 10 万条合成事件上分别测量 2 字 LIKE（全部日期/30 天窗口）、3 字 FTS5 与英文关键词的 p50/p95。
+- `--report-range`、`--ask` 等报告命令与 `--benchmark-model` 的默认输出目录恢复为文档约定的 `artifacts/test-results/reports/`、`artifacts/test-results/benchmarks/`：此前实际写入当前工作目录下的 `test-results/artifacts/…`，位置随启动目录变化。
 
 ## [0.1.13] - 2026-12-04
 

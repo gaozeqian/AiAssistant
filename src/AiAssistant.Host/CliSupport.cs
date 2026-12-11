@@ -109,7 +109,7 @@ internal static class CliSupport
     internal static string ResolveOutputDirectory(string[] args, string defaultFolder) =>
         TryGetOption(args, "--output", out var value)
             ? Path.GetFullPath(value)
-            : ArtifactPaths.Resolve("test-results", "reports", defaultFolder);
+            : ArtifactPaths.Resolve("test-results", defaultFolder);
 
     internal static string? ReadSecretFromConsole()
     {

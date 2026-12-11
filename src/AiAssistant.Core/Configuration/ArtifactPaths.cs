@@ -25,29 +25,32 @@ public static class ArtifactPaths
     /// <summary>Absolute path of the artifacts root for the current process.</summary>
     public static string Root => ResolveRoot();
 
+    // 这些属性直接基于 Root 拼接。此前写作 Resolve("bin")，而单参数调用会命中
+    // 「显式基目录」的重载，得到 <当前目录>/bin/artifacts 而不是 <根>/artifacts/bin。
+
     /// <summary>Managed build outputs (<c>dotnet build</c>).</summary>
-    public static string Bin => Resolve("bin");
+    public static string Bin => Path.Combine(Root, "bin");
 
     /// <summary>Intermediate outputs, including the SwiftPM scratch directory.</summary>
-    public static string Obj => Resolve("obj");
+    public static string Obj => Path.Combine(Root, "obj");
 
     /// <summary>Publish output; each RID gets its own folder plus a native dependency manifest.</summary>
-    public static string Publish => Resolve("publish");
+    public static string Publish => Path.Combine(Root, "publish");
 
     /// <summary>Per-format installer assembly area.</summary>
-    public static string Staging => Resolve("staging");
+    public static string Staging => Path.Combine(Root, "staging");
 
     /// <summary>Final distributables for one version.</summary>
-    public static string Dist => Resolve("dist");
+    public static string Dist => Path.Combine(Root, "dist");
 
     /// <summary>External asset cache (model weights and downloads), rebuildable.</summary>
-    public static string Cache => Resolve("cache");
+    public static string Cache => Path.Combine(Root, "cache");
 
     /// <summary>MTP results, coverage, E2E screenshots, benchmarks, soak and golden evidence.</summary>
-    public static string TestResults => Resolve("test-results");
+    public static string TestResults => Path.Combine(Root, "test-results");
 
     /// <summary>Scratch space for tests; callers must clean up after themselves.</summary>
-    public static string Tmp => Resolve("tmp");
+    public static string Tmp => Path.Combine(Root, "tmp");
 
     /// <summary>
     /// Resolves the artifacts root, honouring <see cref="EnvironmentNames.ArtifactsRoot"/>.
@@ -113,9 +116,16 @@ public static class ArtifactPaths
         return Path.Combine([Root, .. segments]);
     }
 
-    /// <summary>Resolves a path under the artifacts root relative to an explicit base directory.</summary>
-    public static string Resolve(string baseDirectory, params string[] segments)
+    /// <summary>
+    /// Resolves a path under the artifacts root that belongs to <paramref name="baseDirectory"/> instead
+    /// of the detected one (tests pass the repository root so the location does not depend on how the
+    /// runner started). The name is deliberately not <c>Resolve</c>: an overload taking a base directory
+    /// first made every single-segment call such as <c>Resolve("tmp")</c> bind to it, which silently
+    /// returned <c>&lt;current directory&gt;/tmp/artifacts</c>.
+    /// </summary>
+    public static string ResolveFrom(string baseDirectory, params string[] segments)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
         if (segments.Length == 0)
         {
             return ResolveRoot(baseDirectory);

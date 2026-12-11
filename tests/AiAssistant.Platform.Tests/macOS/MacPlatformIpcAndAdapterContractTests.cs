@@ -20,7 +20,7 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
     public MacPlatformIpcAndAdapterContractTests()
     {
         // AF_UNIX paths must stay short on every OS; artifacts is already the repo-local test scratch area.
-        _tempRoot = Path.Combine(ArtifactPaths.Resolve(FindRepoRoot(), "tmp", "s3"), Guid.NewGuid().ToString("N")[..6]);
+        _tempRoot = Path.Combine(ArtifactPaths.ResolveFrom(FindRepoRoot(), "tmp", "s3"), Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(_tempRoot);
     }
 

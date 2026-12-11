@@ -24,7 +24,7 @@ public sealed class MacPlatformLiveHelperTests : IDisposable
 
     public MacPlatformLiveHelperTests()
     {
-        _tempRoot = Path.Combine(ArtifactPaths.Resolve(FindRepoRoot(), "tmp", "s7"), Guid.NewGuid().ToString("N")[..6]);
+        _tempRoot = Path.Combine(ArtifactPaths.ResolveFrom(FindRepoRoot(), "tmp", "s7"), Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(_tempRoot);
     }
 
@@ -239,7 +239,7 @@ public sealed class MacPlatformLiveHelperTests : IDisposable
             return Path.GetFullPath(overridePath);
         }
 
-        return ArtifactPaths.Resolve(
+        return ArtifactPaths.ResolveFrom(
             FindRepoRoot(),
             "obj",
             "native",

@@ -30,7 +30,7 @@ public sealed class RealTimeSoakTests : IDisposable
 
     public RealTimeSoakTests()
     {
-        _tempRoot = Path.Combine(ArtifactPaths.Resolve(FindRepoRoot(), "tmp", "soak-real"), Guid.NewGuid().ToString("N"));
+        _tempRoot = Path.Combine(ArtifactPaths.ResolveFrom(FindRepoRoot(), "tmp", "soak-real"), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempRoot);
     }
 
@@ -314,7 +314,7 @@ public sealed class RealTimeSoakTests : IDisposable
 
     private static async Task WriteReportAsync(RealTimeSoakReport report, CancellationToken ct)
     {
-        var directory = ArtifactPaths.Resolve(FindRepoRoot(), "test-results", "soak");
+        var directory = ArtifactPaths.ResolveFrom(FindRepoRoot(), "test-results", "soak");
         Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(
             Path.Combine(directory, $"soak-real-{report.Minutes}m.md"),

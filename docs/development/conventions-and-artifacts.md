@@ -1,6 +1,6 @@
 # 开发规范与产物目录
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：目录职责、产物布局、命名或审计规则变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：目录职责、产物布局、命名或审计规则变化时
 
 本文件合并原 `guides/conventions.md` 与 `guides/artifacts.md`，是目录、产物与命名规范的唯一事实源。
 
@@ -48,6 +48,8 @@ SwiftPM 统一经 `build/native/mac-helper.sh` 使用 `--scratch-path artifacts/
 | `tmp/` | 测试/脚本临时工作区 | 可随时删除 |
 
 `ArtifactPaths` 是唯一解析入口；代码与脚本禁止硬编码 `"artifacts"` 路径（审计 R5）。默认根从 `AppContext.BaseDirectory` 与 CWD 向上探测 `AiAssistant.sln`，避免子目录运行生成嵌套目录；`AIASSISTANT_ARTIFACTS_ROOT` 可整体搬迁。
+
+`ArtifactPaths.Resolve("test-results", "reports")` 的各段始终相对于产物根；需要相对于显式基目录（例如测试自行定位的仓库根）时使用 `ResolveFrom(baseDirectory, ...)`。两者不共用方法名：此前它们是同名重载，`Resolve("tmp")` 这类单段调用会绑定到“基目录”重载，返回 `<当前目录>/tmp/artifacts`。`Bin`、`Tmp`、`TestResults` 等属性同样基于产物根。
 
 ## 4. 发布态命名
 

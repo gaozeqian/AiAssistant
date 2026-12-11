@@ -187,7 +187,7 @@ public sealed class RetrievalQualityTests
                 return;
             }
 
-            var outputDirectory = ArtifactPaths.Resolve(directory.FullName, "test-results", "benchmarks");
+            var outputDirectory = ArtifactPaths.ResolveFrom(directory.FullName, "test-results", "benchmarks");
             Directory.CreateDirectory(outputDirectory);
             await File.WriteAllTextAsync(
                 Path.Combine(outputDirectory, "retrieval-benchmark.md"),
