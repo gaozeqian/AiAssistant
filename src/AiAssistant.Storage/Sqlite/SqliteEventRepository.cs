@@ -272,6 +272,76 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         return results;
     }
 
+    public async Task<CaptureDaySummary> GetCaptureDaySummaryAsync(DateOnly localDate, CancellationToken ct)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        var date = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var apps = new List<CaptureAppSummary>(20);
+        await using (var appCmd = conn.CreateCommand())
+        {
+            appCmd.CommandText = """
+                SELECT e.app_name, COUNT(*),
+                       SUM(CASE WHEN e.content_id IS NOT NULL THEN 1 ELSE 0 END),
+                       MAX(e.occurred_at_utc)
+                FROM events e
+                WHERE e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
+                  AND e.local_date = $date
+                GROUP BY e.app_name COLLATE NOCASE
+                ORDER BY COUNT(*) DESC, MIN(e.app_name)
+                LIMIT 20;
+                """;
+            appCmd.Parameters.AddWithValue("$date", date);
+            await using var reader = await appCmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                apps.Add(new CaptureAppSummary(
+                    reader.GetString(0),
+                    (int)Math.Min(int.MaxValue, reader.GetInt64(1)),
+                    reader.IsDBNull(2) ? 0 : (int)Math.Min(int.MaxValue, reader.GetInt64(2)),
+                    reader.IsDBNull(3)
+                        ? null
+                        : DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)));
+            }
+        }
+
+        var sources = new List<CaptureSourceSummary>();
+        var total = 0;
+        var mediaTotal = 0;
+        DateTimeOffset? last = null;
+        await using (var sourceCmd = conn.CreateCommand())
+        {
+            sourceCmd.CommandText = """
+                SELECT e.source, COUNT(*),
+                       SUM(CASE WHEN e.content_id IS NOT NULL THEN 1 ELSE 0 END),
+                       MAX(e.occurred_at_utc)
+                FROM events e
+                WHERE e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
+                  AND e.local_date = $date
+                GROUP BY e.source
+                ORDER BY e.source;
+                """;
+            sourceCmd.Parameters.AddWithValue("$date", date);
+            await using var reader = await sourceCmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var count = (int)Math.Min(int.MaxValue, reader.GetInt64(1));
+                var media = reader.IsDBNull(2) ? 0 : (int)Math.Min(int.MaxValue, reader.GetInt64(2));
+                total += count;
+                mediaTotal += media;
+                if (!reader.IsDBNull(3))
+                {
+                    var occurred = DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                    last = last is null || occurred > last ? occurred : last;
+                }
+
+                sources.Add(new CaptureSourceSummary((SourceKind)reader.GetInt32(0), count, media));
+            }
+        }
+
+        return new CaptureDaySummary(localDate, total, mediaTotal, last, apps, sources);
+    }
+
     public async IAsyncEnumerable<ActivityEvent> QueryUnindexedAsync(
         int limit,
         [EnumeratorCancellation] CancellationToken ct)

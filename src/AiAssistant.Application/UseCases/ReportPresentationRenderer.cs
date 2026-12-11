@@ -16,7 +16,8 @@ public static class ReportPresentationRenderer
         bool includeTimeline,
         bool includeStats,
         bool includeStandup,
-        IReadOnlyList<DailyActivityStat>? dailyStats = null)
+        IReadOnlyList<DailyActivityStat>? dailyStats = null,
+        ReportAudience audience = ReportAudience.PersonalReview)
     {
         if (string.IsNullOrWhiteSpace(markdown))
         {
@@ -28,7 +29,8 @@ public static class ReportPresentationRenderer
             return RenderStandup(markdown, dailyStats);
         }
 
-        if (includeSummary && includeTimeline && includeStats && includeStandup)
+        if (audience == ReportAudience.PersonalReview &&
+            includeSummary && includeTimeline && includeStats && includeStandup)
         {
             return markdown;
         }
@@ -37,6 +39,11 @@ public static class ReportPresentationRenderer
         var builder = new StringBuilder(document.Title);
         foreach (var section in document.Sections)
         {
+            if (!KeepForAudience(section.Heading, audience))
+            {
+                continue;
+            }
+
             var kind = Classify(section.Heading);
             var keep = kind switch
             {
@@ -58,6 +65,27 @@ public static class ReportPresentationRenderer
 
         return builder.ToString().TrimEnd() + "\n";
     }
+
+    /// <summary>
+    /// Audience filtering is a presentation decision, not a model rewrite. It deliberately keeps
+    /// the canonical Markdown and its [E#] references intact.
+    /// </summary>
+    private static bool KeepForAudience(string heading, ReportAudience audience) => audience switch
+    {
+        ReportAudience.TeamUpdate => !ContainsAny(heading, "时间线", "统计", "应用分布", "站会", "证据"),
+        ReportAudience.ClientProgress => !ContainsAny(
+            heading,
+            "关键成果",
+            "时间线",
+            "统计",
+            "应用分布",
+            "站会",
+            "证据"),
+        _ => true
+    };
+
+    private static bool ContainsAny(string text, params string[] values) =>
+        values.Any(value => text.Contains(value, StringComparison.Ordinal));
 
     private static string RenderStandup(
         string markdown,

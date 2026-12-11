@@ -85,7 +85,7 @@ public sealed class McpProtocolConformanceTests
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .First(line => line.StartsWith("data: ", StringComparison.Ordinal));
         using var document = JsonDocument.Parse(dataLine["data: ".Length..]);
-        Assert.Equal(4, document.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
+        Assert.Equal(6, document.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class McpProtocolConformanceTests
 
         using var document = JsonDocument.Parse(response.Body);
         var tools = document.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-        Assert.Equal(4, tools.Length);
+        Assert.Equal(6, tools.Length);
         foreach (var tool in tools)
         {
             Assert.False(string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()));

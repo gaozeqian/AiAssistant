@@ -11,6 +11,7 @@ internal enum CaptureSampleOutcome
     Persisted,
     SkippedBackfill,
     SkippedBlacklist,
+    SkippedSessionPause,
     CoalescedDuplicate,
     Failed
 }
@@ -47,6 +48,11 @@ internal sealed class CaptureSampleProcessor(
         if (blacklistPolicy.IsExcluded(sample))
         {
             return CaptureSampleOutcome.SkippedBlacklist;
+        }
+
+        if (blacklistPolicy.IsSessionPaused(sample.AppName))
+        {
+            return CaptureSampleOutcome.SkippedSessionPause;
         }
 
         var windowKey = $"{sample.AppName}\u001F{sample.WindowTitle}";
@@ -88,17 +94,22 @@ internal sealed class CaptureSampleProcessor(
             perceptualHash: sample.PerceptualHash,
             metadata: sample.Metadata);
 
+        // The pipeline may replace the screenshot with a masked copy or suppress it entirely when
+        // sensitive content cannot be localized. The original bytes are never a fallback.
+        var mediaBytes = sample.RawMediaBytes;
         if (enrichmentPipeline is not null)
         {
             try
             {
-                domainEvent = await enrichmentPipeline.EnrichAsync(
+                var result = await enrichmentPipeline.EnrichWithMediaAsync(
                     new EventProcessingRequest(
                         domainEvent,
                         sample.RawMediaBytes,
                         Audio: null,
                         NativeWindowHandle: sample.NativeWindowHandle),
                     ct);
+                domainEvent = result.Event;
+                mediaBytes = result.MediaSuppressed ? null : result.ScreenshotPng;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -113,11 +124,14 @@ internal sealed class CaptureSampleProcessor(
             }
         }
 
+        // The pipeline replaced the screenshot (masked) or withheld it. Once persistence finishes,
+        // clear the original plaintext buffer instead of leaving it for the GC.
+        var originalReplaced = !ReferenceEquals(mediaBytes, sample.RawMediaBytes);
         try
         {
             await eventRepository.AppendWithMediaBatchAsync(
             [
-                new EventWithMediaWrite(domainEvent, sample.RawMediaBytes, sample.MediaKind)
+                new EventWithMediaWrite(domainEvent, mediaBytes, sample.MediaKind)
             ], ct);
 
             _lastPersistedPhash = sample.PerceptualHash;
@@ -132,6 +146,13 @@ internal sealed class CaptureSampleProcessor(
                 sample.Source,
                 ex.GetType().Name);
             return CaptureSampleOutcome.Failed;
+        }
+        finally
+        {
+            if (originalReplaced && sample.RawMediaBytes is { Length: > 0 } original)
+            {
+                Array.Clear(original);
+            }
         }
     }
 }

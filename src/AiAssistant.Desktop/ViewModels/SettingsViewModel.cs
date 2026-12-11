@@ -36,12 +36,21 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
         IUserPreferencesAdmin? userPreferences = null,
         IPublicCloudConsentAdmin? publicCloudConsent = null,
         IModelConnectionTester? connectionTester = null,
-        IVectorRebuildProgressSource? vectorRebuildProgress = null)
+        IVectorRebuildProgressSource? vectorRebuildProgress = null,
+        ILocalModelAdvisor? localModelAdvisor = null,
+        IProjectRepository? projectRepository = null,
+        ICalendarSyncService? calendarSync = null,
+        ICalendarCredentialAdmin? calendarCredentials = null)
     {
         _mcp = mcp;
         _userPreferences = userPreferences;
         _vectorRebuild = vectorRebuildProgress;
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent, connectionTester);
+        ModelAdvisor = new LocalModelAdvisorViewModel(localModelAdvisor, ModelConfig);
+        Projects = new ProjectSettingsViewModel(projectRepository);
+        _ = Projects.InitializeAsync();
+        Calendar = new CalendarSettingsViewModel(userPreferences, calendarSync, calendarCredentials);
+        _ = Calendar.InitializeAsync();
         ReopenOnboardingCommand = new RelayCommand(() => OnboardingRequested?.Invoke(this, EventArgs.Empty));
         RevealMcpTokenCommand = new AsyncRelayCommand(RevealMcpTokenAsync);
         RotateMcpTokenCommand = new AsyncRelayCommand(RotateMcpTokenAsync);
@@ -76,6 +85,15 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
 
     /// <summary>Model endpoint form, write-only secrets and the public-cloud consent flow.</summary>
     public ModelConfigurationEditorViewModel ModelConfig { get; }
+
+    /// <summary>Read-only discovery of local runtimes; fills the form but never saves it.</summary>
+    public LocalModelAdvisorViewModel ModelAdvisor { get; }
+
+    /// <summary>Project taxonomy and deterministic rules used by report attribution.</summary>
+    public ProjectSettingsViewModel Projects { get; }
+
+    /// <summary>Read-only calendar source used as report context (never uploaded).</summary>
+    public CalendarSettingsViewModel Calendar { get; }
 
     /// <summary>Latest vector-rebuild stage, shown next to the model configuration card.</summary>
     public string VectorRebuildStatus

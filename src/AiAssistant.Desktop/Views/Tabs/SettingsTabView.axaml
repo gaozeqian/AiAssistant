@@ -70,6 +70,42 @@
           <TextBlock Text="对话模型必填，向量模型可选；可先测试连接再保存。保存后应用会自动重启并显示窗口。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
 
+          <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}">
+            <StackPanel Spacing="{DynamicResource SpacingXs}">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="本机运行时检测" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="secondary" Content="检测"
+                        Command="{Binding ModelAdvisor.DetectRuntimeCommand}"
+                        IsEnabled="{Binding !ModelAdvisor.IsDetecting}"
+                        automation:AutomationProperties.Name="检测本机模型运行时" />
+              </Grid>
+              <TextBlock Text="{Binding ModelAdvisor.HardwareText}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                         IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+              <TextBlock Text="{Binding ModelAdvisor.AdviceText}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                         IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+              <ItemsControl ItemsSource="{Binding ModelAdvisor.Runtimes}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:LocalRuntimeRow">
+                    <StackPanel Spacing="2" Margin="0,2">
+                      <TextBlock Text="{Binding Name}" FontSize="{DynamicResource FontSizeBody}" />
+                      <TextBlock Text="{Binding ModelSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                                 Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Classes="secondary" Content="{Binding ModelAdvisor.RecommendedButtonText}"
+                      Command="{Binding ModelAdvisor.UseRecommendedCommand}"
+                      IsEnabled="{Binding ModelAdvisor.CanUseRecommended}" HorizontalAlignment="Left"
+                      automation:AutomationProperties.Name="用推荐的本机模型填入表单" />
+              <TextBlock Text="{Binding ModelAdvisor.StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+            </StackPanel>
+          </Border>
+
           <TextBlock Text="对话模型" FontWeight="SemiBold" />
           <!-- 预设只填来源与常用地址，模型名始终为空：安装后不带任何默认模型。 -->
           <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}">
@@ -198,23 +234,178 @@
       </Border>
 
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+              Padding="{DynamicResource SpaceLg}" IsVisible="{Binding Projects.HasRepository}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}"
+                    DataContext="{Binding Projects}" x:DataType="vm:ProjectSettingsViewModel">
+          <TextBlock Text="项目与归因" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="项目规则把窗口标题、应用名、浏览器 Host/路径或文件名映射到项目；日报里的“项目进展”优先使用这些规则。规则只影响报告，不改写原始活动。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+            <TextBox Text="{Binding NewProjectName, Mode=TwoWay}" PlaceholderText="新项目名，例如 AiAssistant"
+                     automation:AutomationProperties.Name="新项目名" />
+            <Button Grid.Column="1" Classes="secondary" Content="创建项目" Command="{Binding AddProjectCommand}"
+                    automation:AutomationProperties.Name="创建项目" />
+          </Grid>
+          <TextBox Text="{Binding NewProjectDescription, Mode=TwoWay}" PlaceholderText="项目描述（可选）"
+                   automation:AutomationProperties.Name="新项目描述" />
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+            <ComboBox ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject}"
+                      HorizontalAlignment="Stretch" automation:AutomationProperties.Name="项目列表">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProjectRow">
+                  <TextBlock Text="{Binding DisplayText}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="1" Classes="secondary" Content="刷新" Command="{Binding RefreshCommand}"
+                    automation:AutomationProperties.Name="刷新项目与规则" />
+          </Grid>
+
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasSelectedProject}">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingSm}">
+              <TextBox Text="{Binding ProjectName, Mode=TwoWay}" PlaceholderText="项目名"
+                       automation:AutomationProperties.Name="编辑项目名" />
+              <TextBox Grid.Column="1" Text="{Binding ProjectDescription, Mode=TwoWay}" PlaceholderText="描述"
+                       automation:AutomationProperties.Name="编辑项目描述" />
+            </Grid>
+            <CheckBox Content="归档项目（不参与新规则匹配）" IsChecked="{Binding ProjectArchived, Mode=TwoWay}"
+                      automation:AutomationProperties.Name="归档项目" />
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+              <Button Classes="secondary" Content="保存项目" Command="{Binding SaveProjectCommand}"
+                      automation:AutomationProperties.Name="保存项目" />
+              <Button Classes="secondary" Content="删除项目" Command="{Binding DeleteProjectCommand}"
+                      automation:AutomationProperties.Name="删除项目" />
+            </StackPanel>
+
+            <TextBlock Text="规则" FontWeight="SemiBold" Margin="0,8,0,0" />
+            <ListBox ItemsSource="{Binding Rules}" SelectedItem="{Binding SelectedRule}" MaxHeight="150"
+                     Background="Transparent" BorderThickness="0"
+                     automation:AutomationProperties.Name="项目规则列表">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProjectRuleRow">
+                  <TextBlock Text="{Binding DisplayText}" Padding="4,3" TextWrapping="Wrap" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="{DynamicResource SpacingSm}">
+              <ComboBox ItemsSource="{Binding FieldOptions}" SelectedItem="{Binding RuleField}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="规则字段">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ProjectRuleFieldOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <ComboBox Grid.Column="1" ItemsSource="{Binding MatchOptions}" SelectedItem="{Binding RuleMatch}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="规则匹配方式">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ProjectRuleMatchOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <NumericUpDown Grid.Column="2" Value="{Binding RulePriority, Mode=TwoWay}" Minimum="0" Maximum="10000"
+                             Increment="10" FormatString="0" VerticalAlignment="Center"
+                             automation:AutomationProperties.Name="规则优先级" />
+            </Grid>
+            <TextBox Text="{Binding RulePattern, Mode=TwoWay}" PlaceholderText="规则内容，例如 AiAssistant 或 github\\.com"
+                     automation:AutomationProperties.Name="规则内容" />
+            <CheckBox Content="启用此规则" IsChecked="{Binding RuleEnabled, Mode=TwoWay}"
+                      automation:AutomationProperties.Name="启用规则" />
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+              <Button Classes="secondary" Content="新增规则" Command="{Binding AddRuleCommand}"
+                      automation:AutomationProperties.Name="新增项目规则" />
+              <Button Classes="secondary" Content="保存规则" Command="{Binding SaveRuleCommand}"
+                      automation:AutomationProperties.Name="保存项目规则" />
+              <Button Classes="secondary" Content="删除规则" Command="{Binding DeleteRuleCommand}"
+                      automation:AutomationProperties.Name="删除项目规则" />
+            </StackPanel>
+          </StackPanel>
+
+          <TextBlock Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasStatus}" />
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
+              Padding="{DynamicResource SpaceLg}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}"
+                    DataContext="{Binding Calendar}" x:DataType="vm:CalendarSettingsViewModel">
+          <TextBlock Text="日历（只读）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="把会议与计划作为日报/周报的背景。只读查询本地 .ics 或 HTTPS CalDAV，不上传任何活动数据；日历标题进入报告时遵循当前模型档位与公网授权。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <ComboBox ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SelectedSource}"
+                    HorizontalAlignment="Stretch" automation:AutomationProperties.Name="日历来源">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:CalendarSourceOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}"
+                IsVisible="{Binding IsIcsSource}">
+            <TextBox Text="{Binding IcsPath, Mode=TwoWay}" PlaceholderText="选择或填写 .ics 文件路径"
+                     automation:AutomationProperties.Name=".ics 日历文件路径" />
+            <Button Grid.Column="1" Classes="secondary" Content="选择…" Command="{Binding BrowseIcsCommand}"
+                    automation:AutomationProperties.Name="选择 .ics 日历文件" />
+          </Grid>
+
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding IsCalDavSource}">
+            <TextBox Text="{Binding CalDavUrl, Mode=TwoWay}" PlaceholderText="https://caldav.example.com/calendars/user/"
+                     automation:AutomationProperties.Name="CalDAV 地址" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingSm}">
+              <TextBox Text="{Binding CalDavUserName, Mode=TwoWay}" PlaceholderText="用户名"
+                       automation:AutomationProperties.Name="CalDAV 用户名" />
+              <TextBox Grid.Column="1" Text="{Binding CalDavPassword, Mode=TwoWay}" PasswordChar="*"
+                       PlaceholderText="密码（只写，不回显）"
+                       automation:AutomationProperties.Name="CalDAV 密码" />
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+              <TextBlock Text="{Binding PasswordStatusText}" VerticalAlignment="Center"
+                         FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+              <Button Classes="secondary" Content="删除已保存密码" Command="{Binding ClearPasswordCommand}"
+                      automation:AutomationProperties.Name="删除 CalDAV 密码" />
+            </StackPanel>
+          </StackPanel>
+
+          <WrapPanel>
+            <Button Classes="primary" Content="保存日历设置" Command="{Binding SaveCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="保存日历设置" />
+            <Button Classes="secondary" Content="立即同步" Command="{Binding SyncCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="立即同步日历" />
+          </WrapPanel>
+          <TextBlock Text="{Binding SyncStatusText}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                     Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasStatus}" />
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}"
               Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="本机数据地图" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="下列内容默认只在本机产生与保存；只有模型请求和本地 MCP 会离开当前进程边界。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
             <TextBlock Text="活动事件（应用、窗口标题、提取文本）" TextWrapping="Wrap" />
             <TextBlock Grid.Column="1" Text="加密 SQLite · 仅本机" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Grid.Row="1" Text="截图与会议音频" />
             <TextBlock Grid.Row="1" Grid.Column="1" Text="AES-GCM 加密媒体 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Grid.Row="2" Text="日报、周报与导出文件" />
             <TextBlock Grid.Row="2" Grid.Column="1" Text="本地文件 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
-            <TextBlock Grid.Row="3" Text="模型请求（日报、问答、向量索引）" TextWrapping="Wrap" />
-            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ModelConfig.DataMapModelDestinationText}"
+            <TextBlock Grid.Row="3" Text="日历日程与 CalDAV 凭据" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="加密 SQLite / AES-GCM · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="4" Text="模型请求（日报、问答、向量索引）" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ModelConfig.DataMapModelDestinationText}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-            <TextBlock Grid.Row="4" Text="本地 MCP 与浏览器标签写入" TextWrapping="Wrap" />
-            <TextBlock Grid.Row="4" Grid.Column="1" Text="127.0.0.1 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="5" Text="本地 MCP 与浏览器标签写入" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="5" Grid.Column="1" Text="127.0.0.1 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
           </Grid>
         </StackPanel>
       </Border>
@@ -289,7 +480,7 @@
             <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                        Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
           </StackPanel>
-          <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report 四个只读工具；无写工具，强制 loopback 与本地令牌。"
+          <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report、project_summary、report_evidence 六个只读工具；无写工具，强制 loopback 与本地令牌。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <TextBox Text="{Binding McpTokenText}" IsReadOnly="True" FontFamily="{DynamicResource FontFamilyMono}"
                    FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"

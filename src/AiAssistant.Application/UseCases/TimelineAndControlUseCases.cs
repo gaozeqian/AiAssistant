@@ -333,6 +333,7 @@ public sealed class CaptureControlUseCase(
 {
     public bool IsPaused => coordinator.IsPaused;
     public IReadOnlyList<string> BlacklistedPatterns => coordinator.BlacklistedPatterns;
+    public IReadOnlyList<string> SessionPausedApps => coordinator.SessionPausedApps;
     public event EventHandler<CapturePipelineMetrics>? MetricsUpdated
     {
         add => coordinator.MetricsUpdated += value;
@@ -355,6 +356,9 @@ public sealed class CaptureControlUseCase(
     public Task UpdateBlacklistAsync(IReadOnlyList<string> patterns, CancellationToken ct = default) =>
         coordinator.SetBlacklistedPatternsAsync(patterns, ct);
 
+    public Task SetSessionPausedAppsAsync(IReadOnlyList<string> appNames, CancellationToken ct = default) =>
+        coordinator.SetSessionPausedAppsAsync(appNames, ct);
+
     public Task CaptureSnapshotNowAsync(CancellationToken ct = default) =>
         coordinator.CaptureImmediateSnapshotAsync(ct);
 
@@ -362,6 +366,13 @@ public sealed class CaptureControlUseCase(
     public Task<bool> IsAutoStartEnabledAsync(CancellationToken ct = default) => autoStartService.IsEnabledAsync(ct);
     public Task SetAutoStartEnabledAsync(bool enabled, CancellationToken ct = default) => autoStartService.SetEnabledAsync(enabled, ct);
 }
+
+/// <summary>Local first-run funnel facts; timestamps only, never wizard content.</summary>
+public sealed record OnboardingFunnelSummary(
+    DateTimeOffset? StartedAtUtc,
+    DateTimeOffset? CompletedAtUtc,
+    DateTimeOffset? FirstReportGeneratedAtUtc,
+    TimeSpan? TimeToFirstReport);
 
 public sealed record SystemDiagnosticsSnapshot(
     string PlatformName,
@@ -374,7 +385,8 @@ public sealed record SystemDiagnosticsSnapshot(
     ModelCapabilitySnapshot? ModelCapability = null,
     IReadOnlyList<ModelAuditEntry>? ModelAudit = null,
     IReadOnlyList<ModelEndpointCapability>? ModelEndpoints = null,
-    bool ModelProbePending = false);
+    bool ModelProbePending = false,
+    OnboardingFunnelSummary? OnboardingFunnel = null);
 
 public sealed record DiagnosticExport(
     string MarkdownPath,
@@ -394,7 +406,9 @@ public sealed class DiagnosticsUseCase(
     IModelAuditSink? modelAuditSink = null,
     IModelCapabilityProber? modelCapabilityProber = null,
     IClock? clock = null,
-    IReportDocumentRenderer? documentRenderer = null)
+    IReportDocumentRenderer? documentRenderer = null,
+    IUserPreferencesAdmin? preferencesAdmin = null,
+    IReportRepository? reportRepository = null)
 {
     private static readonly JsonSerializerOptions PreviewJsonOptions = new()
     {
@@ -445,6 +459,22 @@ public sealed class DiagnosticsUseCase(
             }
         }
 
+        OnboardingFunnelSummary? funnel = null;
+        var startedAt = preferencesAdmin?.Current.OnboardingStartedAtUtc;
+        var completedAt = preferencesAdmin?.Current.OnboardingCompletedAtUtc;
+        var firstReportAt = reportRepository is null
+            ? null
+            : await reportRepository.GetFirstGeneratedAtUtcAsync(ct);
+        if (startedAt is not null || completedAt is not null || firstReportAt is not null)
+        {
+            var timeToFirstReport = startedAt is { } start &&
+                                    firstReportAt is { } first &&
+                                    first >= start
+                ? first - start
+                : (TimeSpan?)null;
+            funnel = new OnboardingFunnelSummary(startedAt, completedAt, firstReportAt, timeToFirstReport);
+        }
+
         return new SystemDiagnosticsSnapshot(
             capabilityProvider.PlatformName,
             dbHealth,
@@ -456,7 +486,8 @@ public sealed class DiagnosticsUseCase(
             modelCapability,
             modelAuditSink?.GetRecent(20),
             modelEndpoints,
-            modelProbePending);
+            modelProbePending,
+            funnel);
     }
 
     /// <summary>

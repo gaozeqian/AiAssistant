@@ -24,6 +24,49 @@ public sealed class PrivacyBlacklistPolicy
     ];
 
     private string[] _customPatterns = [];
+    private string[] _sessionPausedApps = [];
+    private readonly Lock _sessionPauseSync = new();
+
+    public IReadOnlyList<string> GetSessionPausedApps()
+    {
+        lock (_sessionPauseSync)
+        {
+            return _sessionPausedApps;
+        }
+    }
+
+    /// <summary>
+    /// Session-only exclusions. They are deliberately not persisted: a restart must return the app to
+    /// normal capture, while the persistent blacklist remains the explicit "exclude" action.
+    /// </summary>
+    public void UpdateSessionPausedApps(IEnumerable<string> appNames)
+    {
+        var normalized = appNames
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        lock (_sessionPauseSync)
+        {
+            _sessionPausedApps = normalized;
+        }
+    }
+
+    public bool IsSessionPaused(string? appName)
+    {
+        if (string.IsNullOrWhiteSpace(appName))
+        {
+            return false;
+        }
+
+        string[] paused;
+        lock (_sessionPauseSync)
+        {
+            paused = _sessionPausedApps;
+        }
+
+        return paused.Any(name => string.Equals(name, appName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
 
     public IReadOnlyList<string> GetEffectivePatterns() =>
         DefaultPatterns.Concat(_customPatterns)

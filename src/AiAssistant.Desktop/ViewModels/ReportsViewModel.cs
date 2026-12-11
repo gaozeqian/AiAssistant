@@ -74,6 +74,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _categoryOverridesText = string.Empty;
     private string _categoryOverridesStatusMessage = string.Empty;
     private ReportTemplateOption _selectedTemplate;
+    private ReportAudienceOption _selectedAudience;
     private bool _includeSummary = true;
     private bool _includeTimeline = true;
     private bool _includeStats = true;
@@ -87,6 +88,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _weeklyScheduleStatus = string.Empty;
     private double _progressPulseValue;
     private bool _isGenerating;
+    private string _reviewNote = string.Empty;
+    private string _reviewStatusMessage = string.Empty;
+    private bool _isReviewSaving;
 
     public ReportsViewModel(
         ReportUseCase reports,
@@ -116,6 +120,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         _selectedTemplate = TemplateOptions.FirstOrDefault(option =>
                                 option.Kind == (saved?.ReportTemplate ?? ReportTemplateKind.Daily))
                             ?? TemplateOptions[0];
+        _selectedAudience = AudienceOptions.FirstOrDefault(option =>
+                                option.Kind == (saved?.ReportAudience ?? ReportAudience.PersonalReview))
+                            ?? AudienceOptions[0];
         _includeSummary = saved?.ReportIncludeSummary ?? true;
         _includeTimeline = saved?.ReportIncludeTimeline ?? true;
         _includeStats = saved?.ReportIncludeStats ?? true;
@@ -143,6 +150,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
         ToggleDiffCommand = new RelayCommand(ToggleDiff, () => CanCompareVersions);
         SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
+        ConfirmReportCommand = new AsyncRelayCommand(ConfirmReportAsync, () => CanConfirm);
+        ReopenReportCommand = new AsyncRelayCommand(ReopenReportAsync, () => CanReopen);
+        SaveReviewNoteCommand = new AsyncRelayCommand(SaveReviewNoteAsync, () => CanEditReviewNote);
         OpenInsightTimelineCommand = new RelayCommand<WeeklyInsightItem?>(item =>
         {
             if (item is not null)
@@ -301,6 +311,12 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public IRelayCommand ToggleDiffCommand { get; }
 
     public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
+
+    public IAsyncRelayCommand ConfirmReportCommand { get; }
+
+    public IAsyncRelayCommand ReopenReportCommand { get; }
+
+    public IAsyncRelayCommand SaveReviewNoteCommand { get; }
 
     public IRelayCommand<WeeklyInsightItem?> OpenInsightTimelineCommand { get; }
 
@@ -560,6 +576,32 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         new(ReportTemplateKind.Standup, "站会")
     ];
 
+    /// <summary>三种输出对象只改变呈现层，不重写已存 Markdown。</summary>
+    public IReadOnlyList<ReportAudienceOption> AudienceOptions { get; } =
+    [
+        new(ReportAudience.PersonalReview, "个人复盘"),
+        new(ReportAudience.TeamUpdate, "团队同步"),
+        new(ReportAudience.ClientProgress, "客户进展")
+    ];
+
+    public ReportAudienceOption SelectedAudience
+    {
+        get => _selectedAudience;
+        set
+        {
+            if (value is null || !SetProperty(ref _selectedAudience, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsClientProgressAudience));
+            RefreshPresentation();
+            PersistAudience();
+        }
+    }
+
+    public bool IsClientProgressAudience => SelectedAudience.Kind == ReportAudience.ClientProgress;
+
     public ReportTemplateOption SelectedTemplate
     {
         get => _selectedTemplate;
@@ -781,6 +823,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 Markdown = RenderPresentation(_dailyCanonicalMarkdown);
                 StandupText = value is null ? "尚无站会数据" : FormatStandup(value.Report.StatsJson);
                 LoadReportEvidence(value?.Report);
+                ReviewNote = value?.Report.ReviewNote ?? string.Empty;
                 if (_isDiffVisible && value is not null)
                 {
                     DiffRightVersion = value;
@@ -789,9 +832,71 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(HasReport));
                 OnPropertyChanged(nameof(VersionText));
                 OnPropertyChanged(nameof(CanExport));
+                NotifyReviewStateChanged();
             }
         }
     }
+
+    public string ReviewNote
+    {
+        get => _reviewNote;
+        set
+        {
+            if (SetProperty(ref _reviewNote, value))
+            {
+                OnPropertyChanged(nameof(HasReviewNote));
+            }
+        }
+    }
+
+    public bool HasReviewNote => !string.IsNullOrWhiteSpace(ReviewNote);
+
+    public string ReviewStateText => SelectedVersion?.Report.ReviewState switch
+    {
+        ReportReviewState.Confirmed => "已确认",
+        ReportReviewState.Draft => "草稿",
+        _ => "未标记"
+    };
+
+    public bool IsConfirmed => SelectedVersion?.Report.ReviewState == ReportReviewState.Confirmed;
+
+    public bool HasSelectedReport => SelectedVersion is not null;
+
+    public bool CanConfirm => SelectedVersion is not null &&
+                              SelectedVersion.Report.ReviewState != ReportReviewState.Confirmed &&
+                              !IsReviewSaving;
+
+    public bool CanReopen => SelectedVersion is not null &&
+                             SelectedVersion.Report.ReviewState == ReportReviewState.Confirmed &&
+                             !IsReviewSaving;
+
+    public bool CanEditReviewNote => SelectedVersion is not null && !IsReviewSaving;
+
+    public bool IsReviewSaving
+    {
+        get => _isReviewSaving;
+        private set
+        {
+            if (SetProperty(ref _isReviewSaving, value))
+            {
+                NotifyReviewStateChanged();
+            }
+        }
+    }
+
+    public string ReviewStatusMessage
+    {
+        get => _reviewStatusMessage;
+        private set
+        {
+            if (SetProperty(ref _reviewStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasReviewStatus));
+            }
+        }
+    }
+
+    public bool HasReviewStatus => !string.IsNullOrEmpty(ReviewStatusMessage);
 
     public string Markdown
     {
@@ -1041,10 +1146,23 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
         try
         {
-            var report = SelectedVersion.Report with
+            var exportMarkdown = string.IsNullOrWhiteSpace(Markdown)
+                ? SelectedVersion.Report.Markdown
+                : Markdown;
+            if (SelectedVersion.Report.ReviewState == ReportReviewState.Confirmed)
             {
-                Markdown = string.IsNullOrWhiteSpace(Markdown) ? SelectedVersion.Report.Markdown : Markdown
-            };
+                var confirmedAt = SelectedVersion.Report.ConfirmedAtUtc?
+                                      .ToLocalTime()
+                                      .ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)
+                                  ?? "未知时间";
+                var note = string.IsNullOrWhiteSpace(SelectedVersion.Report.ReviewNote)
+                    ? string.Empty
+                    : $" · 备注：{SelectedVersion.Report.ReviewNote}";
+                exportMarkdown = exportMarkdown.TrimEnd() +
+                                 $"\n\n---\n\n**审阅状态**：已确认 · {confirmedAt}{note}\n";
+            }
+
+            var report = SelectedVersion.Report with { Markdown = exportMarkdown };
             string path;
             string successMessage;
             if (SaveFilePicker is not null)
@@ -1285,7 +1403,8 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             IncludeTimeline,
             IncludeStats,
             IncludeStandup,
-            dailyStats);
+            dailyStats,
+            SelectedAudience.Kind);
 
     private static string FormatCategoryOverrides(IReadOnlyDictionary<string, string>? overrides)
     {
@@ -1350,6 +1469,147 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
         {
             CategoryOverridesStatusMessage = "分类覆盖保存失败，请检查本地存储权限。";
+        }
+    }
+
+    private void NotifyReviewStateChanged()
+    {
+        OnPropertyChanged(nameof(ReviewStateText));
+        OnPropertyChanged(nameof(IsConfirmed));
+        OnPropertyChanged(nameof(HasSelectedReport));
+        OnPropertyChanged(nameof(CanConfirm));
+        OnPropertyChanged(nameof(CanReopen));
+        OnPropertyChanged(nameof(CanEditReviewNote));
+        ConfirmReportCommand.NotifyCanExecuteChanged();
+        ReopenReportCommand.NotifyCanExecuteChanged();
+        SaveReviewNoteCommand.NotifyCanExecuteChanged();
+    }
+
+    private async Task ConfirmReportAsync()
+    {
+        if (SelectedVersion is null || IsReviewSaving)
+        {
+            return;
+        }
+
+        var reportId = SelectedVersion.Report.Id;
+        IsReviewSaving = true;
+        ReviewStatusMessage = "正在确认…";
+        try
+        {
+            if (!await _reports.ConfirmAsync(reportId, ReviewNote, CancellationToken.None))
+            {
+                ReviewStatusMessage = "确认未保存：该版本可能已被清理，请刷新后重试。";
+                return;
+            }
+
+            await ReloadVersionsAndSelectAsync(reportId);
+            ReviewStatusMessage = "已确认定稿；后续生成的新版本仍从草稿开始。";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ReviewStatusMessage = "确认失败，请检查本地存储权限。";
+        }
+        finally
+        {
+            IsReviewSaving = false;
+        }
+    }
+
+    private async Task ReopenReportAsync()
+    {
+        if (SelectedVersion is null || IsReviewSaving)
+        {
+            return;
+        }
+
+        var reportId = SelectedVersion.Report.Id;
+        IsReviewSaving = true;
+        ReviewStatusMessage = "正在退回草稿…";
+        try
+        {
+            if (!await _reports.ReopenAsync(reportId, CancellationToken.None))
+            {
+                ReviewStatusMessage = "退回未保存：该版本可能已被清理，请刷新后重试。";
+                return;
+            }
+
+            await ReloadVersionsAndSelectAsync(reportId);
+            ReviewStatusMessage = "已退回草稿；原始正文与证据保持不变。";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ReviewStatusMessage = "退回失败，请检查本地存储权限。";
+        }
+        finally
+        {
+            IsReviewSaving = false;
+        }
+    }
+
+    private async Task SaveReviewNoteAsync()
+    {
+        if (SelectedVersion is null || IsReviewSaving)
+        {
+            return;
+        }
+
+        var reportId = SelectedVersion.Report.Id;
+        IsReviewSaving = true;
+        ReviewStatusMessage = "正在保存备注…";
+        try
+        {
+            if (!await _reports.SetReviewNoteAsync(reportId, ReviewNote, CancellationToken.None))
+            {
+                ReviewStatusMessage = "备注未保存：该版本可能已被清理，请刷新后重试。";
+                return;
+            }
+
+            await ReloadVersionsAndSelectAsync(reportId);
+            ReviewStatusMessage = "人工备注已保存。";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ReviewStatusMessage = "备注保存失败，请检查本地存储权限。";
+        }
+        finally
+        {
+            IsReviewSaving = false;
+        }
+    }
+
+    private async Task ReloadVersionsAndSelectAsync(string reportId)
+    {
+        if (SelectedDate is null)
+        {
+            return;
+        }
+
+        var date = DateOnly.FromDateTime(SelectedDate.Value.Date);
+        await LoadVersionsAsync(date);
+        SelectedVersion = Versions.FirstOrDefault(item => item.Report.Id == reportId) ?? Versions.FirstOrDefault();
+    }
+
+    private void PersistAudience()
+    {
+        if (_preferences is null)
+        {
+            return;
+        }
+
+        _ = PersistAudienceAsync();
+    }
+
+    private async Task PersistAudienceAsync()
+    {
+        try
+        {
+            await _preferences!.SetReportAudienceAsync(SelectedAudience.Kind, CancellationToken.None);
+            TemplateStatusMessage = "输出对象已保存";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            TemplateStatusMessage = "输出对象保存失败；本次运行仍会生效。";
         }
     }
 
@@ -2146,7 +2406,14 @@ public sealed class ReportVersionItem
 
     public DailyReport Report { get; }
 
-    public string DisplayText => $"v{Report.Version} · {Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm} · {Report.TriggerSource switch
+    public string ReviewStateText => Report.ReviewState switch
+    {
+        ReportReviewState.Confirmed => "已确认",
+        ReportReviewState.Draft => "草稿",
+        _ => "未标记"
+    };
+
+    public string DisplayText => $"v{Report.Version} · {ReviewStateText} · {Report.GeneratedAtUtc.ToLocalTime():MM-dd HH:mm} · {Report.TriggerSource switch
     {
         ReportTriggerSource.Manual => "手动",
         ReportTriggerSource.StartupCatchUp => "启动补偿",
@@ -2374,6 +2641,9 @@ public sealed class ReportEvidenceLinkItem
 
 /// <summary>内置报告模板选项（日报 / 周报 / 站会）。</summary>
 public sealed record ReportTemplateOption(ReportTemplateKind Kind, string Label);
+
+/// <summary>输出对象选项；只影响呈现，不改变已存正文。</summary>
+public sealed record ReportAudienceOption(ReportAudience Kind, string Label);
 
 /// <summary>星期选项：自动周报的"周几"下拉框。</summary>
 public sealed record WeekdayOption(DayOfWeek Day, string Label)

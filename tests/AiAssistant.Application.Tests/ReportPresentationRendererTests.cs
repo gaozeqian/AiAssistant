@@ -120,4 +120,96 @@ public sealed class ReportPresentationRendererTests
         Assert.Contains("该版本没有站会内容", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain("## 总结", rendered, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TeamUpdateAudience_KeepsSummaryAndActions_HidesInternalSections()
+    {
+        var rendered = ReportPresentationRenderer.Render(
+            FullMarkdown,
+            ReportTemplateKind.Daily,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            dailyStats: null,
+            ReportAudience.TeamUpdate);
+
+        Assert.Contains("## 概览", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 关键成果", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 项目进展", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 下一步", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 时间线", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 每日统计", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 站会视图", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 证据", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClientProgressAudience_AlsoHidesHighlightsButKeepsProjectsAndActions()
+    {
+        var rendered = ReportPresentationRenderer.Render(
+            FullMarkdown,
+            ReportTemplateKind.Daily,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            dailyStats: null,
+            ReportAudience.ClientProgress);
+
+        Assert.Contains("## 概览", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 项目进展", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 下一步", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 关键成果", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 时间线", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 证据", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PersonalReviewAudience_IsTheExistingCanonicalOutput()
+    {
+        var rendered = ReportPresentationRenderer.Render(
+            Markdown,
+            ReportTemplateKind.Daily,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            dailyStats: null,
+            ReportAudience.PersonalReview);
+
+        Assert.Equal(Markdown, rendered);
+    }
+
+    private const string FullMarkdown = """
+        # 2026年12月09日 活动日报
+
+        ## 概览
+        完成了迁移方案。
+
+        ## 关键成果
+        - 完成迁移
+
+        ## 项目进展
+        | 项目 | 进展 |
+        |---|---|
+        | 迁移 | 完成 |
+
+        ## 下一步
+        - 评审
+
+        ## 时间线
+        - `09:00` Rider
+
+        ## 每日统计
+        | 日期 | 事件数 |
+        |---|---|
+        | 2026-12-09 | 12 |
+
+        ## 站会视图
+        - **昨天完成**：迁移方案
+
+        ## 证据
+        - [E1] 09:00 Rider
+        """;
 }

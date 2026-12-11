@@ -46,6 +46,26 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
     /// <summary>Returns recognized text or null when OCR is unavailable or finds nothing.</summary>
     public async Task<string?> RecognizeAsync(ImageFrameBuffer frame, CancellationToken ct)
     {
+        var lines = await RecognizeLinesOrNullAsync(frame, ct);
+        if (lines is null || lines.Count == 0)
+        {
+            return null;
+        }
+
+        var joined = string.Join('\n', lines.Select(line => line.Text));
+        return joined.Length <= _options.MaxTextLength ? joined : joined[.._options.MaxTextLength];
+    }
+
+    /// <summary>Recognizes text with original-image pixel boxes; empty when OCR is unavailable.</summary>
+    public async Task<IReadOnlyList<OcrTextLine>> RecognizeLinesAsync(
+        ImageFrameBuffer frame,
+        CancellationToken ct) =>
+        await RecognizeLinesOrNullAsync(frame, ct) ?? [];
+
+    private async Task<IReadOnlyList<OcrTextLine>?> RecognizeLinesOrNullAsync(
+        ImageFrameBuffer frame,
+        CancellationToken ct)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_options.HasAssets || !RapidOcrImage.TryCreate(frame, out var image) || image is null)
         {
@@ -55,9 +75,9 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
         await _gate.WaitAsync(ct);
         try
         {
-            var text = await Task.Run(() => RecognizeCore(image, ct), ct);
+            var lines = await Task.Run(() => RecognizeCore(image, ct), ct);
             _errorType = null;
-            return string.IsNullOrWhiteSpace(text) ? null : text;
+            return lines;
         }
         catch (OperationCanceledException)
         {
@@ -90,7 +110,7 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
         _gate.Dispose();
     }
 
-    private string RecognizeCore(RapidOcrImage image, CancellationToken ct)
+    private List<OcrTextLine> RecognizeCore(RapidOcrImage image, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var detection = GetDetectionSession();
@@ -121,12 +141,12 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
 
         if (boxes.Count == 0)
         {
-            return string.Empty;
+            return [];
         }
 
         var dictionary = GetDictionary();
         var recognition = GetRecognitionSession();
-        var lines = new List<string>();
+        var lines = new List<OcrTextLine>();
         foreach (var box in boxes.Take(MaxBoxesPerFrame))
         {
             ct.ThrowIfCancellationRequested();
@@ -146,19 +166,24 @@ public sealed class RapidOcrTextRecognizer : IImageOcrRecognizer, IDisposable
                 continue;
             }
 
-            var (text, _) = RapidOcrCtcDecoder.GreedyDecode(
+            var (text, confidence) = RapidOcrCtcDecoder.GreedyDecode(
                 logits.ToArray(),
                 dimensions[^2],
                 dimensions[^1],
                 dictionary);
             if (!string.IsNullOrWhiteSpace(text))
             {
-                lines.Add(text.Trim());
+                lines.Add(new OcrTextLine(
+                    text.Trim(),
+                    box.X,
+                    box.Y,
+                    box.Width,
+                    box.Height,
+                    confidence));
             }
         }
 
-        var joined = string.Join('\n', lines);
-        return joined.Length <= _options.MaxTextLength ? joined : joined[.._options.MaxTextLength];
+        return lines;
     }
 
     private InferenceSession GetDetectionSession() => _detection ??= CreateSession(_options.DetModelPath);

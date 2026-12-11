@@ -53,6 +53,9 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
     private static readonly JsonSerializerOptions StatsJsonOptions = new() { WriteIndented = false };
     private readonly IModelGateway _model;
     private readonly IReportRepository _reports;
+    private readonly IProjectRepository? _projects;
+    private readonly ProjectAttributionService? _projectAttributions;
+    private readonly ICalendarContextProvider? _calendar;
     private readonly IClock _clock;
     private readonly ITextRedactor _redactor;
     private readonly ReportGenerationOptions _options;
@@ -67,7 +70,10 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         IClock clock,
         ITextRedactor redactor,
         ReportGenerationOptions options,
-        ILogger<ReportGenerationRunner> logger)
+        ILogger<ReportGenerationRunner> logger,
+        IProjectRepository? projects = null,
+        ProjectAttributionService? projectAttributions = null,
+        ICalendarContextProvider? calendar = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(model);
@@ -78,6 +84,9 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         ArgumentNullException.ThrowIfNull(logger);
         _model = model;
         _reports = reports;
+        _projects = projects;
+        _projectAttributions = projectAttributions;
+        _calendar = calendar;
         _clock = clock;
         _redactor = redactor;
         _options = options;
@@ -117,6 +126,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 $"已读取 {digest.EventCount} 条活动记录"));
             var stats = BuildStats(request.TargetDate, digest);
             var evidence = ReportEvidenceCatalog.Build(digest);
+            var projectDigest = await BuildProjectDigestAsync(events, ct);
+            var calendarEntries = await GetCalendarEntriesAsync(request.TargetDate, ct);
             progress?.Report(new ReportGenerationProgress(
                 ReportGenerationStage.Summarizing,
                 40,
@@ -138,7 +149,17 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 promptRows,
                 stats,
                 evidence,
+                projectDigest,
+                calendarEntries,
                 ct);
+
+            if (document is not null && projectDigest.HasProjects)
+            {
+                document = document with
+                {
+                    Projects = FilterOrBuildProjects(document.Projects, projectDigest)
+                };
+            }
 
             var degraded = document is null || reduceResult is null;
 
@@ -152,7 +173,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 _options.TimelineSlotMinutes));
 
             document = document is null
-                ? BuildDeterministicDocument(digest, timeline, semanticRows, stats)
+                ? BuildDeterministicDocument(digest, timeline, semanticRows, stats, projectDigest)
                 : new DailyReportDocument
                 {
                     Overview = document.Overview,
@@ -175,7 +196,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
                 Citations = binding.Claims
             };
 
-            var markdown = ReportMarkdownBuilder.Build(request.TargetDate, document, stats);
+            var markdown = ReportMarkdownBuilder.Build(request.TargetDate, document, stats, calendarEntries);
             var statsJson = JsonSerializer.Serialize(stats, StatsJsonOptions);
             var redactedMarkdown = _redactor.Redact(markdown);
             var redactedStats = _redactor.Redact(statsJson);
@@ -219,10 +240,11 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
             _options.RepresentativeSampleLimit,
             _options.MaxEventDuration);
 
-        // Segment summaries need individual events, so they are buffered only when the model can
-        // actually summarise and never beyond the configured cap (a pathological day or week would
-        // otherwise pin every event in memory).
-        List<ActivityEvent>? buffered = _model.Capability.IsOperational && _options.MaxSegmentsPerReport > 0
+        // Segment summaries and project rules need individual events; buffer only when either
+        // consumer can use them and never beyond the configured cap.
+        var needsEvents = _projects is not null ||
+                          (_model.Capability.IsOperational && _options.MaxSegmentsPerReport > 0);
+        List<ActivityEvent>? buffered = needsEvents
             ? new List<ActivityEvent>(Math.Min(_options.MaxSegmentationEvents, 4096))
             : null;
 
@@ -237,6 +259,46 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
 
         return (aggregator.Build(), buffered ?? (IReadOnlyList<ActivityEvent>)[]);
     }
+
+    private async Task<ProjectDigest> BuildProjectDigestAsync(
+        IReadOnlyList<ActivityEvent> events,
+        CancellationToken ct)
+    {
+        if (_projects is null || events.Count == 0)
+        {
+            return ProjectDigest.Empty;
+        }
+
+        var projects = await _projects.ListProjectsAsync(ct);
+        var rules = await _projects.ListRulesAsync(ct);
+        var attributions = _projectAttributions is null
+            ? null
+            : await _projectAttributions.AttributeAsync(events, ct);
+        return ProjectDigestBuilder.Build(events, projects, rules, attributions);
+    }
+
+    private static ReportProject[] FilterOrBuildProjects(
+        IReadOnlyList<ReportProject> modelProjects,
+        ProjectDigest digest)
+    {
+        var known = digest.Projects
+            .Select(project => project.ProjectName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var filtered = modelProjects
+            .Where(project => known.Contains(project.Name))
+            .ToArray();
+        return filtered.Length > 0 ? filtered : BuildProjectRows(digest);
+    }
+
+    private static ReportProject[] BuildProjectRows(ProjectDigest digest) =>
+        digest.Projects
+            .Select(project => new ReportProject
+            {
+                Name = project.ProjectName,
+                Summary = $"记录 {project.EventCount} 条活动，活跃约 {project.ActiveMinutes} 分钟。",
+                DurationMinutes = project.ActiveMinutes
+            })
+            .ToArray();
 
     private async Task<IReadOnlyList<TimelineRow>> SummarizeSegmentsAsync(
         DateOnly date,
@@ -273,12 +335,39 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         return await summarizer.SummarizeAsync(segments, ct);
     }
 
+    private async Task<IReadOnlyList<CalendarContextEntry>> GetCalendarEntriesAsync(
+        DateOnly date,
+        CancellationToken ct)
+    {
+        if (_calendar is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await _calendar.GetAsync(date, date, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Calendar context is optional; a broken source must never block the daily report.
+            _logger.LogWarning("Calendar context degraded with {ExceptionType}.", ex.GetType().Name);
+            return [];
+        }
+    }
+
     private async Task<(DailyReportDocument? Document, ModelCompletionResult? Result)> SummarizeWithRetryAsync(
         DateOnly date,
         ActivityDigest digest,
         IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
         IReadOnlyList<ReportEvidenceItem> evidence,
+        ProjectDigest projectDigest,
+        IReadOnlyList<CalendarContextEntry> calendarEntries,
         CancellationToken ct)
     {
         if (!_model.Capability.IsOperational)
@@ -290,7 +379,14 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         for (var attempt = 0; attempt <= _options.MaxStructuredRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            var userPrompt = BuildSummaryPrompt(date, timeline, stats, evidence, lastSchemaError);
+            var userPrompt = BuildSummaryPrompt(
+                date,
+                timeline,
+                stats,
+                evidence,
+                projectDigest,
+                calendarEntries,
+                lastSchemaError);
             ModelCompletionResult result;
             try
             {
@@ -352,6 +448,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         IReadOnlyList<TimelineRow> timeline,
         DailyReportStats stats,
         IReadOnlyList<ReportEvidenceItem> evidence,
+        ProjectDigest projectDigest,
+        IReadOnlyList<CalendarContextEntry> calendarEntries,
         string? lastSchemaError)
     {
         var builder = new StringBuilder();
@@ -364,6 +462,37 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         foreach (var row in timeline)
         {
             builder.AppendLine(CultureInfo.InvariantCulture, $"- {ReportTimelineBuilder.FormatTime(row)} {row.Text}");
+        }
+
+        if (projectDigest.HasProjects)
+        {
+            builder.AppendLine("项目规则归因（projects 只能使用以下项目名；不要发明新项目）：");
+            foreach (var project in projectDigest.Projects.Take(12))
+            {
+                var titles = project.TopTitles.Count == 0
+                    ? string.Empty
+                    : $"；代表标题：{string.Join(" / ", project.TopTitles)}";
+                builder.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"- {project.ProjectName}: {project.EventCount} 条，约 {project.ActiveMinutes} 分钟{titles}");
+            }
+        }
+
+        if (calendarEntries.Count > 0)
+        {
+            builder.AppendLine("日历背景（只读；不要把尚未发生的会议写成已完成成果，也不要为日历条目编造 [E#] 引用）：");
+            foreach (var entry in calendarEntries.Take(20))
+            {
+                var time = entry is { AllDay: false, StartLocal: { } start, EndLocal: { } end }
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{start:HH\\:mm}-{end:HH\\:mm}")
+                    : "全天";
+                var location = string.IsNullOrWhiteSpace(entry.Location) ? string.Empty : $"（{entry.Location}）";
+                builder.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"- {time} {entry.Summary}{location}");
+            }
         }
 
         builder.AppendLine("证据（关键成果与项目进展必须引用以下编号；无证据支持的内容不要输出）：");
@@ -387,7 +516,8 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         ActivityDigest digest,
         IReadOnlyList<ReportTimelineItem> timeline,
         IReadOnlyList<TimelineRow> semanticRows,
-        DailyReportStats stats)
+        DailyReportStats stats,
+        ProjectDigest projectDigest)
     {
         var topApps = stats.AppCounts
             .OrderByDescending(pair => pair.Value)
@@ -408,7 +538,7 @@ public sealed class ReportGenerationRunner : IReportGenerationRunner
         {
             Overview = overview,
             Highlights = highlights,
-            Projects = [],
+            Projects = BuildProjectRows(projectDigest),
             Timeline = timeline,
             Standup = new ReportStandup()
         };
@@ -430,7 +560,11 @@ internal sealed record DailyReportStats(
 
 internal static class ReportMarkdownBuilder
 {
-    public static string Build(DateOnly date, DailyReportDocument document, DailyReportStats stats)
+    public static string Build(
+        DateOnly date,
+        DailyReportDocument document,
+        DailyReportStats stats,
+        IReadOnlyList<CalendarContextEntry>? calendarEntries = null)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"# {date:yyyy年MM月dd日} 活动日报");
@@ -454,6 +588,25 @@ internal static class ReportMarkdownBuilder
             {
                 builder.AppendLine(CultureInfo.InvariantCulture,
                     $"| {EscapeCell(project.Name)} | {EscapeCell(project.Summary)} | {project.DurationMinutes} 分钟 |");
+            }
+        }
+
+        if (calendarEntries is { Count: > 0 })
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 会议与计划");
+            builder.AppendLine("来自本地只读日历，仅作为计划背景，不代表已完成。");
+            foreach (var entry in calendarEntries)
+            {
+                var time = entry is { AllDay: false, StartLocal: { } start, EndLocal: { } end }
+                    ? string.Create(CultureInfo.InvariantCulture, $"{start:HH\\:mm}-{end:HH\\:mm}")
+                    : "全天";
+                var location = string.IsNullOrWhiteSpace(entry.Location)
+                    ? string.Empty
+                    : $" · {entry.Location}";
+                builder.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"- {time} {EscapeCell(entry.Summary)}{location}");
             }
         }
 

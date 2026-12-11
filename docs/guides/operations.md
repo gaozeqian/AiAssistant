@@ -1,6 +1,6 @@
 # 运维、维护与排障
 
-> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
 
 本文件面向运行与维护；构建见 [环境搭建与构建](../development/setup-and-build.md)，发布见 [发布与部署](../release/release-and-deployment.md)。
 
@@ -91,7 +91,7 @@ AiAssistant --mcp-token
 ```
 
 - 仅监听 `127.0.0.1`，默认端口 `47831`，Bearer 令牌 + Origin/Host 白名单 + 限流。
-- 只暴露 `search_events`、`activity_stats`、`list_reports`、`get_report` 四个只读工具。
+- 只暴露 `search_events`、`activity_stats`、`list_reports`、`get_report`、`project_summary`、`report_evidence` 六个只读工具。
 - 联调客户端见 `tools/mcp/`；协议细节见 [安全与隐私](../release/security-and-privacy.md)。
 
 ## 7. 诊断与日志

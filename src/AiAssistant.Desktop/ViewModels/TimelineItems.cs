@@ -42,6 +42,31 @@ public sealed class TimelineEventItem(ActivityEvent activityEvent)
 
     public bool HasMedia => Event.MediaRef is not null;
 
+    /// <summary>True when sensitive text was detected and the screenshot was withheld entirely.</summary>
+    public bool IsMediaSuppressed =>
+        Event.Metadata.TryGetValue(Application.Ports.SensitiveMediaMetadata.MediaSuppressed, out var value) &&
+        value == "1";
+
+    /// <summary>Explains a masked or withheld screenshot without exposing the sensitive text.</summary>
+    public string? SensitiveMediaText
+    {
+        get
+        {
+            if (Event.Metadata.TryGetValue(
+                    Application.Ports.SensitiveMediaMetadata.MaskRectangles,
+                    out var rectangles) &&
+                !string.IsNullOrWhiteSpace(rectangles))
+            {
+                var count = rectangles.Split(';', StringSplitOptions.RemoveEmptyEntries).Length;
+                return $"已遮罩 {count} 处敏感区域（密码、密钥或证件）";
+            }
+
+            return IsMediaSuppressed ? "含敏感内容，截图未保存；事件文字仍已脱敏" : null;
+        }
+    }
+
+    public bool HasSensitiveMediaText => SensitiveMediaText is not null;
+
     /// <summary>Which monitor the frame came from, when the capture adapter recorded one.</summary>
     public string? DisplayText =>
         Event.Metadata.TryGetValue(Application.Ports.ScreenCaptureMetadata.DisplayName, out var name) &&

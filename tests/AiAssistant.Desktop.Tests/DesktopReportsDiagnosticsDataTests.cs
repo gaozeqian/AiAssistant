@@ -50,6 +50,42 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public async Task Diagnostics_ShowsFirstRunFunnel_WithTimeToFirstReport()
+    {
+        var started = new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.Zero);
+        var preferences = new FakeUserPreferencesAdmin();
+        preferences.SetCurrent(new UserPreferencesSnapshot(
+            "light", [], [], 90, 90, true, false, "sherpa", null, 47831,
+            OnboardingStartedAtUtc: started,
+            OnboardingCompletedAtUtc: started.AddMinutes(4)));
+        var reports = new FakeReportRepository();
+        await reports.AppendAsync(
+            new DateOnly(2026, 12, 10),
+            "# report",
+            "{}",
+            "fake",
+            ModelEndpointTier.LocalOffline,
+            false,
+            ReportTriggerSource.Manual,
+            started.AddMinutes(9),
+            CancellationToken.None);
+        var useCase = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue(),
+            preferencesAdmin: preferences,
+            reportRepository: reports);
+        var viewModel = new DiagnosticsViewModel(useCase);
+
+        await viewModel.RefreshCommand.ExecuteAsync(null);
+
+        Assert.True(viewModel.HasOnboardingFunnel);
+        Assert.Contains("首份日报", viewModel.OnboardingFunnelText, StringComparison.Ordinal);
+        Assert.Contains("9 分钟", viewModel.OnboardingFunnelText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CapabilityActions_MatchRemediationInsteadOfAlwaysOpeningSettings()
     {
         var permission = CapabilityActionResolver.Resolve(
@@ -279,6 +315,49 @@ public sealed partial class DesktopViewModelTests
         var files = Directory.GetFiles(exportDirectory, "*.md");
         Assert.Single(files);
         Assert.Contains("S5", await File.ReadAllTextAsync(files[0]), StringComparison.Ordinal);
+        Directory.Delete(exportDirectory, recursive: true);
+    });
+
+    [Fact]
+    public Task ReportsPanel_ConfirmsDraftAndExportsTheReviewStamp() => RunInHeadlessSession(async () =>
+    {
+        var repository = new FakeReportRepository();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        await repository.AppendAsync(
+            date,
+            "# 今日日报\n\n## 概览\n完成日报审阅闭环。",
+            """{"Standup":{"Yesterday":"","Today":"","Blockers":[]}}""",
+            "gemma4:12b",
+            ModelEndpointTier.LocalOffline,
+            true,
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var exportDirectory = TempArtifactDirectory.CreatePath("reports-review");
+        var viewModel = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), repository, new SystemClock()),
+            exportDirectory);
+
+        await viewModel.InitializeAsync();
+        Assert.Equal("草稿", viewModel.ReviewStateText);
+        Assert.True(viewModel.CanConfirm);
+
+        viewModel.ReviewNote = "已核对来源";
+        await viewModel.SaveReviewNoteCommand.ExecuteAsync(null);
+        Assert.Contains("备注已保存", viewModel.ReviewStatusMessage, StringComparison.Ordinal);
+
+        await viewModel.ConfirmReportCommand.ExecuteAsync(null);
+        Assert.True(viewModel.IsConfirmed);
+        Assert.Equal("已确认", viewModel.ReviewStateText);
+        Assert.False(viewModel.CanConfirm);
+        Assert.True(viewModel.CanReopen);
+
+        await viewModel.ExportCommand.ExecuteAsync(null);
+        var files = Directory.GetFiles(exportDirectory, "*.md");
+        Assert.Single(files);
+        var exported = await File.ReadAllTextAsync(files[0]);
+        Assert.Contains("审阅状态", exported, StringComparison.Ordinal);
+        Assert.Contains("已核对来源", exported, StringComparison.Ordinal);
         Directory.Delete(exportDirectory, recursive: true);
     });
 

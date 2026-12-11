@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using AiAssistant.Application.Ports;
+using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 
 namespace AiAssistant.LocalApi;
@@ -24,6 +25,8 @@ public sealed class McpToolCatalog
     public const string ActivityStats = "activity_stats";
     public const string ListReports = "list_reports";
     public const string GetReport = "get_report";
+    public const string ProjectSummary = "project_summary";
+    public const string ReportEvidence = "report_evidence";
 
     private const int MaxRangeDays = 366;
     private const int MaxQueryLimit = 100;
@@ -34,14 +37,23 @@ public sealed class McpToolCatalog
         SearchEvents,
         ActivityStats,
         ListReports,
-        GetReport
+        GetReport,
+        ProjectSummary,
+        ReportEvidence
     };
 
     private readonly IEventRepository _events;
     private readonly IReportRepository _reports;
     private readonly IClock _clock;
+    private readonly ProjectSummaryService? _projectSummary;
+    private readonly ReportEvidenceReader? _reportEvidence;
 
-    public McpToolCatalog(IEventRepository events, IReportRepository reports, IClock clock)
+    public McpToolCatalog(
+        IEventRepository events,
+        IReportRepository reports,
+        IClock clock,
+        ProjectSummaryService? projectSummary = null,
+        ReportEvidenceReader? reportEvidence = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(reports);
@@ -49,6 +61,8 @@ public sealed class McpToolCatalog
         _events = events;
         _reports = reports;
         _clock = clock;
+        _projectSummary = projectSummary;
+        _reportEvidence = reportEvidence;
     }
 
     public static IReadOnlyList<McpToolDefinition> Tools { get; } =
@@ -105,6 +119,33 @@ public sealed class McpToolCatalog
                   },
                   "additionalProperties": false
                 }
+                """)),
+        new(
+            ProjectSummary,
+            "按时间范围汇总项目归属（用户纠正、规则或已保存的模型建议）的事件数、活跃分钟与代表标题；不返回原始正文或媒体。",
+            Schema("""
+                {
+                  "type": "object",
+                  "properties": {
+                    "fromDate": { "type": "string", "description": "起始本地日期 yyyy-MM-dd；默认近 7 天" },
+                    "toDate": { "type": "string", "description": "结束本地日期 yyyy-MM-dd；默认今天" },
+                    "project": { "type": "string", "description": "项目名或项目 ID；省略表示全部项目" }
+                  },
+                  "additionalProperties": false
+                }
+                """)),
+        new(
+            ReportEvidence,
+            "读取日报某版本的结论与 [E#] 证据索引，不返回截图或音频字节。",
+            Schema("""
+                {
+                  "type": "object",
+                  "properties": {
+                    "date": { "type": "string", "description": "本地日期 yyyy-MM-dd；默认今天" },
+                    "version": { "type": "integer", "minimum": 1, "description": "日报版本号；省略表示最新版本" }
+                  },
+                  "additionalProperties": false
+                }
                 """))
     ];
 
@@ -130,6 +171,8 @@ public sealed class McpToolCatalog
             SearchEvents => await SearchEventsAsync(arguments, ct),
             ActivityStats => await ActivityStatsAsync(arguments, ct),
             ListReports => await ListReportsAsync(arguments, ct),
+            ProjectSummary => await ProjectSummaryAsync(arguments, ct),
+            ReportEvidence => await ReportEvidenceAsync(arguments, ct),
             _ => await GetReportAsync(arguments, ct)
         };
     }
@@ -252,6 +295,34 @@ public sealed class McpToolCatalog
                 report.GeneratedAtUtc.ToString("O", CultureInfo.InvariantCulture),
                 report.Markdown),
             JsonOptions));
+    }
+
+    private async Task<McpToolResult> ProjectSummaryAsync(JsonElement arguments, CancellationToken ct)
+    {
+        if (_projectSummary is null)
+        {
+            return McpToolResult.Failure("Project summary is not configured in this build.");
+        }
+
+        var (from, to) = ResolveRange(arguments);
+        var project = OptionalString(arguments, "project");
+        var summary = await _projectSummary.GetAsync(from, to, project, ct);
+        return McpToolResult.Ok(JsonSerializer.Serialize(summary, JsonOptions));
+    }
+
+    private async Task<McpToolResult> ReportEvidenceAsync(JsonElement arguments, CancellationToken ct)
+    {
+        if (_reportEvidence is null)
+        {
+            return McpToolResult.Failure("Report evidence is not configured in this build.");
+        }
+
+        var date = ResolveDate(arguments, "date", _clock.Now().LocalDate);
+        var version = OptionalInt(arguments, "version", 0, 0, int.MaxValue);
+        var payload = await _reportEvidence.GetAsync(date, version > 0 ? version : null, ct);
+        return payload is null
+            ? McpToolResult.Failure($"No report exists for {date:yyyy-MM-dd}.")
+            : McpToolResult.Ok(JsonSerializer.Serialize(payload, JsonOptions));
     }
 
     private (DateOnly From, DateOnly To) ResolveRange(JsonElement arguments)

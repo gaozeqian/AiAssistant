@@ -597,6 +597,38 @@ public sealed partial class DesktopViewModelTests
         }
     }
 
+    [Fact]
+    public async Task LocalModelAdvisor_FillsFormFromDetectedRuntime()
+    {
+        var modelConfig = new ModelConfigurationEditorViewModel(null);
+        var advisor = new LocalModelAdvisorViewModel(
+            new FakeLocalModelAdvisor(new LocalModelAdvice(
+                16L * 1024 * 1024 * 1024,
+                8,
+                100L * 1024 * 1024 * 1024,
+                [new LocalRuntimeInfo("Ollama（本机）", "http://127.0.0.1:11434", ["qwen3:8b"])],
+                "qwen3:8b",
+                "测试建议")),
+            modelConfig);
+
+        await advisor.DetectRuntimeCommand.ExecuteAsync(null);
+
+        Assert.True(advisor.HasAdvice);
+        Assert.Single(advisor.Runtimes);
+        Assert.True(advisor.CanUseRecommended);
+
+        advisor.UseRecommendedCommand.Execute(null);
+
+        Assert.Equal("http://127.0.0.1:11434", modelConfig.ChatBaseUrl);
+        Assert.Equal("qwen3:8b", modelConfig.ChatModel);
+        Assert.Equal("LocalOffline", modelConfig.ChatTier.Value);
+    }
+
+    private sealed class FakeLocalModelAdvisor(LocalModelAdvice advice) : ILocalModelAdvisor
+    {
+        public Task<LocalModelAdvice> AdviseAsync(CancellationToken ct = default) => Task.FromResult(advice);
+    }
+
     private sealed class FakeReportJobQueue : IReportJobQueue
     {
         public Task<EnqueueResult> EnqueueAsync(ReportJobRequest request, CancellationToken ct) => throw new NotSupportedException();
@@ -646,10 +678,52 @@ public sealed partial class DesktopViewModelTests
                 endpointTier,
                 redactionApplied,
                 triggerSource,
-                generatedAtUtc);
+                generatedAtUtc)
+            {
+                ReviewState = ReportReviewState.Draft
+            };
             _reports.Add(report);
             return Task.FromResult(report);
         }
+
+        public Task<bool> SetReviewStateAsync(
+            string reportId,
+            ReportReviewState state,
+            DateTimeOffset? confirmedAtUtc,
+            string? note,
+            CancellationToken ct)
+        {
+            var index = _reports.FindIndex(item => item.Id == reportId);
+            if (index < 0)
+            {
+                return Task.FromResult(false);
+            }
+
+            _reports[index] = _reports[index] with
+            {
+                ReviewState = state,
+                ConfirmedAtUtc = confirmedAtUtc,
+                ReviewNote = note
+            };
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> SetReviewNoteAsync(string reportId, string? note, CancellationToken ct)
+        {
+            var index = _reports.FindIndex(item => item.Id == reportId);
+            if (index < 0)
+            {
+                return Task.FromResult(false);
+            }
+
+            _reports[index] = _reports[index] with { ReviewNote = note };
+            return Task.FromResult(true);
+        }
+
+        public Task<DateTimeOffset?> GetFirstGeneratedAtUtcAsync(CancellationToken ct) =>
+            Task.FromResult(_reports.Count == 0
+                ? (DateTimeOffset?)null
+                : _reports.Min(report => report.GeneratedAtUtc));
     }
 
     private sealed class FakeCaptureCoordinator : ICaptureCoordinator
@@ -1017,6 +1091,8 @@ public sealed partial class DesktopViewModelTests
         public UserPreferencesSnapshot Current { get; private set; } = new(
             "light", [], [], 90, 90, true, false, "sherpa", null, 47831);
 
+        public void SetCurrent(UserPreferencesSnapshot snapshot) => Current = snapshot;
+
         public int VoiceSaveCount { get; private set; }
 
         public bool TrayNoticeSeen { get; private set; }
@@ -1140,6 +1216,29 @@ public sealed partial class DesktopViewModelTests
             CancellationToken ct = default)
         {
             Current = Current with { AppCategoryOverrides = overrides };
+            return Task.CompletedTask;
+        }
+
+        public Task SetSensitiveScreenshotMaskingAsync(bool enabled, CancellationToken ct = default)
+        {
+            Current = Current with { SensitiveScreenshotMasking = enabled };
+            return Task.CompletedTask;
+        }
+
+        public Task SetCalendarSettingsAsync(
+            CalendarSourceKind? source,
+            string? icsPath,
+            string? calDavUrl,
+            string? calDavUserName,
+            CancellationToken ct = default)
+        {
+            Current = Current with
+            {
+                CalendarSource = source,
+                CalendarIcsPath = icsPath,
+                CalendarCalDavUrl = calDavUrl,
+                CalendarCalDavUserName = calDavUserName
+            };
             return Task.CompletedTask;
         }
     }

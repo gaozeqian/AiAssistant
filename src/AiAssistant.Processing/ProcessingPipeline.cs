@@ -29,11 +29,11 @@ public sealed record ProcessingEnvelope(
     bool IsDuplicate,
     IReadOnlyList<SpeakerTurn> Speakers,
     IReadOnlyDictionary<string, string> Metadata,
-    IReadOnlyList<ProcessingStageOutcome> Outcomes)
+    IReadOnlyList<ProcessingStageOutcome> Outcomes,
+    byte[]? ScreenshotPng,
+    bool MediaSuppressed)
 {
     public ActivityEvent Event => Request.Event;
-
-    public byte[]? ScreenshotPng => Request.ScreenshotPng;
 
     public AudioFrame? Audio => Request.Audio;
 
@@ -47,7 +47,9 @@ public sealed record ProcessingEnvelope(
             false,
             [],
             new Dictionary<string, string>(request.Event.Metadata, StringComparer.Ordinal),
-            []);
+            [],
+            request.ScreenshotPng,
+            false);
 
     public ProcessingEnvelope WithMetadata(string key, string value)
     {
@@ -80,7 +82,22 @@ public sealed class ProcessingPipeline(
         Interlocked.Read(ref _stageTimeouts),
         Interlocked.Read(ref _lastDurationMilliseconds));
 
-    public async Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct)
+    public async Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct) =>
+        (await RunAsync(request, ct)).Event;
+
+    public async Task<EventEnrichmentResult> EnrichWithMediaAsync(
+        EventProcessingRequest request,
+        CancellationToken ct)
+    {
+        var envelope = await RunAsync(request, ct);
+        // A suppressing stage clears the bytes; never fall back to the request's original media.
+        return new EventEnrichmentResult(
+            envelope.Event,
+            envelope.MediaSuppressed ? null : envelope.ScreenshotPng,
+            envelope.MediaSuppressed);
+    }
+
+    private async Task<ProcessingEnvelope> RunAsync(EventProcessingRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
@@ -162,6 +179,6 @@ public sealed class ProcessingPipeline(
         total.Stop();
         Interlocked.Increment(ref _runs);
         Interlocked.Exchange(ref _lastDurationMilliseconds, total.ElapsedMilliseconds);
-        return enriched;
+        return envelope with { Request = envelope.Request with { Event = enriched } };
     }
 }

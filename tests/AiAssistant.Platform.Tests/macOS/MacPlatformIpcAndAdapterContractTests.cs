@@ -306,9 +306,24 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
             pixels[i + 3] = 0xFF;   // A
         }
 
+        behavior.OcrLines =
+        [
+            new MacOcrLineDto("password=secret", 4, 6, 80, 18, 0.93),
+            new MacOcrLineDto("notes", 4, 30, 40, 18, 0.88)
+        ];
+
         var text = await ocr.RecognizeAsync(new ImageFrameBuffer(pixels, 2, 2), CancellationToken.None);
         Assert.Equal("SAFE_AX_TEXT", text);
         Assert.False(string.IsNullOrWhiteSpace(behavior.LastTextPngBase64));
+
+        // The additive protocol field surfaces Vision layout boxes in original pixels.
+        var lines = await ocr.RecognizeLinesAsync(new ImageFrameBuffer(pixels, 2, 2), CancellationToken.None);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("password=secret", lines[0].Text);
+        Assert.Equal(4, lines[0].X);
+        Assert.Equal(6, lines[0].Y);
+        Assert.Equal(80, lines[0].Width);
+        Assert.Equal(18, lines[0].Height);
 
         // The adapter must send a real PNG, not raw pixels: check the signature bytes.
         var png = Convert.FromBase64String(behavior.LastTextPngBase64!);
@@ -524,6 +539,7 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
         public MacPermissionGrant Accessibility { get; set; } = MacPermissionGrant.Granted;
         public MacPermissionGrant Microphone { get; set; } = MacPermissionGrant.Granted;
         public string? NextFilePath { get; set; }
+        public IReadOnlyList<MacOcrLineDto>? OcrLines { get; set; }
         public float[]? AudioSamples { get; set; }
         public int PlayAudioCalls { get; set; }
         public int? LastPlayedSampleRateHz { get; set; }
@@ -717,7 +733,11 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
             return new MacIpcResponse(
                 request.RequestId,
                 true,
-                ExtractedText: new MacExtractedTextDto("SAFE_AX_TEXT", request.PngBase64 is null ? "accessibility" : "vision", 0.95));
+                ExtractedText: new MacExtractedTextDto(
+                    "SAFE_AX_TEXT",
+                    request.PngBase64 is null ? "accessibility" : "vision",
+                    0.95,
+                    request.PngBase64 is null ? null : state.OcrLines));
         }
 
         private static MacIpcResponse BuildPlayAudioResponse(MacIpcRequest request, FakeHelperBehavior state)

@@ -1,5 +1,6 @@
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
 using AiAssistant.Voice;
 using Microsoft.Extensions.Logging;
 
@@ -33,6 +34,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     private readonly UserPreferenceDefaults _defaults;
     private readonly VoiceSessionOptions _voiceOptions;
     private readonly ScreenCaptureCadenceOptions _cadenceOptions;
+    private readonly IClock _clock;
     private readonly ILogger<UserPreferencesAdmin>? _logger;
     private UserPreferencesData _data;
     private UserPreferencesSnapshot _current;
@@ -43,7 +45,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         UserPreferenceDefaults defaults,
         VoiceSessionOptions voiceOptions,
         ScreenCaptureCadenceOptions cadenceOptions,
-        ILogger<UserPreferencesAdmin>? logger = null)
+        ILogger<UserPreferencesAdmin>? logger = null,
+        IClock? clock = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _data = data ?? throw new ArgumentNullException(nameof(data));
@@ -51,6 +54,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         _voiceOptions = voiceOptions ?? throw new ArgumentNullException(nameof(voiceOptions));
         _cadenceOptions = cadenceOptions ?? throw new ArgumentNullException(nameof(cadenceOptions));
         _logger = logger;
+        _clock = clock ?? new SystemClock();
         _current = BuildSnapshot();
     }
 
@@ -158,6 +162,17 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         return UpdateAsync(_data with { OnboardingState = state }, ct);
     }
 
+    public Task MarkOnboardingStartedAsync(CancellationToken ct = default) =>
+        UpdateAsync(
+            _data with
+            {
+                OnboardingStartedAtUtc = _data.OnboardingStartedAtUtc ?? _clock.UtcNow
+            },
+            ct);
+
+    public Task MarkOnboardingCompletedAsync(CancellationToken ct = default) =>
+        UpdateAsync(_data with { OnboardingCompletedAtUtc = _clock.UtcNow }, ct);
+
     public Task SetPublicCloudConsentHistoryAsync(
         IReadOnlyList<PublicCloudConsentAuditEntry> entries,
         CancellationToken ct = default)
@@ -185,6 +200,32 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
                 ReportIncludeTimeline = includeTimeline,
                 ReportIncludeStats = includeStats,
                 ReportIncludeStandup = includeStandup
+            },
+            ct);
+
+    public Task SetReportAudienceAsync(ReportAudience audience, CancellationToken ct = default) =>
+        UpdateAsync(_data with { ReportAudience = audience }, ct);
+
+    public Task SetSensitiveScreenshotMaskingAsync(bool enabled, CancellationToken ct = default) =>
+        UpdateAsync(_data with { SensitiveScreenshotMasking = enabled }, ct);
+
+    public Task SetCalendarSettingsAsync(
+        CalendarSourceKind? source,
+        string? icsPath,
+        string? calDavUrl,
+        string? calDavUserName,
+        CancellationToken ct = default) =>
+        UpdateAsync(
+            _data with
+            {
+                CalendarSource = source,
+                CalendarIcsPath = source == CalendarSourceKind.IcsFile
+                    ? NormalizeOptionalPath(icsPath)
+                    : null,
+                CalendarCalDavUrl = source == CalendarSourceKind.CalDav ? NormalizeOptionalText(calDavUrl) : null,
+                CalendarCalDavUserName = source == CalendarSourceKind.CalDav
+                    ? NormalizeOptionalText(calDavUserName)
+                    : null
             },
             ct);
 
@@ -244,7 +285,15 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             ReportIncludeTimeline: _data.ReportIncludeTimeline ?? true,
             ReportIncludeStats: _data.ReportIncludeStats ?? true,
             ReportIncludeStandup: _data.ReportIncludeStandup ?? true,
-            AppCategoryOverrides: _data.AppCategoryOverrides);
+            AppCategoryOverrides: _data.AppCategoryOverrides,
+            ReportAudience: _data.ReportAudience ?? ReportAudience.PersonalReview,
+            OnboardingStartedAtUtc: _data.OnboardingStartedAtUtc,
+            OnboardingCompletedAtUtc: _data.OnboardingCompletedAtUtc,
+            SensitiveScreenshotMasking: _data.SensitiveScreenshotMasking ?? true,
+            CalendarSource: _data.CalendarSource,
+            CalendarIcsPath: _data.CalendarIcsPath,
+            CalendarCalDavUrl: _data.CalendarCalDavUrl,
+            CalendarCalDavUserName: _data.CalendarCalDavUserName);
 
     private static string[] NormalizeDirectories(IReadOnlyList<string> directories)
     {
@@ -281,4 +330,25 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
 
     private static string NormalizeEngine(string asrEngine) =>
         string.Equals(asrEngine, "whisper", StringComparison.OrdinalIgnoreCase) ? "whisper" : "sherpa";
+
+    private static string? NormalizeOptionalText(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? NormalizeOptionalPath(string? value)
+    {
+        var text = NormalizeOptionalText(value);
+        if (text is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(text);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return text;
+        }
+    }
 }

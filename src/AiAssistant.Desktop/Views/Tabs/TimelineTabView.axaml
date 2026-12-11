@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:domain="using:AiAssistant.Core.Domain"
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Tabs.TimelineTabView"
              x:DataType="vm:ShellViewModel">
@@ -149,6 +150,33 @@
                         Command="{Binding OpenReportsCommand}"
                         automation:AutomationProperties.Name="去日报页重新生成" />
               </WrapPanel>
+              <StackPanel IsVisible="{Binding HasSelectedEvent}" Spacing="{DynamicResource SpacingSm}">
+                <StackPanel IsVisible="{Binding HasProjectCorrection}" Spacing="{DynamicResource SpacingXs}">
+                  <TextBlock Text="项目归属" FontWeight="SemiBold" />
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                    <ComboBox ItemsSource="{Binding ProjectOptions}" SelectedItem="{Binding SelectedProject}"
+                              HorizontalAlignment="Stretch" automation:AutomationProperties.Name="选择项目归属">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="domain:ProjectDefinition">
+                          <TextBlock Text="{Binding Name}" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Grid.Column="1" Classes="secondary" Content="保存归属"
+                            Command="{Binding AssignProjectCommand}"
+                            automation:AutomationProperties.Name="保存项目归属" />
+                    <Button Grid.Column="2" Classes="secondary" Content="清除"
+                            Command="{Binding ClearProjectCommand}"
+                            automation:AutomationProperties.Name="清除项目归属" />
+                  </Grid>
+                  <TextBlock Text="{Binding ProjectCorrectionStatus}" FontSize="{DynamicResource FontSizeCaption}"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                             IsVisible="{Binding HasProjectCorrectionStatus}" />
+                  <TextBlock Text="用户更正优先于规则与模型；重新生成日报后生效。"
+                             FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
               <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasSelectedEvent}">
                 <StackPanel DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" Spacing="{DynamicResource SpacingSm}">
                   <TextBlock Text="活动内容" FontWeight="SemiBold" />
@@ -186,6 +214,13 @@
                   <TextBlock Text="{Binding PreviewError}" Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap" />
                 </Border>
                 <TextBlock Text="此事件没有关联媒体。" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding HasNoMedia}" />
+                <Border Background="{DynamicResource WarningBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+                        IsVisible="{Binding SelectedEvent.HasSensitiveMediaText}">
+                  <TextBlock DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem"
+                             Text="{Binding SensitiveMediaText}"
+                             Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap"
+                             automation:AutomationProperties.Name="敏感截图处理说明" />
+                </Border>
               </StackPanel>
 
               <StackPanel IsVisible="{Binding ShowSelectionHint}" HorizontalAlignment="Center" Margin="0,100,0,0" Spacing="{DynamicResource SpacingSm}">

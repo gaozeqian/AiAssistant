@@ -1,5 +1,6 @@
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
 using AiAssistant.Storage;
 using AiAssistant.Testing.Common;
 using AiAssistant.Voice;
@@ -68,6 +69,11 @@ public sealed class UserPreferencesAdminTests
         await admin.SetOnboardingStateAsync(OnboardingState.Skipped, CancellationToken.None);
         Assert.Equal(OnboardingState.Skipped, admin.Current.OnboardingState);
 
+        await admin.MarkOnboardingStartedAsync(CancellationToken.None);
+        await admin.MarkOnboardingCompletedAsync(CancellationToken.None);
+        Assert.NotNull(admin.Current.OnboardingStartedAtUtc);
+        Assert.NotNull(admin.Current.OnboardingCompletedAtUtc);
+
         var consentHistory = new[]
         {
             new PublicCloudConsentAuditEntry(
@@ -88,6 +94,23 @@ public sealed class UserPreferencesAdminTests
         Assert.Equal(ReportTemplateKind.Weekly, admin.Current.ReportTemplate);
         Assert.False(admin.Current.ReportIncludeTimeline);
         Assert.False(admin.Current.ReportIncludeStandup);
+
+        await admin.SetReportAudienceAsync(ReportAudience.ClientProgress, CancellationToken.None);
+        Assert.Equal(ReportAudience.ClientProgress, admin.Current.ReportAudience);
+
+        Assert.True(admin.Current.SensitiveScreenshotMasking);
+        await admin.SetSensitiveScreenshotMaskingAsync(false, CancellationToken.None);
+        Assert.False(admin.Current.SensitiveScreenshotMasking);
+
+        await admin.SetCalendarSettingsAsync(
+            CalendarSourceKind.CalDav,
+            null,
+            "https://cal.example.test/calendars/alice/",
+            "alice",
+            CancellationToken.None);
+        Assert.Equal(CalendarSourceKind.CalDav, admin.Current.CalendarSource);
+        Assert.Equal("https://cal.example.test/calendars/alice/", admin.Current.CalendarCalDavUrl);
+        Assert.Equal("alice", admin.Current.CalendarCalDavUserName);
 
         var catalog = new AppCategoryCatalog(admin);
         Assert.Equal(ActivityCategory.Development, catalog.Resolve("Rider"));
@@ -118,6 +141,11 @@ public sealed class UserPreferencesAdminTests
         Assert.False(reloaded.Current.ReportIncludeTimeline);
         Assert.True(reloaded.Current.ReportIncludeStats);
         Assert.False(reloaded.Current.ReportIncludeStandup);
+        Assert.Equal(ReportAudience.ClientProgress, reloaded.Current.ReportAudience);
+        Assert.False(reloaded.Current.SensitiveScreenshotMasking);
+        Assert.Equal(CalendarSourceKind.CalDav, reloaded.Current.CalendarSource);
+        Assert.Equal("https://cal.example.test/calendars/alice/", reloaded.Current.CalendarCalDavUrl);
+        Assert.Equal("alice", reloaded.Current.CalendarCalDavUserName);
         Assert.Equal("Documentation", reloaded.Current.AppCategoryOverrides?["Rider"]);
         Assert.Equal(
             ActivityCategory.Documentation,

@@ -253,7 +253,8 @@ public sealed class RangeReportTests
         Assert.NotNull(report.CategoryStats);
         Assert.Contains(report.CategoryStats, stat => stat.Category == ActivityCategory.Development);
         Assert.NotNull(report.Insights);
-        Assert.Equal(3, report.Insights!.Count);
+        Assert.Equal(4, report.Insights!.Count);
+        Assert.Contains(report.Insights, insight => insight.Kind == "focus");
         Assert.Contains(report.Insights, insight => insight.Kind == "time-shift");
         Assert.Contains(report.Insights, insight => insight.Kind == "context-switch");
         var deepWork = Assert.Single(report.Insights, insight => insight.Kind == "deep-work");
@@ -675,7 +676,7 @@ public sealed class LoopbackMcpServerTests
             .Select(tool => tool.GetProperty("name").GetString()!)
             .ToArray();
         Assert.Equal(
-            new[] { "activity_stats", "get_report", "list_reports", "search_events" },
+            new[] { "activity_stats", "get_report", "list_reports", "project_summary", "report_evidence", "search_events" },
             names.OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.DoesNotContain(names, name =>
             name.Contains("write", StringComparison.OrdinalIgnoreCase) ||

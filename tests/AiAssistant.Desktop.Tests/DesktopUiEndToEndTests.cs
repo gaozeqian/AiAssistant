@@ -343,7 +343,7 @@ public sealed partial class DesktopViewModelTests
         ClickTab(window, "本地诊断");
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "诊断导出（脱敏）"));
         var cardTitles = window.GetVisualDescendants().OfType<TextBlock>().Where(block => block.Classes.Contains("cardTitle")).ToArray();
-        Assert.Equal(10, cardTitles.Length);
+        Assert.Equal(11, cardTitles.Length);
         Assert.All(cardTitles, title => Assert.True(Math.Abs(title.FontSize - DesignTokens.FontSize.Title) < 0.01, title.Text));
         window.Close();
     });

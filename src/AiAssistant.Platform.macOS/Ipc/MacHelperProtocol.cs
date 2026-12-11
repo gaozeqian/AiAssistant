@@ -120,10 +120,20 @@ public sealed record MacScreenFrameDto(
     string? AppName = null,
     string? WindowTitle = null);
 
+/// <summary>Optional OCR layout line in original image pixels; absent on older helpers.</summary>
+public sealed record MacOcrLineDto(
+    string Text,
+    int X,
+    int Y,
+    int Width,
+    int Height,
+    double Confidence);
+
 public sealed record MacExtractedTextDto(
     string Text,
     string Source,
-    double Confidence);
+    double Confidence,
+    IReadOnlyList<MacOcrLineDto>? Lines = null);
 
 public sealed record MacFileChangeDto(
     string FullPath,

@@ -1,6 +1,6 @@
 # 架构总览
 
-> **状态**：living ｜ **最后更新**：2026-12-08 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
 
 本文件合并原 `design.md` 与 `implementation.md`，是架构层唯一事实源；具体决策依据见 [ADR 索引](../adr/README.md)。
 
@@ -68,7 +68,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | 数据库 | SQLite3MC 加密；master key 由系统密钥库（DPAPI / Keychain / libsecret）保护 |
 | 媒体 | AES-GCM；密钥只在选中预览或导出时解密，明文不落临时文件 |
 | 平台 IPC | macOS 版本化 AF_UNIX JSON 帧；随机一次性 token；socket 位于用户私有目录（≤96 字节） |
-| 本地 MCP | 仅 127.0.0.1；Host/Origin 白名单；Bearer 固定时间比较；协议版本校验；限流；四个只读工具。浏览器标签页写入走同一监听器的独立路由 `/ingest/browser-tab`，扩展 Origin 白名单 + 令牌 + URL 脱敏 |
+| 本地 MCP | 仅 127.0.0.1；Host/Origin 白名单；Bearer 固定时间比较；协议版本校验；限流；六个只读工具。浏览器标签页写入走同一监听器的独立路由 `/ingest/browser-tab`，扩展 Origin 白名单 + 令牌 + URL 脱敏 |
 | 日志 | 结构化脱敏；禁止正文、密钥与完整路径；空 `catch` 必须走 `SuppressedExceptionLog` |
 | 模型 | 三档策略与公网显式同意；loopback 端点绕过系统代理；密钥值只写不读 |
 
