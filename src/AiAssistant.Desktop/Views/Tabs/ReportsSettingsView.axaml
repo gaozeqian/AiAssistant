@@ -46,6 +46,22 @@
           </StackPanel>
         </StackPanel>
 
+        <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+          <TextBlock Text="输出对象" Classes="muted" />
+          <ComboBox ItemsSource="{Binding AudienceOptions}" SelectedItem="{Binding SelectedAudience}"
+                    HorizontalAlignment="Stretch"
+                    automation:AutomationProperties.Name="报告输出对象">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ReportAudienceOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <TextBlock Text="只改变呈现：个人复盘保留完整细节；团队同步隐藏时间线与统计；客户进展再隐藏关键成果与内部证据。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
         <Expander Header="报告模板" HorizontalAlignment="Stretch" IsExpanded="False">
           <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
             <ComboBox ItemsSource="{Binding TemplateOptions}" SelectedItem="{Binding SelectedTemplate}"

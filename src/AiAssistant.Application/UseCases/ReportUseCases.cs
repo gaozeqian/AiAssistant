@@ -26,6 +26,46 @@ public sealed class ReportUseCase(
     public Task<IReadOnlyList<DailyReport>> ListVersionsAsync(DateOnly date, CancellationToken ct = default) =>
         reportRepository.ListVersionsAsync(date, ct);
 
+    public Task<DateTimeOffset?> GetFirstGeneratedAtUtcAsync(CancellationToken ct = default) =>
+        reportRepository.GetFirstGeneratedAtUtcAsync(ct);
+
+    /// <summary>Marks a version as confirmed without changing its stored Markdown or evidence.</summary>
+    public Task<bool> ConfirmAsync(string reportId, string? note, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reportId);
+        return reportRepository.SetReviewStateAsync(
+            reportId,
+            ReportReviewState.Confirmed,
+            clock.UtcNow,
+            NormalizeNote(note),
+            ct);
+    }
+
+    /// <summary>
+    /// Returns a confirmed version to draft; the version itself is never deleted. Callers pass the
+    /// existing note so returning to draft does not silently erase a human annotation.
+    /// </summary>
+    public Task<bool> ReopenAsync(
+        string reportId,
+        string? note = null,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reportId);
+        return reportRepository.SetReviewStateAsync(
+            reportId,
+            ReportReviewState.Draft,
+            confirmedAtUtc: null,
+            note: NormalizeNote(note),
+            ct);
+    }
+
+    /// <summary>Stores a human note without changing the draft/confirmed state.</summary>
+    public Task<bool> SetReviewNoteAsync(string reportId, string? note, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reportId);
+        return reportRepository.SetReviewNoteAsync(reportId, NormalizeNote(note), ct);
+    }
+
     public async Task<ReportRequestTicket> RequestAsync(
         DateOnly date,
         bool forceOverwrite,
@@ -245,4 +285,16 @@ public sealed class ReportUseCase(
         out JsonElement value) =>
         element.TryGetProperty(propertyName, out value) ||
         element.TryGetProperty(camelCaseName, out value);
+
+    private static string? NormalizeNote(string? note)
+    {
+        var trimmed = note?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        const int maxLength = 2_000;
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
 }

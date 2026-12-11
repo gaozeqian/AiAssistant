@@ -1,6 +1,6 @@
 # 配置
 
-> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：数据目录、配置键、默认模型、保留策略或端点策略变化时
 
 本文件是数据目录、`models.json` 与默认值的唯一权威；环境变量见 [environment-variables.md](environment-variables.md)，命令行见 [cli.md](cli.md)。
 
@@ -95,7 +95,7 @@ Schema 3 保存当前在用的模型：对话端点必填，向量端点可选�
 
 ## 6. 本地 MCP
 
-默认关闭；启用后只监听 `127.0.0.1:47831`，Bearer 令牌，四个只读工具。端口、限流与开关见 [environment-variables.md](environment-variables.md)。
+默认关闭；启用后只监听 `127.0.0.1:47831`，Bearer 令牌，六个只读工具。端口、限流与开关见 [environment-variables.md](environment-variables.md)。
 
 界面开关写入 `<数据目录>/local-mcp.json`，端口写入 `preferences.json`。显式设置 `AIASSISTANT_MCP_ENABLED` 时该变量固定开关状态、诊断页开关只读（页面不显示变量名，只说明由部署配置固定）；`AIASSISTANT_MCP_PORT` 只作首次启动初值，界面保存过端口后不再生效。
 

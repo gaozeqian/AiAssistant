@@ -63,6 +63,22 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task CapturePanel_TogglesSensitiveScreenshotMasking() => RunInHeadlessSession(async () =>
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        using var viewModel = new CaptureControlViewModel(
+            new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService()),
+            preferences: preferences);
+
+        Assert.True(viewModel.SensitiveScreenshotMaskingEnabled);
+        await viewModel.ToggleSensitiveScreenshotMaskingCommand.ExecuteAsync(null);
+
+        Assert.False(viewModel.SensitiveScreenshotMaskingEnabled);
+        Assert.False(preferences.Current.SensitiveScreenshotMasking);
+        Assert.Contains("已关闭", viewModel.SensitiveMaskingStatusMessage, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task CapturePanel_SavesWhitelistAndCadenceThroughPreferences() => RunInHeadlessSession(async () =>
     {
         var preferences = new FakeUserPreferencesAdmin();

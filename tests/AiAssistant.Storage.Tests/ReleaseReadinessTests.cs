@@ -68,6 +68,14 @@ public sealed class ReleaseReadinessTests : IDisposable
                 ALTER TABLE events DROP COLUMN merged_into_event_id;
                 DROP INDEX IF EXISTS ix_events_deleted_at_utc;
                 ALTER TABLE events DROP COLUMN deleted_at_utc;
+                -- v12 也要回退，否则重放迁移会撞上已存在的审阅列。真实 v1 库不会有这些列。
+                ALTER TABLE daily_reports DROP COLUMN review_state;
+                ALTER TABLE daily_reports DROP COLUMN confirmed_at_utc;
+                ALTER TABLE daily_reports DROP COLUMN review_note;
+                DROP TABLE IF EXISTS event_project_attributions;
+                DROP TABLE IF EXISTS project_rules;
+                DROP TABLE IF EXISTS projects;
+                DROP TABLE IF EXISTS calendar_events;
                 DELETE FROM schema_migrations WHERE version >= 2;
                 """;
             await command.ExecuteNonQueryAsync(CancellationToken.None);

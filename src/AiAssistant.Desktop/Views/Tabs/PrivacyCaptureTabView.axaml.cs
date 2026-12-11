@@ -16,23 +16,25 @@ public sealed partial class PrivacyCaptureTabView : TabViewBase
     /// </summary>
     protected override void OnCompactChanged(bool compact)
     {
-        SetCardGridShape(RootGrid, rows: compact ? 5 : 4, starRow: -1, twoColumns: !compact);
+        SetCardGridShape(RootGrid, rows: compact ? 6 : 5, starRow: -1, twoColumns: !compact);
 
         if (compact)
         {
             var gap = new Thickness(0, 0, 0, 12);
             PlaceCard(CardCapture, 0, 0, 1, gap);
             PlaceCard(CardPrivacy, 1, 0, 1, gap);
-            PlaceCard(CardChannels, 2, 0, 1, gap);
-            PlaceCard(CardBlacklist, 3, 0, 1, gap);
-            PlaceCard(CardAdvanced, 4, 0, 1, default);
+            PlaceCard(CardTransparency, 2, 0, 1, gap);
+            PlaceCard(CardChannels, 3, 0, 1, gap);
+            PlaceCard(CardBlacklist, 4, 0, 1, gap);
+            PlaceCard(CardAdvanced, 5, 0, 1, default);
             return;
         }
 
         PlaceCard(CardCapture, 0, 0, 1, new Thickness(0, 0, 8, 12));
         PlaceCard(CardPrivacy, 0, 1, 1, new Thickness(8, 0, 0, 12));
-        PlaceCard(CardChannels, 1, 0, 2, new Thickness(0, 0, 0, 12));
-        PlaceCard(CardBlacklist, 2, 0, 2, new Thickness(0, 0, 0, 12));
-        PlaceCard(CardAdvanced, 3, 0, 2, default);
+        PlaceCard(CardTransparency, 1, 0, 2, new Thickness(0, 0, 0, 12));
+        PlaceCard(CardChannels, 2, 0, 2, new Thickness(0, 0, 0, 12));
+        PlaceCard(CardBlacklist, 3, 0, 2, new Thickness(0, 0, 0, 12));
+        PlaceCard(CardAdvanced, 4, 0, 2, default);
     }
 }

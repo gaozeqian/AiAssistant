@@ -71,6 +71,8 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 }
 
                 shell.Diagnostics.SaveFilePicker = picker;
+                // The calendar card picks an .ics file; the data page also picks restore archives.
+                shell.Settings.Calendar.FilePicker = new AvaloniaOpenFilePicker(storage);
                 if (shell.Data is not null)
                 {
                     // Backup writes a file; restore picks one, so the data page needs both dialogs.

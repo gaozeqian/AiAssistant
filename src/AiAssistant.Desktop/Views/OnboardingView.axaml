@@ -70,6 +70,42 @@
             <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsModelStep}">
               <TextBlock Text="安装包不带默认模型。可选一个本机运行时或填公网/内网端点；也可以稍后在设置页配置。"
                          TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+              <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                      Padding="{DynamicResource SpaceMd}">
+                <StackPanel Spacing="{DynamicResource SpacingXs}">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                    <TextBlock Text="本机运行时（可选）" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Classes="secondary" Content="检测本机运行时"
+                            Command="{Binding ModelAdvisor.DetectRuntimeCommand}"
+                            IsEnabled="{Binding !ModelAdvisor.IsDetecting}"
+                            automation:AutomationProperties.Name="检测本机模型运行时" />
+                  </Grid>
+                  <TextBlock Text="{Binding ModelAdvisor.HardwareText}" FontSize="{DynamicResource FontSizeBody}"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                             IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+                  <TextBlock Text="{Binding ModelAdvisor.AdviceText}" FontSize="{DynamicResource FontSizeBody}"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                             IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+                  <ItemsControl ItemsSource="{Binding ModelAdvisor.Runtimes}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:LocalRuntimeRow">
+                        <StackPanel Spacing="2" Margin="0,2">
+                          <TextBlock Text="{Binding Name}" FontSize="{DynamicResource FontSizeBody}" />
+                          <TextBlock Text="{Binding ModelSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Button Classes="secondary" Content="{Binding ModelAdvisor.RecommendedButtonText}"
+                          Command="{Binding ModelAdvisor.UseRecommendedCommand}"
+                          IsEnabled="{Binding ModelAdvisor.CanUseRecommended}"
+                          HorizontalAlignment="Left"
+                          automation:AutomationProperties.Name="用推荐的本机模型填入表单" />
+                  <TextBlock Text="{Binding ModelAdvisor.StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+                </StackPanel>
+              </Border>
               <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}">
                 <TextBlock Text="快速预设" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
                 <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.PresetOptions}"
@@ -171,6 +207,14 @@
               <TextBlock Text="{Binding CompletionSummary}" TextWrapping="Wrap" />
               <TextBlock Text="采集已开始；首份日报需要一点活动数据。也可以随时从左侧「日报/周报」页生成。"
                          Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                      Padding="{DynamicResource SpaceMd}">
+                <StackPanel Spacing="{DynamicResource SpacingXs}">
+                  <TextBlock Text="首份日报长什么样" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding SampleReportPreview}" TextWrapping="Wrap"
+                             FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                </StackPanel>
+              </Border>
               <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
                 <Button Classes="secondary" Content="去日报页" Command="{Binding GoToReportsCommand}" />
                 <Button Classes="primary" Content="完成" Command="{Binding FinishCommand}" />

@@ -5,6 +5,17 @@ namespace AiAssistant.Processing;
 
 public sealed record RedactionResult(string Text, int RedactionCount);
 
+public enum SensitiveCategory
+{
+    Credential = 0,
+    PrivateKey = 1,
+    ApiKey = 2,
+    PaymentCard = 3,
+    IdentityDocument = 4
+}
+
+public sealed record SensitiveTextMatch(int Start, int Length, SensitiveCategory Category);
+
 /// <summary>
 /// Deterministic local redaction applied before persistence or any model call.
 /// Covers credentials, tokens, private keys, e-mail/phone identifiers and long secret-like strings.
@@ -37,7 +48,7 @@ public sealed partial class SensitiveDataRedactor : ITextRedactor
 
         var text = input;
         var count = 0;
-        foreach (var (pattern, replacement) in BuiltInRules())
+        foreach (var (pattern, replacement, _) in BuiltInRules())
         {
             text = pattern.Replace(text, match =>
             {
@@ -46,6 +57,27 @@ public sealed partial class SensitiveDataRedactor : ITextRedactor
                     ? replacement.Replace("$1", match.Groups[1].Value, StringComparison.Ordinal)
                     : replacement;
             });
+        }
+
+        // Payment cards need a checksum, so they cannot use the plain replacement table above.
+        try
+        {
+            text = PaymentCardRegex().Replace(text, match =>
+            {
+                if (!IsLuhnValid(match.Value))
+                {
+                    return match.Value;
+                }
+
+                count++;
+                return "[REDACTED_CARD]";
+            });
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Processing.SensitiveDataRedactor.Redact",
+                ex);
         }
 
         foreach (var custom in _customPatterns)
@@ -68,17 +100,125 @@ public sealed partial class SensitiveDataRedactor : ITextRedactor
         return new RedactionResult(text, count);
     }
 
-    private static IEnumerable<(Regex Pattern, string Replacement)> BuiltInRules()
+    /// <summary>
+    /// High-risk spans only: credentials, private keys, API keys, identity cards and Luhn-valid
+    /// payment cards. E-mail, phone and long-secret heuristics stay redaction-only because their
+    /// false-positive rate is too high to justify blacking out a screenshot.
+    /// </summary>
+    public static IReadOnlyList<SensitiveTextMatch> DetectHighRisk(string? input)
     {
-        yield return (CredentialAssignmentRegex(), "$1=[REDACTED]");
-        yield return (BearerTokenRegex(), "Bearer [REDACTED]");
-        yield return (KnownApiKeyRegex(), "[REDACTED_KEY]");
-        yield return (PrivateKeyBlockRegex(), "[REDACTED_PRIVATE_KEY]");
-        yield return (EmailRegex(), "[REDACTED_EMAIL]");
-        yield return (ChinaMobileRegex(), "[REDACTED_PHONE]");
-        yield return (ChinaIdCardRegex(), "[REDACTED_ID]");
-        yield return (LongSecretRegex(), "[REDACTED_SECRET]");
+        if (string.IsNullOrEmpty(input))
+        {
+            return [];
+        }
+
+        var matches = new List<SensitiveTextMatch>();
+        foreach (var (pattern, _, category) in BuiltInRules())
+        {
+            if (category is not { } highRiskCategory)
+            {
+                continue;
+            }
+
+            try
+            {
+                foreach (Match match in pattern.Matches(input))
+                {
+                    if (match.Success && match.Length > 0)
+                    {
+                        matches.Add(new SensitiveTextMatch(match.Index, match.Length, highRiskCategory));
+                    }
+                }
+            }
+            catch (RegexMatchTimeoutException ex)
+            {
+                // A pathological input must not prevent capture from continuing.
+                AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                    "Processing.SensitiveDataRedactor.DetectHighRisk",
+                    ex);
+            }
+        }
+
+        try
+        {
+            foreach (Match match in PaymentCardRegex().Matches(input))
+            {
+                if (match.Success && IsLuhnValid(match.Value))
+                {
+                    matches.Add(new SensitiveTextMatch(match.Index, match.Length, SensitiveCategory.PaymentCard));
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Processing.SensitiveDataRedactor.DetectHighRisk",
+                ex);
+        }
+
+        return matches;
     }
+
+    private static bool IsLuhnValid(string candidate)
+    {
+        Span<int> digits = stackalloc int[19];
+        var count = 0;
+        foreach (var character in candidate)
+        {
+            if (!char.IsAsciiDigit(character))
+            {
+                continue;
+            }
+
+            if (count >= digits.Length)
+            {
+                return false;
+            }
+
+            digits[count++] = character - '0';
+        }
+
+        if (count is < 13 or > 19)
+        {
+            return false;
+        }
+
+        var sum = 0;
+        var doubleDigit = false;
+        for (var i = count - 1; i >= 0; i--)
+        {
+            var digit = digits[i];
+            if (doubleDigit)
+            {
+                digit *= 2;
+                if (digit > 9)
+                {
+                    digit -= 9;
+                }
+            }
+
+            sum += digit;
+            doubleDigit = !doubleDigit;
+        }
+
+        return sum % 10 == 0;
+    }
+
+    private static IEnumerable<(Regex Pattern, string Replacement, SensitiveCategory? HighRisk)> BuiltInRules()
+    {
+        yield return (CredentialAssignmentRegex(), "$1=[REDACTED]", SensitiveCategory.Credential);
+        yield return (BearerTokenRegex(), "Bearer [REDACTED]", SensitiveCategory.Credential);
+        yield return (KnownApiKeyRegex(), "[REDACTED_KEY]", SensitiveCategory.ApiKey);
+        yield return (PrivateKeyBlockRegex(), "[REDACTED_PRIVATE_KEY]", SensitiveCategory.PrivateKey);
+        yield return (EmailRegex(), "[REDACTED_EMAIL]", null);
+        yield return (ChinaMobileRegex(), "[REDACTED_PHONE]", null);
+        yield return (ChinaIdCardRegex(), "[REDACTED_ID]", SensitiveCategory.IdentityDocument);
+        yield return (LongSecretRegex(), "[REDACTED_SECRET]", null);
+    }
+
+    /// <summary>13–19 digits with optional single separators; validity is decided by Luhn.</summary>
+    [GeneratedRegex(@"(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)", RegexOptions.CultureInvariant)]
+    private static partial Regex PaymentCardRegex();
 
     [GeneratedRegex(
         @"(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)",

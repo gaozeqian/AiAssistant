@@ -561,8 +561,11 @@ public sealed class VoiceControlViewModel : ObservableObject, IUnsavedChangesSou
             }
             while (_historyRefreshPending && !_disposed);
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or AiAssistant.Core.Exceptions.AiAssistantDomainException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.VoiceControlViewModel.RefreshHistory",
+                ex);
             ErrorMessage = "读取命令记录失败，请检查加密数据库状态。";
         }
         finally

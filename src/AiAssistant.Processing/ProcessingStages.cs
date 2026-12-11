@@ -1,4 +1,5 @@
 using System.Globalization;
+using AiAssistant.Application.Imaging;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
@@ -90,6 +91,155 @@ public sealed class TextExtractionStage(ITextExtractor extractor)
             .WithMetadata("processing.text_method", method)
             .WithMetadata("processing.text_confidence", result.Confidence.ToString("F2", CultureInfo.InvariantCulture));
     }
+}
+
+/// <summary>
+/// Masks high-risk text regions in the screenshot before it is persisted. It runs after text
+/// extraction (raw text is still available) and before redaction (which replaces the text and would
+/// erase the evidence of where a secret sat). Detection without usable OCR layout, or a failed
+/// mask, withholds the screenshot entirely instead of storing the original bytes.
+/// </summary>
+public sealed class SensitiveMediaStage(
+    IImageOcrRecognizer? ocr = null,
+    IScreenshotMasker? masker = null,
+    IUserPreferencesAdmin? preferences = null,
+    Func<bool>? isMaskingEnabled = null)
+    // The OCR sub-call is bounded internally (see LayoutOcrTimeout). An outer pipeline timeout
+    // would leave the original screenshot in the envelope, which is exactly the fail-open case
+    // this stage exists to prevent.
+    : ProcessingStageBase("sensitive-media", TimeSpan.Zero, "ocr", "cpu")
+{
+    private const int MaskPaddingPixels = 4;
+    private static readonly TimeSpan LayoutOcrTimeout = TimeSpan.FromSeconds(6);
+
+    private readonly IScreenshotMasker _masker = masker ?? new ScreenshotMasker();
+
+    public override async Task<ProcessingEnvelope> ProcessAsync(ProcessingEnvelope input, CancellationToken ct)
+    {
+        try
+        {
+            return await ProcessCoreAsync(input, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Any unexpected failure must withhold the screenshot, never persist the original.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Processing.SensitiveMediaStage.Process",
+                ex);
+            return Suppress(input, "stage_failed");
+        }
+    }
+
+    private async Task<ProcessingEnvelope> ProcessCoreAsync(ProcessingEnvelope input, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (input.ScreenshotPng is not { Length: > 0 } png ||
+            input.MediaSuppressed ||
+            isMaskingEnabled?.Invoke() == false ||
+            preferences?.Current.SensitiveScreenshotMasking == false)
+        {
+            return input;
+        }
+
+        var detectionText = input.Text ?? string.Empty;
+        var extractionMissing = string.IsNullOrWhiteSpace(detectionText);
+        if (!extractionMissing && !SensitiveContentDetector.IsHighRisk(detectionText))
+        {
+            return input;
+        }
+
+        if (ocr is null)
+        {
+            // With no extracted text there is no signal to mask; with text we know a secret is on
+            // screen and cannot localize it, so fail closed.
+            return extractionMissing ? input : Suppress(input, "no_layout");
+        }
+
+        if (!PngCodec.TryDecodeToBgra32(png, out var pixels, out var width, out var height, out _) ||
+            pixels is null)
+        {
+            return extractionMissing ? input : Suppress(input, "decode_failed");
+        }
+
+        IReadOnlyList<OcrTextLine> lines;
+        using var layoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        layoutCts.CancelAfter(LayoutOcrTimeout);
+        try
+        {
+            lines = await ocr.RecognizeLinesAsync(new ImageFrameBuffer(pixels, width, height), layoutCts.Token);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // OCR unavailability is exactly the case that must fail closed when text already
+            // evidenced a secret. Without extracted text there is no signal to act on.
+            return extractionMissing ? input : Suppress(input, "no_layout");
+        }
+
+        // When accessibility/extraction produced nothing, use OCR layout text as the detection
+        // source so a recognisable secret on screen is still masked.
+        var joinedLines = string.Join('\n', lines.Select(line => line.Text));
+        if (extractionMissing)
+        {
+            if (lines.Count == 0 || !SensitiveContentDetector.IsHighRisk(joinedLines))
+            {
+                return input;
+            }
+
+            detectionText = joinedLines;
+        }
+
+        var matches = SensitiveContentDetector.Detect(detectionText);
+        if (matches.Count == 0)
+        {
+            return input;
+        }
+
+        // Every high-risk span from the source text must be locatable in an OCR line; otherwise the
+        // unmatched secret would remain readable in the persisted image.
+        var uncovered = matches.Any(match =>
+            !joinedLines.Contains(
+                detectionText.Substring(match.Start, match.Length),
+                StringComparison.OrdinalIgnoreCase));
+        if (uncovered)
+        {
+            return Suppress(input, "unmapped");
+        }
+
+        var rectangles = lines
+            .Where(line => line.Width > 0 && line.Height > 0 && SensitiveContentDetector.IsHighRisk(line.Text))
+            .Select(line => new MaskRectangle(line.X, line.Y, line.Width, line.Height))
+            .ToArray();
+        if (rectangles.Length == 0)
+        {
+            return Suppress(input, "no_layout");
+        }
+
+        var masked = _masker.Mask(png, rectangles, MaskPaddingPixels);
+        if (masked is null)
+        {
+            return Suppress(input, "mask_failed");
+        }
+
+        return (input with { ScreenshotPng = masked }).WithMetadata(
+            SensitiveMediaMetadata.MaskRectangles,
+            string.Join(
+                ';',
+                rectangles.Select(rectangle =>
+                    FormattableString.Invariant($"{rectangle.X},{rectangle.Y},{rectangle.Width},{rectangle.Height}"))));
+    }
+
+    private static ProcessingEnvelope Suppress(ProcessingEnvelope input, string reason) =>
+        (input with { ScreenshotPng = null, MediaSuppressed = true })
+            .WithMetadata(SensitiveMediaMetadata.MediaSuppressed, "1")
+            .WithMetadata(SensitiveMediaMetadata.FallbackReason, reason);
 }
 
 /// <summary>Always-on local redaction stage. It never depends on a model or network availability.</summary>

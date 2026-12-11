@@ -1,0 +1,536 @@
+using System.Collections.ObjectModel;
+using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace AiAssistant.Desktop.ViewModels;
+
+/// <summary>
+/// Small project/rule editor used by the settings page. Rules are intentionally explicit strings;
+/// P0 does not infer projects from the model, and a bad regex is rejected before it is stored.
+/// </summary>
+public sealed class ProjectSettingsViewModel : ObservableObject
+{
+    private readonly IProjectRepository? _repository;
+    private IReadOnlyList<ProjectRule> _allRules = [];
+    private ProjectRow? _selectedProject;
+    private ProjectRuleRow? _selectedRule;
+    private string _newProjectName = string.Empty;
+    private string _newProjectDescription = string.Empty;
+    private string _projectName = string.Empty;
+    private string _projectDescription = string.Empty;
+    private bool _projectArchived;
+    private string _rulePattern = string.Empty;
+    private int _rulePriority = 100;
+    private bool _ruleEnabled = true;
+    private ProjectRuleFieldOption _ruleField;
+    private ProjectRuleMatchOption _ruleMatch;
+    private string _statusMessage = "项目规则只影响报告归因，不改写原始活动。";
+    private bool _isBusy;
+
+    public ProjectSettingsViewModel(IProjectRepository? repository = null)
+    {
+        _repository = repository;
+        _ruleField = FieldOptions[0];
+        _ruleMatch = MatchOptions[0];
+        RefreshCommand = new AsyncRelayCommand(RefreshAsync, () => HasRepository && !IsBusy);
+        AddProjectCommand = new AsyncRelayCommand(AddProjectAsync, () => HasRepository && !IsBusy);
+        SaveProjectCommand = new AsyncRelayCommand(SaveProjectAsync, () => HasRepository && SelectedProject is not null && !IsBusy);
+        DeleteProjectCommand = new AsyncRelayCommand(DeleteProjectAsync, () => HasRepository && SelectedProject is not null && !IsBusy);
+        AddRuleCommand = new AsyncRelayCommand(AddRuleAsync, () => HasRepository && SelectedProject is not null && !IsBusy);
+        SaveRuleCommand = new AsyncRelayCommand(SaveRuleAsync, () => HasRepository && SelectedRule is not null && !IsBusy);
+        DeleteRuleCommand = new AsyncRelayCommand(DeleteRuleAsync, () => HasRepository && SelectedRule is not null && !IsBusy);
+    }
+
+    public ObservableCollection<ProjectRow> Projects { get; } = [];
+
+    public ObservableCollection<ProjectRuleRow> Rules { get; } = [];
+
+    public IReadOnlyList<ProjectRuleFieldOption> FieldOptions { get; } =
+    [
+        new(ProjectRuleField.AppName, "应用名"),
+        new(ProjectRuleField.WindowTitle, "窗口标题"),
+        new(ProjectRuleField.BrowserHost, "浏览器 Host"),
+        new(ProjectRuleField.BrowserPath, "浏览器路径"),
+        new(ProjectRuleField.FileName, "文件名"),
+        new(ProjectRuleField.Extension, "扩展名")
+    ];
+
+    public IReadOnlyList<ProjectRuleMatchOption> MatchOptions { get; } =
+    [
+        new(ProjectRuleMatch.Contains, "包含"),
+        new(ProjectRuleMatch.Regex, "正则"),
+        new(ProjectRuleMatch.Glob, "通配符")
+    ];
+
+    public IAsyncRelayCommand RefreshCommand { get; }
+
+    public IAsyncRelayCommand AddProjectCommand { get; }
+
+    public IAsyncRelayCommand SaveProjectCommand { get; }
+
+    public IAsyncRelayCommand DeleteProjectCommand { get; }
+
+    public IAsyncRelayCommand AddRuleCommand { get; }
+
+    public IAsyncRelayCommand SaveRuleCommand { get; }
+
+    public IAsyncRelayCommand DeleteRuleCommand { get; }
+
+    public bool HasRepository => _repository is not null;
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (!SetProperty(ref _isBusy, value))
+            {
+                return;
+            }
+
+            RefreshCommand.NotifyCanExecuteChanged();
+            AddProjectCommand.NotifyCanExecuteChanged();
+            SaveProjectCommand.NotifyCanExecuteChanged();
+            DeleteProjectCommand.NotifyCanExecuteChanged();
+            AddRuleCommand.NotifyCanExecuteChanged();
+            SaveRuleCommand.NotifyCanExecuteChanged();
+            DeleteRuleCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    public ProjectRow? SelectedProject
+    {
+        get => _selectedProject;
+        set
+        {
+            if (!SetProperty(ref _selectedProject, value))
+            {
+                return;
+            }
+
+            ProjectName = value?.Name ?? string.Empty;
+            ProjectDescription = value?.Description ?? string.Empty;
+            ProjectArchived = value?.Archived ?? false;
+            OnPropertyChanged(nameof(HasSelectedProject));
+            RebuildRules();
+            NotifyCommandStates();
+        }
+    }
+
+    public bool HasSelectedProject => SelectedProject is not null;
+
+    public ProjectRuleRow? SelectedRule
+    {
+        get => _selectedRule;
+        set
+        {
+            if (!SetProperty(ref _selectedRule, value))
+            {
+                return;
+            }
+
+            RulePattern = value?.Pattern ?? string.Empty;
+            RulePriority = value?.Priority ?? 100;
+            RuleEnabled = value?.Enabled ?? true;
+            if (value is not null)
+            {
+                RuleField = FieldOptions.First(option => option.Kind == value.Field);
+                RuleMatch = MatchOptions.First(option => option.Kind == value.Match);
+            }
+
+            NotifyCommandStates();
+        }
+    }
+
+    public string NewProjectName
+    {
+        get => _newProjectName;
+        set => SetProperty(ref _newProjectName, value);
+    }
+
+    public string NewProjectDescription
+    {
+        get => _newProjectDescription;
+        set => SetProperty(ref _newProjectDescription, value);
+    }
+
+    public string ProjectName
+    {
+        get => _projectName;
+        set => SetProperty(ref _projectName, value);
+    }
+
+    public string ProjectDescription
+    {
+        get => _projectDescription;
+        set => SetProperty(ref _projectDescription, value);
+    }
+
+    public bool ProjectArchived
+    {
+        get => _projectArchived;
+        set => SetProperty(ref _projectArchived, value);
+    }
+
+    public string RulePattern
+    {
+        get => _rulePattern;
+        set => SetProperty(ref _rulePattern, value);
+    }
+
+    public int RulePriority
+    {
+        get => _rulePriority;
+        set => SetProperty(ref _rulePriority, value);
+    }
+
+    public bool RuleEnabled
+    {
+        get => _ruleEnabled;
+        set => SetProperty(ref _ruleEnabled, value);
+    }
+
+    public ProjectRuleFieldOption RuleField
+    {
+        get => _ruleField;
+        set => SetProperty(ref _ruleField, value);
+    }
+
+    public ProjectRuleMatchOption RuleMatch
+    {
+        get => _ruleMatch;
+        set => SetProperty(ref _ruleMatch, value);
+    }
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        private set
+        {
+            if (SetProperty(ref _statusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasStatus));
+            }
+        }
+    }
+
+    public bool HasStatus => !string.IsNullOrEmpty(StatusMessage);
+
+    public async Task InitializeAsync()
+    {
+        if (!HasRepository)
+        {
+            StatusMessage = "当前环境没有接入项目规则存储。";
+            return;
+        }
+
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_repository is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await RefreshCoreAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>Reloads data without the busy guard; callers that already own IsBusy use this.</summary>
+    private async Task RefreshCoreAsync()
+    {
+        if (_repository is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var projectId = SelectedProject?.Id;
+            var projects = await _repository.ListProjectsAsync(CancellationToken.None);
+            _allRules = await _repository.ListRulesAsync(CancellationToken.None);
+            Projects.Clear();
+            foreach (var project in projects)
+            {
+                Projects.Add(new ProjectRow(project));
+            }
+
+            SelectedProject = Projects.FirstOrDefault(item => item.Id == projectId) ?? Projects.FirstOrDefault();
+            StatusMessage = Projects.Count == 0
+                ? "还没有项目。先创建一个项目，再添加应用/标题/URL 规则。"
+                : $"已加载 {Projects.Count} 个项目、{_allRules.Count} 条规则。";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Fire-and-forget during settings construction: a missing/locked projects table must
+            // surface as page status, never as an unobserved task exception.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.ProjectSettingsViewModel.RefreshCore",
+                ex);
+            StatusMessage = "读取项目规则失败；请检查本地存储或数据库迁移状态。";
+        }
+    }
+
+    private async Task AddProjectAsync()
+    {
+        if (_repository is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var createdName = NewProjectName.Trim();
+            await _repository.CreateProjectAsync(createdName, NewProjectDescription, CancellationToken.None);
+            NewProjectName = string.Empty;
+            NewProjectDescription = string.Empty;
+            await RefreshAfterActionAsync("项目已创建。");
+            SelectedProject = Projects.FirstOrDefault(item =>
+                string.Equals(item.Name, createdName, StringComparison.OrdinalIgnoreCase)) ?? SelectedProject;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            StatusMessage = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task SaveProjectAsync()
+    {
+        if (_repository is null || SelectedProject is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var updated = await _repository.UpdateProjectAsync(
+                SelectedProject.Id,
+                ProjectName,
+                ProjectDescription,
+                ProjectArchived,
+                CancellationToken.None);
+            await RefreshAfterActionAsync(updated ? "项目已保存。" : "项目不存在，未保存。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            StatusMessage = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task DeleteProjectAsync()
+    {
+        if (_repository is null || SelectedProject is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var deleted = await _repository.DeleteProjectAsync(SelectedProject.Id, CancellationToken.None);
+            SelectedProject = null;
+            await RefreshAfterActionAsync(deleted ? "项目及其规则已删除。" : "项目不存在。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            StatusMessage = "删除项目失败；请检查本地存储。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task AddRuleAsync()
+    {
+        if (_repository is null || SelectedProject is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await _repository.CreateRuleAsync(
+                SelectedProject.Id,
+                RuleField.Kind,
+                RuleMatch.Kind,
+                RulePattern,
+                RulePriority,
+                CancellationToken.None);
+            RulePattern = string.Empty;
+            await RefreshAfterActionAsync("规则已创建；重新生成日报后生效。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            StatusMessage = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task SaveRuleAsync()
+    {
+        if (_repository is null || SelectedRule is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var updated = await _repository.UpdateRuleAsync(
+                SelectedRule.Id,
+                RuleField.Kind,
+                RuleMatch.Kind,
+                RulePattern,
+                RulePriority,
+                RuleEnabled,
+                CancellationToken.None);
+            await RefreshAfterActionAsync(updated ? "规则已保存；重新生成日报后生效。" : "规则不存在。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            StatusMessage = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task DeleteRuleAsync()
+    {
+        if (_repository is null || SelectedRule is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var deleted = await _repository.DeleteRuleAsync(SelectedRule.Id, CancellationToken.None);
+            SelectedRule = null;
+            await RefreshAfterActionAsync(deleted ? "规则已删除。" : "规则不存在。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            StatusMessage = "删除规则失败；请检查本地存储。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task RefreshAfterActionAsync(string message)
+    {
+        var projectId = SelectedProject?.Id;
+        await RefreshCoreAsync();
+        if (projectId is not null)
+        {
+            SelectedProject = Projects.FirstOrDefault(item => item.Id == projectId) ?? SelectedProject;
+        }
+
+        StatusMessage = message;
+    }
+
+    private void RebuildRules()
+    {
+        Rules.Clear();
+        if (SelectedProject is null)
+        {
+            SelectedRule = null;
+            return;
+        }
+
+        foreach (var rule in _allRules
+                     .Where(rule => rule.ProjectId == SelectedProject.Id)
+                     .OrderBy(rule => rule.Priority)
+                     .ThenBy(rule => rule.Pattern, StringComparer.OrdinalIgnoreCase))
+        {
+            Rules.Add(new ProjectRuleRow(rule));
+        }
+
+        SelectedRule = Rules.FirstOrDefault();
+    }
+
+    private void NotifyCommandStates()
+    {
+        SaveProjectCommand.NotifyCanExecuteChanged();
+        DeleteProjectCommand.NotifyCanExecuteChanged();
+        AddRuleCommand.NotifyCanExecuteChanged();
+        SaveRuleCommand.NotifyCanExecuteChanged();
+        DeleteRuleCommand.NotifyCanExecuteChanged();
+    }
+}
+
+public sealed record ProjectRow(ProjectDefinition Definition)
+{
+    public string Id => Definition.Id;
+
+    public string Name => Definition.Name;
+
+    public string? Description => Definition.Description;
+
+    public bool Archived => Definition.Archived;
+
+    public string DisplayText => Archived ? $"{Name}（已归档）" : Name;
+}
+
+public sealed record ProjectRuleRow(ProjectRule Rule)
+{
+    public string Id => Rule.Id;
+
+    public ProjectRuleField Field => Rule.Field;
+
+    public ProjectRuleMatch Match => Rule.Match;
+
+    public string Pattern => Rule.Pattern;
+
+    public int Priority => Rule.Priority;
+
+    public bool Enabled => Rule.Enabled;
+
+    public string DisplayText =>
+        $"{FieldLabel(Field)} {(Match == ProjectRuleMatch.Contains ? "包含" : Match == ProjectRuleMatch.Regex ? "正则" : "通配符")} “{Pattern}” · P{Priority}" +
+        (Enabled ? string.Empty : " · 已停用");
+
+    private static string FieldLabel(ProjectRuleField field) => field switch
+    {
+        ProjectRuleField.AppName => "应用",
+        ProjectRuleField.WindowTitle => "标题",
+        ProjectRuleField.BrowserHost => "Host",
+        ProjectRuleField.BrowserPath => "路径",
+        ProjectRuleField.FileName => "文件名",
+        ProjectRuleField.Extension => "扩展名",
+        _ => "字段"
+    };
+}
+
+public sealed record ProjectRuleFieldOption(ProjectRuleField Kind, string Label);
+
+public sealed record ProjectRuleMatchOption(ProjectRuleMatch Kind, string Label);

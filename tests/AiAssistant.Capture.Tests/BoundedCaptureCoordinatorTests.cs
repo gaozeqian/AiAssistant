@@ -18,6 +18,7 @@ public sealed class BoundedCaptureCoordinatorTests
     private sealed class InMemoryEventRepository : IEventRepository
     {
         private readonly List<ActivityEvent> _events = [];
+        private readonly List<EventWithMediaWrite> _mediaWrites = [];
         private readonly Lock _sync = new();
         public TimeSpan SimulatedWriteDelay { get; set; } = TimeSpan.Zero;
 
@@ -26,6 +27,14 @@ public sealed class BoundedCaptureCoordinatorTests
             lock (_sync)
             {
                 return _events.ToArray();
+            }
+        }
+
+        public IReadOnlyList<EventWithMediaWrite> MediaWritesSnapshot()
+        {
+            lock (_sync)
+            {
+                return _mediaWrites.ToArray();
             }
         }
 
@@ -42,8 +51,15 @@ public sealed class BoundedCaptureCoordinatorTests
             }
         }
 
-        public Task AppendWithMediaBatchAsync(IReadOnlyList<EventWithMediaWrite> items, CancellationToken ct) =>
-            AppendBatchAsync(items.Select(i => i.Event).ToArray(), ct);
+        public async Task AppendWithMediaBatchAsync(IReadOnlyList<EventWithMediaWrite> items, CancellationToken ct)
+        {
+            lock (_sync)
+            {
+                _mediaWrites.AddRange(items);
+            }
+
+            await AppendBatchAsync(items.Select(i => i.Event).ToArray(), ct);
+        }
 
         public async IAsyncEnumerable<ActivityEvent> QueryAsync(
             EventQuery query,
@@ -156,6 +172,60 @@ public sealed class BoundedCaptureCoordinatorTests
         Assert.DoesNotContain("Master Vault", titles);
         Assert.DoesNotContain("During Pause", titles);
         Assert.DoesNotContain("Late Stale Frame From Pause", titles);
+    }
+
+    [Fact]
+    public async Task SessionPausedApps_DropOnlyThatApp_AndCanBeResumed()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 3, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions { BoundedQueueCapacity = 16 },
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Slack", "Before pause"),
+            CancellationToken.None);
+        await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "Before pause"));
+
+        await coordinator.SetSessionPausedAppsAsync(["Slack"], CancellationToken.None);
+        Assert.Contains("Slack", coordinator.SessionPausedApps);
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(1);
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Slack", "During session pause"),
+            CancellationToken.None);
+        // A composite frame attributed to another app still contains the paused window.
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(
+                ((IClock)clock).Now(),
+                SourceKind.ScreenFrame,
+                "Chrome",
+                "Composite frame",
+                VisibleWindows: [new ScreenCaptureWindowRef("Slack", "Channel")]),
+            CancellationToken.None);
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Rider", "Not paused"),
+            CancellationToken.None);
+        await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "Not paused"));
+
+        Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "During session pause");
+        Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "Composite frame");
+        Assert.True(coordinator.GetMetricsSnapshot().DroppedBySessionPause >= 2);
+
+        await coordinator.SetSessionPausedAppsAsync([], CancellationToken.None);
+        clock.UtcNow = clock.UtcNow.AddSeconds(1);
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Slack", "After resume"),
+            CancellationToken.None);
+        await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "After resume"));
+        Assert.Empty(coordinator.SessionPausedApps);
     }
 
     [Fact]
@@ -385,10 +455,64 @@ public sealed class BoundedCaptureCoordinatorTests
         Assert.True(coordinator.GetMetricsSnapshot().DroppedByBlacklist >= 1);
     }
 
+    [Fact]
+    public async Task SuppressingEnrichment_WithholdsMediaButPersistsTheEvent()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 11, 1, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryEventRepository();
+        var policy = new PrivacyBlacklistPolicy();
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            repo,
+            policy,
+            clock,
+            new CapturePipelineOptions(),
+            NullLogger<BoundedCaptureCoordinator>.Instance,
+            enrichmentPipeline: new SuppressingEnrichmentPipeline());
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(
+                ((IClock)clock).Now(),
+                SourceKind.ScreenFrame,
+                "Code",
+                "Main.cs",
+                RawMediaBytes: [1, 2, 3],
+                MediaKind: ContentKind.ScreenshotPng,
+                PerceptualHash: 0x0F0F_0F0F_0F0F_0F0FUL),
+            CancellationToken.None);
+
+        await WaitUntilAsync(() => repo.Snapshot().Count == 1);
+        var write = Assert.Single(repo.MediaWritesSnapshot());
+        Assert.Null(write.RawMediaBytes);
+        Assert.Equal("1", write.Event.Metadata[SensitiveMediaMetadata.MediaSuppressed]);
+    }
+
     private sealed class ThrowingEnrichmentPipeline : IEventEnrichmentPipeline
     {
         public Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct) =>
             throw new InvalidOperationException("preprocessing unavailable");
+    }
+
+    private sealed class SuppressingEnrichmentPipeline : IEventEnrichmentPipeline
+    {
+        public Task<ActivityEvent> EnrichAsync(EventProcessingRequest request, CancellationToken ct) =>
+            Task.FromResult(request.Event);
+
+        public Task<EventEnrichmentResult> EnrichWithMediaAsync(
+            EventProcessingRequest request,
+            CancellationToken ct)
+        {
+            var metadata = new Dictionary<string, string>(request.Event.Metadata)
+            {
+                [SensitiveMediaMetadata.MediaSuppressed] = "1"
+            };
+            return Task.FromResult(new EventEnrichmentResult(
+                request.Event with { Metadata = metadata },
+                ScreenshotPng: null,
+                MediaSuppressed: true));
+        }
     }
 
     private sealed class FakeScreenCapture(params ScreenCaptureFrame[] frames) : IScreenCapture

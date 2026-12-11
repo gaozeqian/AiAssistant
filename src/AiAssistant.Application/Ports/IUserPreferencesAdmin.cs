@@ -1,3 +1,5 @@
+using AiAssistant.Core.Domain;
+
 namespace AiAssistant.Application.Ports;
 
 /// <summary>
@@ -26,7 +28,15 @@ public sealed record UserPreferencesSnapshot(
     bool ReportIncludeTimeline = true,
     bool ReportIncludeStats = true,
     bool ReportIncludeStandup = true,
-    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null);
+    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null,
+    ReportAudience ReportAudience = ReportAudience.PersonalReview,
+    DateTimeOffset? OnboardingStartedAtUtc = null,
+    DateTimeOffset? OnboardingCompletedAtUtc = null,
+    bool SensitiveScreenshotMasking = true,
+    CalendarSourceKind? CalendarSource = null,
+    string? CalendarIcsPath = null,
+    string? CalendarCalDavUrl = null,
+    string? CalendarCalDavUserName = null);
 
 /// <summary>
 /// Only the values a user explicitly saved through the desktop UI. A null member means "not chosen
@@ -53,7 +63,15 @@ public sealed record UserPreferencesData(
     bool? ReportIncludeTimeline = null,
     bool? ReportIncludeStats = null,
     bool? ReportIncludeStandup = null,
-    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null);
+    IReadOnlyDictionary<string, string>? AppCategoryOverrides = null,
+    ReportAudience? ReportAudience = null,
+    DateTimeOffset? OnboardingStartedAtUtc = null,
+    DateTimeOffset? OnboardingCompletedAtUtc = null,
+    bool? SensitiveScreenshotMasking = null,
+    CalendarSourceKind? CalendarSource = null,
+    string? CalendarIcsPath = null,
+    string? CalendarCalDavUrl = null,
+    string? CalendarCalDavUserName = null);
 
 /// <summary>
 /// Persists <see cref="UserPreferencesData"/> as <c>preferences.json</c> in the user data directory.
@@ -127,6 +145,12 @@ public interface IUserPreferencesAdmin
     /// <summary>Persists the first-run step so a restart resumes the wizard; Done/Skipped stop it.</summary>
     Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default);
 
+    /// <summary>Local funnel timestamp: first time the wizard is shown; never overwritten.</summary>
+    Task MarkOnboardingStartedAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+    /// <summary>Local funnel timestamp: wizard finished or skipped.</summary>
+    Task MarkOnboardingCompletedAsync(CancellationToken ct = default) => Task.CompletedTask;
+
     /// <summary>Persists the newest-first public-cloud consent audit trail (capped by the caller).</summary>
     Task SetPublicCloudConsentHistoryAsync(
         IReadOnlyList<PublicCloudConsentAuditEntry> entries,
@@ -140,6 +164,28 @@ public interface IUserPreferencesAdmin
         bool includeStats,
         bool includeStandup,
         CancellationToken ct = default);
+
+    /// <summary>Persists the output audience for the report presentation layer.</summary>
+    Task SetReportAudienceAsync(ReportAudience audience, CancellationToken ct = default) =>
+        Task.CompletedTask;
+
+    /// <summary>
+    /// Toggles pixel masking of high-risk screenshot regions. The capture pipeline reads the live
+    /// value, so a saved choice applies to the next screenshot without restarting.
+    /// </summary>
+    Task SetSensitiveScreenshotMaskingAsync(bool enabled, CancellationToken ct = default) =>
+        Task.CompletedTask;
+
+    /// <summary>
+    /// Persists the read-only calendar source. A null source disables calendar context; the CalDAV
+    /// password lives only in the encrypted credential store, never in preferences.
+    /// </summary>
+    Task SetCalendarSettingsAsync(
+        CalendarSourceKind? source,
+        string? icsPath,
+        string? calDavUrl,
+        string? calDavUserName,
+        CancellationToken ct = default) => Task.CompletedTask;
 
     /// <summary>Persists per-application category overrides; keys are app names, values are category ids.</summary>
     Task SetAppCategoryOverridesAsync(

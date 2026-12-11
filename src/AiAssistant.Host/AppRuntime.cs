@@ -199,6 +199,7 @@ public sealed class AppRuntime : IAsyncDisposable
             modelsConfiguration,
             modelSecretAdmin,
             provider.GetRequiredService<ILogger<ModelConfigurationAdmin>>()));
+        services.AddSingleton<ILocalModelAdvisor>(new LocalModelAdvisor(dataDirectory));
         services.AddSingleton(connectionFactory);
         services.AddSingleton<IMediaStore>(mediaStore);
         services.AddSingleton(mediaStore);
@@ -214,6 +215,17 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<IEventRepository>()));
         services.AddSingleton<IDatabaseMaintenanceService>(maintenance);
         services.AddSingleton<IReportJobQueue>(jobQueue);
+        var projectRepository = new SqliteProjectRepository(connectionFactory, clock);
+        services.AddSingleton(projectRepository);
+        services.AddSingleton<IProjectRepository>(projectRepository);
+        services.AddSingleton<IProjectAttributionRepository>(projectRepository);
+        services.AddSingleton<ProjectCorrectionUseCase>();
+        services.AddSingleton(provider => new ProjectAttributionService(
+            provider.GetRequiredService<IProjectRepository>(),
+            provider.GetRequiredService<IProjectAttributionRepository>(),
+            provider.GetRequiredService<IModelGateway>(),
+            provider.GetRequiredService<ILogger<ProjectAttributionService>>(),
+            modelsConfiguration.Policy.DefaultTier));
         services.AddSingleton<IVectorIndex>(new HybridSqliteVectorIndex(connectionFactory));
         services.AddSingleton<IRebuildCheckpointStore>(new SqliteRebuildCheckpointStore(connectionFactory));
         services.AddSingleton(secretStore);
@@ -279,6 +291,10 @@ public sealed class AppRuntime : IAsyncDisposable
             [
                 new PerceptualDeduplicationStage(),
                 new TextExtractionStage(provider.GetRequiredService<ITextExtractor>()),
+                // Must run before redaction: the raw text is what locates sensitive regions.
+                new SensitiveMediaStage(
+                    provider.GetService<IImageOcrRecognizer>(),
+                    preferences: provider.GetService<IUserPreferencesAdmin>()),
                 new RedactionStage(),
                 new AudioTranscriptionStage(provider.GetRequiredService<IAsrEngine>()),
                 new SpeakerDiarizationStage(provider.GetRequiredService<ISpeakerDiarizationEngine>())
@@ -329,7 +345,37 @@ public sealed class AppRuntime : IAsyncDisposable
                 environmentMcpPort),
             voiceSessionOptions,
             captureCadenceOptions,
-            provider.GetRequiredService<ILogger<UserPreferencesAdmin>>()));
+            provider.GetRequiredService<ILogger<UserPreferencesAdmin>>(),
+            clock));
+
+        // Read-only calendar context: occurrences live in the encrypted database, and the CalDAV
+        // password lives in its own AES-GCM namespace so model and calendar secrets cannot be
+        // decrypted as each other.
+        services.AddSingleton(provider => new ProtectedFileSecretStore(
+            Path.Combine(dataDirectory, "security", "calendar-secrets.enc"),
+            keyName: "calendar-credentials-v1",
+            aad: "AiAssistant.Calendar.Credentials.v1",
+            keyStore));
+        services.AddSingleton<ICalendarCredentialAdmin>(provider => new CalendarCredentialAdmin(
+            provider.GetRequiredService<ProtectedFileSecretStore>()));
+        services.AddSingleton<IcsFileCalendarSource>(provider => new IcsFileCalendarSource(clock));
+        services.AddSingleton<CalDavCalendarSource>(provider => new CalDavCalendarSource(clock));
+        services.AddSingleton<ICalendarSyncService>(provider => new CalendarSyncService(
+            provider.GetRequiredService<IUserPreferencesAdmin>(),
+            provider.GetRequiredService<ICalendarRepository>(),
+            provider.GetRequiredService<ICalendarCredentialAdmin>(),
+            provider.GetRequiredService<IcsFileCalendarSource>(),
+            provider.GetRequiredService<CalDavCalendarSource>(),
+            clock,
+            provider.GetRequiredService<ILogger<CalendarSyncService>>()));
+        services.AddSingleton<ICalendarContextProvider>(provider => new CalendarContextProvider(
+            provider.GetRequiredService<ICalendarRepository>(),
+            clock,
+            provider.GetService<IUserPreferencesAdmin>()));
+        services.AddSingleton(provider => new CalendarSyncWorker(
+            provider.GetRequiredService<ICalendarSyncService>(),
+            provider.GetRequiredService<IUserPreferencesAdmin>(),
+            provider.GetRequiredService<ILogger<CalendarSyncWorker>>()));
 
         // UI-saved retention wins; environment variables only seed the first launch. Applying here
         // happens before capture starts, so the first write already uses the user's policy.
@@ -352,6 +398,11 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetService<IEventEnrichmentPipeline>()));
         services.AddSingleton<TimelineUseCase>();
         services.AddSingleton<CaptureControlUseCase>();
+        services.AddSingleton(provider => new CaptureTransparencyUseCase(
+            provider.GetRequiredService<IEventRepository>(),
+            provider.GetRequiredService<ICaptureCoordinator>(),
+            clock,
+            provider.GetService<IUserPreferencesAdmin>()));
         services.AddSingleton<DiagnosticsUseCase>();
         services.AddSingleton<ReportUseCase>();
         // The ingest route only exists while the loopback listener runs, and the listener is off until
@@ -443,7 +494,10 @@ public sealed class AppRuntime : IAsyncDisposable
             provider.GetRequiredService<ILogger<ActivityRangeReportService>>(),
             configuration.Policy.DefaultTier,
             provider.GetRequiredService<ReportGenerationOptions>(),
-            provider.GetRequiredService<AppCategoryCatalog>()));
+            provider.GetRequiredService<AppCategoryCatalog>(),
+            provider.GetService<IProjectRepository>(),
+            provider.GetService<ProjectAttributionService>(),
+            provider.GetService<ICalendarContextProvider>()));
         services.AddSingleton<IMeetingReviewService>(provider => new MeetingReviewService(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IModelGateway>(),
@@ -508,10 +562,18 @@ public sealed class AppRuntime : IAsyncDisposable
         services.AddSingleton(mcpEnabledStore);
         services.AddSingleton(CreateMcpOptions(mcpEnabledStore, savedMcpPort));
         services.AddSingleton(new LocalMcpTokenStore(Path.Combine(dataDirectory, "security"), keyStore));
+        services.AddSingleton(provider => new ProjectSummaryService(
+            provider.GetRequiredService<IEventRepository>(),
+            provider.GetRequiredService<IProjectRepository>(),
+            provider.GetRequiredService<IProjectAttributionRepository>()));
+        services.AddSingleton(provider => new ReportEvidenceReader(
+            provider.GetRequiredService<IReportRepository>()));
         services.AddSingleton(provider => new McpToolCatalog(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IReportRepository>(),
-            provider.GetRequiredService<IClock>()));
+            provider.GetRequiredService<IClock>(),
+            provider.GetRequiredService<ProjectSummaryService>(),
+            provider.GetRequiredService<ReportEvidenceReader>()));
         services.AddSingleton(provider => new BrowserTabIngestHandler(
             provider.GetRequiredService<IEventRepository>(),
             provider.GetRequiredService<IClock>(),
@@ -652,6 +714,8 @@ public sealed class AppRuntime : IAsyncDisposable
         // it runs in the background and the diagnostics page reads the cache instead.
         _services.GetService<IModelCapabilityProber>()?.RequestProbe();
 
+        // Read-only calendar refresh runs in the background; a disabled source makes no request.
+        _services.GetService<CalendarSyncWorker>()?.Start();
         await _services.GetRequiredService<ReportJobWorker>().StartAsync(ct);
         if (_services.GetService<EventIndexWorker>() is { } indexWorker)
         {
@@ -757,14 +821,19 @@ public sealed class AppRuntime : IAsyncDisposable
         var capture = new CaptureControlViewModel(
             captureControl,
             _services.GetRequiredService<IPrivacyChannelControl>(),
-            preferences);
+            preferences,
+            _services.GetRequiredService<CaptureTransparencyUseCase>());
         var settings = new SettingsViewModel(
             _services.GetRequiredService<ILocalMcpControl>(),
             _services.GetRequiredService<IModelConfigurationAdmin>(),
             preferences,
             _services.GetRequiredService<IPublicCloudConsentAdmin>(),
             _services.GetRequiredService<IModelConnectionTester>(),
-            _services.GetService<IVectorRebuildProgressSource>());
+            _services.GetService<IVectorRebuildProgressSource>(),
+            _services.GetService<ILocalModelAdvisor>(),
+            _services.GetService<IProjectRepository>(),
+            _services.GetService<ICalendarSyncService>(),
+            _services.GetService<ICalendarCredentialAdmin>());
         var diagnostics = new DiagnosticsViewModel(
             _services.GetRequiredService<DiagnosticsUseCase>(),
             Path.Combine(_dataDirectory, "reports"),
@@ -776,9 +845,14 @@ public sealed class AppRuntime : IAsyncDisposable
             _services.GetService<ICapabilityProvider>(),
             capture,
             settings.ModelConfig,
-            StartCaptureAsync);
+            StartCaptureAsync,
+            _services.GetService<ILocalModelAdvisor>());
         return new ShellViewModel(
-            new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>(), preferences, captureControl),
+            new TimelineViewModel(
+                _services.GetRequiredService<TimelineUseCase>(),
+                preferences,
+                captureControl,
+                _services.GetRequiredService<ProjectCorrectionUseCase>()),
             capture,
             diagnostics,
             new ReportsViewModel(

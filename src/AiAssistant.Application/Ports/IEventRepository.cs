@@ -59,6 +59,60 @@ public interface IEventRepository
         DateOnly toDate,
         CancellationToken ct) =>
         EventRepositoryActivityStats.CollectAsync(this, fromDate, toDate, ct);
+
+    /// <summary>
+    /// One day's aggregate for the transparency panel. The default streams the day; the SQLite
+    /// adapter overrides it with GROUP BY so refreshing the panel never materialises every event.
+    /// </summary>
+    async Task<CaptureDaySummary> GetCaptureDaySummaryAsync(DateOnly localDate, CancellationToken ct)
+    {
+        var apps = new Dictionary<string, (int Count, int Media, DateTimeOffset? Last)>(StringComparer.OrdinalIgnoreCase);
+        var sources = new Dictionary<SourceKind, (int Count, int Media)>();
+        var total = 0;
+        var mediaTotal = 0;
+        DateTimeOffset? last = null;
+
+        await foreach (var item in QueryAsync(
+                           new EventQuery(LocalDate: localDate, Limit: int.MaxValue),
+                           ct))
+        {
+            total++;
+            var hasMedia = item.MediaRef is not null;
+            if (hasMedia)
+            {
+                mediaTotal++;
+            }
+
+            last = last is null || item.Timestamp.OccurredAtUtc > last
+                ? item.Timestamp.OccurredAtUtc
+                : last;
+
+            var app = apps.GetValueOrDefault(item.AppName);
+            apps[item.AppName] = (
+                app.Count + 1,
+                app.Media + (hasMedia ? 1 : 0),
+                app.Last is null || item.Timestamp.OccurredAtUtc > app.Last
+                    ? item.Timestamp.OccurredAtUtc
+                    : app.Last);
+
+            var source = sources.GetValueOrDefault(item.Source);
+            sources[item.Source] = (source.Count + 1, source.Media + (hasMedia ? 1 : 0));
+        }
+
+        return new CaptureDaySummary(
+            localDate,
+            total,
+            mediaTotal,
+            last,
+            apps.OrderByDescending(pair => pair.Value.Count)
+                .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Take(20)
+                .Select(pair => new CaptureAppSummary(pair.Key, pair.Value.Count, pair.Value.Media, pair.Value.Last))
+                .ToArray(),
+            sources.OrderBy(pair => pair.Key)
+                .Select(pair => new CaptureSourceSummary(pair.Key, pair.Value.Count, pair.Value.Media))
+                .ToArray());
+    }
 }
 
 internal static class EventRepositoryActivityStats

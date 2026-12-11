@@ -66,10 +66,26 @@ public sealed class ReportRepositoryTests : IDisposable
 
         Assert.Equal(1, v1.Version);
         Assert.Equal(2, v2.Version);
+        Assert.Equal(ReportReviewState.Draft, v1.ReviewState);
+        Assert.Equal(ReportReviewState.Draft, v2.ReviewState);
         var latest = await repository.GetLatestAsync(date, CancellationToken.None);
         Assert.Equal(2, latest!.Version);
         Assert.Equal("# 日报 v2", latest.Markdown);
         Assert.Equal(2, (await repository.ListVersionsAsync(date, CancellationToken.None)).Count);
+
+        var confirmedAt = new DateTimeOffset(2026, 11, 20, 8, 30, 0, TimeSpan.Zero);
+        Assert.True(await repository.SetReviewStateAsync(
+            v1.Id,
+            ReportReviewState.Confirmed,
+            confirmedAt,
+            "已核对证据",
+            CancellationToken.None));
+        var versions = await repository.ListVersionsAsync(date, CancellationToken.None);
+        var reviewed = versions.Single(item => item.Id == v1.Id);
+        Assert.Equal(ReportReviewState.Confirmed, reviewed.ReviewState);
+        Assert.Equal(confirmedAt, reviewed.ConfirmedAtUtc);
+        Assert.Equal("已核对证据", reviewed.ReviewNote);
+        Assert.Equal(v1.GeneratedAtUtc, await repository.GetFirstGeneratedAtUtcAsync(CancellationToken.None));
 
         await using (var conn = await factory.OpenConnectionAsync(CancellationToken.None))
         await using (var checkpoint = conn.CreateCommand())

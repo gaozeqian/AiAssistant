@@ -15,8 +15,45 @@
       <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
     </Style>
   </UserControl.Styles>
-  <Grid RowDefinitions="Auto,Auto,*">
-    <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+  <Grid RowDefinitions="Auto,Auto,Auto,*">
+    <!-- 审阅状态：确认只标记版本，不改写正文；需要改内容时先修正时间线再重生成。 -->
+    <Border Grid.Row="0" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+            Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12" IsVisible="{Binding HasSelectedReport}">
+      <StackPanel Spacing="{DynamicResource SpacingSm}">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Center">
+            <TextBlock Text="审阅状态" FontWeight="SemiBold" />
+            <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                    Padding="8,2">
+              <TextBlock Text="{Binding ReviewStateText}" FontSize="{DynamicResource FontSizeCaption}"
+                         FontWeight="SemiBold" />
+            </Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+            <Button Classes="primary" Content="确认定稿" Command="{Binding ConfirmReportCommand}"
+                    IsEnabled="{Binding CanConfirm}" automation:AutomationProperties.Name="确认日报定稿" />
+            <Button Classes="secondary" Content="退回草稿" Command="{Binding ReopenReportCommand}"
+                    IsEnabled="{Binding CanReopen}" automation:AutomationProperties.Name="退回日报草稿" />
+          </StackPanel>
+        </Grid>
+        <TextBlock Text="确认只标记版本，不会改写模型正文与证据引用；需要修改内容时，请先在时间线修正来源，再重新生成。"
+                   FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                   TextWrapping="Wrap" />
+        <TextBox Text="{Binding ReviewNote, Mode=TwoWay}" AcceptsReturn="True" MinHeight="58"
+                 IsEnabled="{Binding CanEditReviewNote}"
+                 PlaceholderText="人工备注（可选，仅保存在本机加密数据库）"
+                 automation:AutomationProperties.Name="日报人工备注" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="{Binding ReviewStatusMessage}" Foreground="{DynamicResource MutedBrush}"
+                     TextWrapping="Wrap" VerticalAlignment="Center" Classes="liveStatus"
+                     IsVisible="{Binding HasReviewStatus}" />
+          <Button Grid.Column="1" Classes="secondary" Content="保存备注"
+                  Command="{Binding SaveReviewNoteCommand}" IsEnabled="{Binding CanEditReviewNote}"
+                  automation:AutomationProperties.Name="保存日报人工备注" />
+        </Grid>
+      </StackPanel>
+    </Border>
+    <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
             Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12">
       <StackPanel Spacing="{DynamicResource SpacingSm}">
         <TextBlock Text="站会视图" FontWeight="SemiBold" />
@@ -24,7 +61,7 @@
       </StackPanel>
     </Border>
     <!-- 结论级证据回链：Markdown 里的 [E#] 在这里变成可点击的时间线入口。 -->
-    <Border Grid.Row="1" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+    <Border Grid.Row="2" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
             Padding="{DynamicResource SpaceMd}" Margin="0,0,0,12" IsVisible="{Binding HasReportClaims}">
       <StackPanel Spacing="{DynamicResource SpacingSm}">
         <TextBlock Text="证据回链" FontWeight="SemiBold" />
@@ -66,7 +103,7 @@
       </StackPanel>
     </Border>
     <!-- 正文铺满阅读区：不再限宽，窗口拉宽时 Markdown 跟着变宽。MarkdownScrollViewer 自己滚，外面不再套一层。 -->
-    <Grid Grid.Row="2">
+    <Grid Grid.Row="3">
       <Grid IsVisible="{Binding !IsDiffVisible}">
         <!-- 切换版本时不沿用上一次的滚动位置。 -->
         <md:MarkdownScrollViewer Markdown="{Binding Markdown}" SaveScrollValueWhenContentUpdated="False">

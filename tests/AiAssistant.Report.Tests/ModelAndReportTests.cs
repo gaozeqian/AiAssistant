@@ -242,10 +242,320 @@ public sealed class ReportGenerationTests
         Assert.Equal(1, actions[0].GetProperty("EvidenceNumbers")[0].GetInt32());
     }
 
+    [Fact]
+    public async Task Generator_ProjectRules_RenderDeterministicProjectTable()
+    {
+        var events = new InMemoryEventRepository(
+        [
+            Event("e1", BaseUtc, "Rider", "AiAssistant Reports", "实现项目归因", endedAt: BaseUtc.AddMinutes(30))
+        ]);
+        var projects = new InMemoryProjectRepository(
+            [new ProjectDefinition("prj", "AiAssistant", null, false)],
+            [new ProjectRule("rule", "prj", ProjectRuleField.WindowTitle, ProjectRuleMatch.Contains, "AiAssistant", 10, true)]);
+        var runner = new ReportGenerationRunner(
+            events,
+            new ScriptedModelGateway { Operational = false },
+            new InMemoryReportRepository(),
+            new SystemClock(),
+            new SensitiveDataRedactor(),
+            new ReportGenerationOptions { MaxStructuredRetries = 1 },
+            NullLogger<ReportGenerationRunner>.Instance,
+            projects);
+
+        var outcome = await runner.GenerateAsync(
+            new ReportJobRequest(Date, ReportTriggerSource.Manual),
+            CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        Assert.Contains("## 项目进展", outcome.Report!.Markdown, StringComparison.Ordinal);
+        Assert.Contains("| AiAssistant |", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("30 分钟", outcome.Report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FocusScore_UsesDeepWorkAndContextSwitches_AndIsUnavailableForTinySamples()
+    {
+        var aggregator = new ActivityDigestAggregator();
+        aggregator.Add(Event("f1", BaseUtc, "Rider", "Main.cs", endedAt: BaseUtc.AddMinutes(35)));
+        aggregator.Add(Event("f2", BaseUtc.AddMinutes(40), "Slack", "Chat", endedAt: BaseUtc.AddMinutes(42)));
+        aggregator.Add(Event("f3", BaseUtc.AddMinutes(43), "Rider", "Tests.cs", endedAt: BaseUtc.AddMinutes(70)));
+        var digest = aggregator.Build();
+
+        var score = FocusScoreCalculator.Compute(digest, new AppCategoryCatalog());
+
+        Assert.InRange(score.Score, 0, 100);
+        Assert.NotEqual("样本不足", score.Level);
+        Assert.Contains("深度工作块", score.Summary, StringComparison.Ordinal);
+
+        var tiny = new ActivityDigestAggregator();
+        tiny.Add(Event("t1", BaseUtc, "Rider", "Main.cs", endedAt: BaseUtc.AddMinutes(5)));
+        Assert.Equal("样本不足", FocusScoreCalculator.Compute(tiny.Build(), new AppCategoryCatalog()).Level);
+    }
+
+    [Fact]
+    public async Task RangeReport_ProjectRules_RenderProjectProgressSection()
+    {
+        var events = new InMemoryEventRepository(
+        [
+            Event("e1", BaseUtc, "Rider", "AiAssistant Weekly", "完成项目周报", endedAt: BaseUtc.AddMinutes(25))
+        ]);
+        var projects = new InMemoryProjectRepository(
+            [new ProjectDefinition("prj", "AiAssistant", null, false)],
+            [new ProjectRule("rule", "prj", ProjectRuleField.WindowTitle, ProjectRuleMatch.Contains, "AiAssistant", 10, true)]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway { Operational = false },
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance,
+            ModelEndpointTier.LocalOffline,
+            new ReportGenerationOptions(),
+            categories: null,
+            projects);
+
+        var report = await service.GenerateAsync(Date, Date, CancellationToken.None);
+
+        Assert.Contains("## 项目进展", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("AiAssistant", report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RangeReport_IncludesCalendarPlanSection()
+    {
+        var events = new InMemoryEventRepository(
+            [Event("e1", BaseUtc, "Rider", "Main.cs", "实现日历集成", endedAt: BaseUtc.AddMinutes(25))]);
+        var calendar = new FakeCalendarContext(
+        [
+            new CalendarContextEntry(Date, new TimeOnly(14, 0), new TimeOnly(15, 0), "客户评审", null, AllDay: false)
+        ]);
+        var service = new ActivityRangeReportService(
+            events,
+            new ScriptedModelGateway { Operational = false },
+            new SensitiveDataRedactor(),
+            NullLogger<ActivityRangeReportService>.Instance,
+            ModelEndpointTier.LocalOffline,
+            new ReportGenerationOptions(),
+            categories: null,
+            projects: null,
+            projectAttributions: null,
+            calendar: calendar);
+
+        var report = await service.GenerateAsync(Date, Date, CancellationToken.None);
+
+        Assert.Contains("## 会议与计划", report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("14:00-15:00 客户评审", report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AttributionService_UsesModelForUnmatched_AndNeverOverwritesUser()
+    {
+        var events = new[]
+        {
+            Event("e1", BaseUtc, "Rider", "维护项目门户")
+        };
+        var projects = new InMemoryProjectRepository(
+            [
+                new ProjectDefinition("ai", "AiAssistant", null, false),
+                new ProjectDefinition("portal", "门户", null, false)
+            ],
+            []);
+        var store = new InMemoryAttributionRepository();
+        var gateway = new ScriptedModelGateway
+        {
+            CustomAttribution = """
+                {"attributions":[{"eventId":"e1","project":"AiAssistant","confidence":0.9}]}
+                """
+        };
+        var service = new ProjectAttributionService(
+            projects,
+            store,
+            gateway,
+            NullLogger<ProjectAttributionService>.Instance);
+
+        var first = await service.AttributeAsync(events, CancellationToken.None);
+
+        Assert.True(first.TryGetValue("e1", out var modelAttribution));
+        Assert.Equal(ProjectAttributionMethod.Model, modelAttribution!.Method);
+        Assert.Equal("ai", modelAttribution.ProjectId);
+        Assert.Equal("ai", (await store.GetForEventsAsync(["e1"], CancellationToken.None))["e1"].ProjectId);
+
+        Assert.True(await store.UpsertAsync(
+            new ProjectAttribution("e1", "portal", ProjectAttributionMethod.User, null, 1),
+            CancellationToken.None));
+        var second = await service.AttributeAsync(events, CancellationToken.None);
+
+        Assert.Equal(ProjectAttributionMethod.User, second["e1"].Method);
+        Assert.Equal("portal", second["e1"].ProjectId);
+    }
+
+    [Fact]
+    public async Task DailyReport_IncludesCalendarContextAsPlanBackground()
+    {
+        var events = new InMemoryEventRepository(
+            [Event("e1", BaseUtc, "Rider", "Main.cs", "实现日历集成")]);
+        var model = new ScriptedModelGateway();
+        var reports = new InMemoryReportRepository();
+        var calendar = new FakeCalendarContext(
+        [
+            new CalendarContextEntry(
+                Date,
+                new TimeOnly(10, 0),
+                new TimeOnly(10, 30),
+                "架构评审",
+                "会议室 A",
+                AllDay: false)
+        ]);
+        var runner = CreateRunner(events, model, reports, calendar);
+
+        var outcome = await runner.GenerateAsync(
+            new ReportJobRequest(Date, ReportTriggerSource.Manual),
+            CancellationToken.None);
+
+        Assert.True(outcome.Succeeded);
+        Assert.NotNull(outcome.Report);
+        Assert.Contains("## 会议与计划", outcome.Report!.Markdown, StringComparison.Ordinal);
+        Assert.Contains("10:00-10:30 架构评审", outcome.Report.Markdown, StringComparison.Ordinal);
+        Assert.Contains("会议室 A", outcome.Report.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProjectSummary_AppliesUserRuleAndStoredModelPrecedence()
+    {
+        var events = new InMemoryEventRepository(
+        [
+            Event("e1", BaseUtc, "Rider", "Main.cs"),
+            Event("e2", BaseUtc.AddMinutes(5), "Chrome", "Docs"),
+            Event("e3", BaseUtc.AddMinutes(10), "Terminal", "build")
+        ]);
+        var projects = new InMemoryProjectRepository(
+            [
+                new ProjectDefinition("ai", "AiAssistant", null, false),
+                new ProjectDefinition("portal", "门户", null, false),
+                new ProjectDefinition("ops", "运维", null, false)
+            ],
+            [
+                new ProjectRule("r1", "ai", ProjectRuleField.AppName, ProjectRuleMatch.Contains, "Rider", 0, true)
+            ]);
+        var store = new InMemoryAttributionRepository();
+        Assert.True(await store.UpsertAsync(
+            new ProjectAttribution("e1", "portal", ProjectAttributionMethod.Model, null, 0.9),
+            CancellationToken.None));
+        Assert.True(await store.UpsertAsync(
+            new ProjectAttribution("e2", "portal", ProjectAttributionMethod.User, null, 1),
+            CancellationToken.None));
+        Assert.True(await store.UpsertAsync(
+            new ProjectAttribution("e3", "ops", ProjectAttributionMethod.Model, null, 0.8),
+            CancellationToken.None));
+
+        var summary = await new ProjectSummaryService(events, projects, store)
+            .GetAsync(Date, Date, null, CancellationToken.None);
+
+        Assert.Equal(3, summary.TotalEvents);
+        var ai = Assert.Single(summary.Projects, entry => entry.ProjectName == "AiAssistant");
+        Assert.Equal(1, ai.EventCount);
+        var portal = Assert.Single(summary.Projects, entry => entry.ProjectName == "门户");
+        Assert.Equal(1, portal.EventCount);
+        var ops = Assert.Single(summary.Projects, entry => entry.ProjectName == "运维");
+        Assert.Equal(1, ops.EventCount);
+    }
+
+    private sealed class FakeCalendarContext(IReadOnlyList<CalendarContextEntry> entries)
+        : ICalendarContextProvider
+    {
+        public Task<IReadOnlyList<CalendarContextEntry>> GetAsync(
+            DateOnly fromDate,
+            DateOnly toDate,
+            CancellationToken ct = default) =>
+            Task.FromResult(entries);
+    }
+
+    private sealed class InMemoryAttributionRepository : IProjectAttributionRepository
+    {
+        private readonly Dictionary<string, ProjectAttribution> _items = new(StringComparer.Ordinal);
+
+        public Task<IReadOnlyDictionary<string, ProjectAttribution>> GetForEventsAsync(
+            IReadOnlyCollection<string> eventIds,
+            CancellationToken ct)
+        {
+            IReadOnlyDictionary<string, ProjectAttribution> result = eventIds
+                .Where(_items.ContainsKey)
+                .ToDictionary(id => id, id => _items[id], StringComparer.Ordinal);
+            return Task.FromResult(result);
+        }
+
+        public Task<bool> UpsertAsync(ProjectAttribution attribution, CancellationToken ct)
+        {
+            if (_items.TryGetValue(attribution.EventId, out var existing))
+            {
+                if (existing.Method == ProjectAttributionMethod.User &&
+                    attribution.Method != ProjectAttributionMethod.User)
+                {
+                    return Task.FromResult(false);
+                }
+
+                if (existing.Method == ProjectAttributionMethod.Rule &&
+                    attribution.Method == ProjectAttributionMethod.Model)
+                {
+                    return Task.FromResult(false);
+                }
+            }
+
+            _items[attribution.EventId] = attribution;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> DeleteAsync(string eventId, CancellationToken ct) =>
+            Task.FromResult(_items.Remove(eventId));
+    }
+
+    private sealed class InMemoryProjectRepository(
+        IReadOnlyList<ProjectDefinition> projects,
+        IReadOnlyList<ProjectRule> rules) : IProjectRepository
+    {
+        public Task<IReadOnlyList<ProjectDefinition>> ListProjectsAsync(CancellationToken ct) =>
+            Task.FromResult(projects);
+
+        public Task<IReadOnlyList<ProjectRule>> ListRulesAsync(CancellationToken ct) =>
+            Task.FromResult(rules);
+
+        public Task<string> CreateProjectAsync(string name, string? description, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<bool> UpdateProjectAsync(
+            string projectId,
+            string name,
+            string? description,
+            bool archived,
+            CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<bool> DeleteProjectAsync(string projectId, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<string> CreateRuleAsync(
+            string projectId,
+            ProjectRuleField field,
+            ProjectRuleMatch match,
+            string pattern,
+            int priority,
+            CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<bool> UpdateRuleAsync(
+            string ruleId,
+            ProjectRuleField field,
+            ProjectRuleMatch match,
+            string pattern,
+            int priority,
+            bool enabled,
+            CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<bool> DeleteRuleAsync(string ruleId, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+
     private static ReportGenerationRunner CreateRunner(
         IEventRepository events,
         IModelGateway model,
-        IReportRepository reports) =>
+        IReportRepository reports,
+        ICalendarContextProvider? calendar = null) =>
         new(
             events,
             model,
@@ -253,7 +563,8 @@ public sealed class ReportGenerationTests
             new SystemClock(),
             new SensitiveDataRedactor(),
             new ReportGenerationOptions { MaxStructuredRetries = 1 },
-            NullLogger<ReportGenerationRunner>.Instance);
+            NullLogger<ReportGenerationRunner>.Instance,
+            calendar: calendar);
 
     private static ActivityEvent Event(
         string id,
@@ -277,6 +588,7 @@ public sealed class ReportGenerationTests
         public int ReduceCalls { get; private set; }
         public bool AlwaysInvalidReduce { get; init; }
         public string? CustomReduce { get; init; }
+        public string? CustomAttribution { get; init; }
         public bool Operational { get; init; } = true;
         public CapabilityState Capability => Operational
             ? CapabilityState.Supported(CapabilityKind.AccessibilityText, "fake model")
@@ -290,6 +602,11 @@ public sealed class ReportGenerationTests
             {
                 SegmentCalls++;
                 return Task.FromResult(Result("完成模型网关与日报面板开发。"));
+            }
+
+            if (request.Purpose == "project-attribution")
+            {
+                return Task.FromResult(Result(CustomAttribution ?? """{"attributions":[]}"""));
             }
 
             ReduceCalls++;

@@ -16,19 +16,23 @@ public static class ReportPresentationRenderer
         bool includeTimeline,
         bool includeStats,
         bool includeStandup,
-        IReadOnlyList<DailyActivityStat>? dailyStats = null)
+        IReadOnlyList<DailyActivityStat>? dailyStats = null,
+        ReportAudience audience = ReportAudience.PersonalReview)
     {
         if (string.IsNullOrWhiteSpace(markdown))
         {
             return markdown;
         }
 
-        if (template == ReportTemplateKind.Standup)
+        // The standup view is internal by design; team/client audiences fall through to normal
+        // section filtering so the standup never leaks.
+        if (template == ReportTemplateKind.Standup && audience == ReportAudience.PersonalReview)
         {
             return RenderStandup(markdown, dailyStats);
         }
 
-        if (includeSummary && includeTimeline && includeStats && includeStandup)
+        if (audience == ReportAudience.PersonalReview &&
+            includeSummary && includeTimeline && includeStats && includeStandup)
         {
             return markdown;
         }
@@ -38,9 +42,15 @@ public static class ReportPresentationRenderer
         foreach (var section in document.Sections)
         {
             var kind = Classify(section.Heading);
+            if (!KeepForAudience(kind, audience))
+            {
+                continue;
+            }
+
             var keep = kind switch
             {
-                SectionKind.Summary => includeSummary,
+                SectionKind.Overview or SectionKind.Highlights or SectionKind.Projects or SectionKind.Insights
+                    => includeSummary,
                 SectionKind.Timeline => includeTimeline,
                 SectionKind.Stats => includeStats,
                 SectionKind.Standup => includeStandup,
@@ -58,6 +68,20 @@ public static class ReportPresentationRenderer
 
         return builder.ToString().TrimEnd() + "\n";
     }
+
+    /// <summary>
+    /// Audience filtering is a presentation decision, not a model rewrite. It deliberately keeps
+    /// the canonical Markdown and its [E#] references intact.
+    /// </summary>
+    private static bool KeepForAudience(SectionKind kind, ReportAudience audience) => audience switch
+    {
+        ReportAudience.TeamUpdate => kind is not (
+            SectionKind.Timeline or SectionKind.Stats or SectionKind.Standup or SectionKind.Evidence),
+        ReportAudience.ClientProgress => kind is not (
+            SectionKind.Highlights or SectionKind.Timeline or SectionKind.Stats or
+            SectionKind.Standup or SectionKind.Evidence),
+        _ => true
+    };
 
     private static string RenderStandup(
         string markdown,
@@ -148,13 +172,30 @@ public static class ReportPresentationRenderer
             return SectionKind.Stats;
         }
 
-        if (heading.Contains("概览", StringComparison.Ordinal) ||
-            heading.Contains("总结", StringComparison.Ordinal) ||
-            heading.Contains("成果", StringComparison.Ordinal) ||
-            heading.Contains("项目进展", StringComparison.Ordinal) ||
-            heading.Contains("洞察", StringComparison.Ordinal))
+        if (heading.Contains("证据", StringComparison.Ordinal))
         {
-            return SectionKind.Summary;
+            return SectionKind.Evidence;
+        }
+
+        if (heading.Contains("关键成果", StringComparison.Ordinal))
+        {
+            return SectionKind.Highlights;
+        }
+
+        if (heading.Contains("项目进展", StringComparison.Ordinal))
+        {
+            return SectionKind.Projects;
+        }
+
+        if (heading.Contains("洞察", StringComparison.Ordinal))
+        {
+            return SectionKind.Insights;
+        }
+
+        if (heading.Contains("概览", StringComparison.Ordinal) ||
+            heading.Contains("总结", StringComparison.Ordinal))
+        {
+            return SectionKind.Overview;
         }
 
         return SectionKind.Other;
@@ -163,10 +204,14 @@ public static class ReportPresentationRenderer
     private enum SectionKind
     {
         Other,
-        Summary,
+        Overview,
+        Highlights,
+        Projects,
+        Insights,
         Timeline,
         Stats,
-        Standup
+        Standup,
+        Evidence
     }
 
     private sealed record MarkdownSection(string Heading, string Text);

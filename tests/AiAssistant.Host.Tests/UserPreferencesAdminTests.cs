@@ -1,5 +1,6 @@
 using AiAssistant.Application.Policies;
 using AiAssistant.Application.Ports;
+using AiAssistant.Core.Domain;
 using AiAssistant.Storage;
 using AiAssistant.Testing.Common;
 using AiAssistant.Voice;
@@ -28,6 +29,30 @@ public sealed class UserPreferencesAdminTests
         Assert.Equal("sherpa", admin.Current.AsrEngine);
         Assert.Equal(90, admin.Current.CaptureIdleSeconds);
         Assert.Empty(admin.Current.CaptureDirectories);
+    }
+
+    [Fact]
+    public async Task ConcurrentSetters_DoNotLoseEachOthersChoices()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(directory, new UserPreferencesData(), out _, out _);
+
+        var saves = Enumerable.Range(0, 20)
+            .Select(index => index % 2 == 0
+                ? admin.SetThemeAsync("dark", CancellationToken.None)
+                : admin.SetMcpPortAsync(47832, CancellationToken.None))
+            .ToArray();
+        await Task.WhenAll(saves);
+
+        Assert.Equal("dark", admin.Current.Theme);
+        Assert.Equal(47832, admin.Current.McpPort);
+        var reloaded = CreateAdmin(
+            directory,
+            new UserPreferencesStore(directory.Path).Load(),
+            out _,
+            out _);
+        Assert.Equal("dark", reloaded.Current.Theme);
+        Assert.Equal(47832, reloaded.Current.McpPort);
     }
 
     [Fact]
@@ -68,6 +93,11 @@ public sealed class UserPreferencesAdminTests
         await admin.SetOnboardingStateAsync(OnboardingState.Skipped, CancellationToken.None);
         Assert.Equal(OnboardingState.Skipped, admin.Current.OnboardingState);
 
+        await admin.MarkOnboardingStartedAsync(CancellationToken.None);
+        await admin.MarkOnboardingCompletedAsync(CancellationToken.None);
+        Assert.NotNull(admin.Current.OnboardingStartedAtUtc);
+        Assert.NotNull(admin.Current.OnboardingCompletedAtUtc);
+
         var consentHistory = new[]
         {
             new PublicCloudConsentAuditEntry(
@@ -88,6 +118,23 @@ public sealed class UserPreferencesAdminTests
         Assert.Equal(ReportTemplateKind.Weekly, admin.Current.ReportTemplate);
         Assert.False(admin.Current.ReportIncludeTimeline);
         Assert.False(admin.Current.ReportIncludeStandup);
+
+        await admin.SetReportAudienceAsync(ReportAudience.ClientProgress, CancellationToken.None);
+        Assert.Equal(ReportAudience.ClientProgress, admin.Current.ReportAudience);
+
+        Assert.True(admin.Current.SensitiveScreenshotMasking);
+        await admin.SetSensitiveScreenshotMaskingAsync(false, CancellationToken.None);
+        Assert.False(admin.Current.SensitiveScreenshotMasking);
+
+        await admin.SetCalendarSettingsAsync(
+            CalendarSourceKind.CalDav,
+            null,
+            "https://cal.example.test/calendars/alice/",
+            "alice",
+            CancellationToken.None);
+        Assert.Equal(CalendarSourceKind.CalDav, admin.Current.CalendarSource);
+        Assert.Equal("https://cal.example.test/calendars/alice/", admin.Current.CalendarCalDavUrl);
+        Assert.Equal("alice", admin.Current.CalendarCalDavUserName);
 
         var catalog = new AppCategoryCatalog(admin);
         Assert.Equal(ActivityCategory.Development, catalog.Resolve("Rider"));
@@ -118,6 +165,11 @@ public sealed class UserPreferencesAdminTests
         Assert.False(reloaded.Current.ReportIncludeTimeline);
         Assert.True(reloaded.Current.ReportIncludeStats);
         Assert.False(reloaded.Current.ReportIncludeStandup);
+        Assert.Equal(ReportAudience.ClientProgress, reloaded.Current.ReportAudience);
+        Assert.False(reloaded.Current.SensitiveScreenshotMasking);
+        Assert.Equal(CalendarSourceKind.CalDav, reloaded.Current.CalendarSource);
+        Assert.Equal("https://cal.example.test/calendars/alice/", reloaded.Current.CalendarCalDavUrl);
+        Assert.Equal("alice", reloaded.Current.CalendarCalDavUserName);
         Assert.Equal("Documentation", reloaded.Current.AppCategoryOverrides?["Rider"]);
         Assert.Equal(
             ActivityCategory.Documentation,

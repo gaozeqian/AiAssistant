@@ -96,6 +96,56 @@ public sealed class EncryptedStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureDaySummary_AggregatesAppsSourcesAndMediaForTheDay()
+    {
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "transparency") };
+        var key = RandomNumberGenerator.GetBytes(32);
+        var factory = new EncryptedSqliteConnectionFactory(options, new StaticKeyStore(key));
+        var mediaStore = new AesGcmMediaStore(factory, new StaticKeyStore(key));
+        var repo = new SqliteEventRepository(factory, mediaStore);
+        await new SqliteDatabaseMaintenanceService(factory).InitializeAsync(CancellationToken.None);
+
+        var day = new DateOnly(2026, 11, 20);
+        var at = new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
+        var timestamp = OccurredTimestamp.FromInstant(at, TimeZoneInfo.Utc);
+        var withMedia = new ActivityEvent(
+            "evt-media",
+            timestamp,
+            SourceKind.ScreenFrame,
+            "Rider",
+            "Main.cs");
+        await repo.AppendWithMediaBatchAsync(
+            [new EventWithMediaWrite(withMedia, [1, 2, 3, 4], ContentKind.ScreenshotPng)],
+            CancellationToken.None);
+        await repo.AppendBatchAsync(
+        [
+            new ActivityEvent(
+                "evt-window",
+                OccurredTimestamp.FromInstant(at.AddMinutes(1), TimeZoneInfo.Utc),
+                SourceKind.WindowActivity,
+                "Rider",
+                "Tests.cs"),
+            new ActivityEvent(
+                "evt-browser",
+                OccurredTimestamp.FromInstant(at.AddMinutes(2), TimeZoneInfo.Utc),
+                SourceKind.BrowserTab,
+                "Chrome",
+                "Docs")
+        ], CancellationToken.None);
+
+        var summary = await repo.GetCaptureDaySummaryAsync(day, CancellationToken.None);
+
+        Assert.Equal(3, summary.EventCount);
+        Assert.Equal(1, summary.MediaCount);
+        Assert.Equal(2, summary.Apps.Count);
+        Assert.Equal("Rider", summary.Apps[0].AppName);
+        Assert.Equal(2, summary.Apps[0].EventCount);
+        Assert.Equal(1, summary.Apps[0].MediaCount);
+        Assert.Contains(summary.Sources, item => item.Source == SourceKind.ScreenFrame && item.MediaCount == 1);
+        Assert.Equal(at.AddMinutes(2), summary.LastOccurredAtUtc);
+    }
+
+    [Fact]
     public async Task OsKeyStore_SupportsWrapperRotation_AndDiagnosesRevokedPermissions()
     {
         var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "case2") };

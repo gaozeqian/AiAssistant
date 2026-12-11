@@ -317,11 +317,16 @@ enum MacNativeCapabilities {
             request.usesLanguageCorrection = true
             request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
 
+            // Vision returns normalized boxes with a bottom-left origin; sensitive-media masking
+            // needs pixel rectangles with a top-left origin.
+            let pixelSize = imagePixelSize(imageData) ?? CGSize(width: 1, height: 1)
+
             let handler = VNImageRequestHandler(data: imageData, options: [:])
             do {
                 try handler.perform([request])
                 if let observations = request.results, !observations.isEmpty {
                     var lines: [String] = []
+                    var lineDtos: [MacOcrLineDto] = []
                     var confidenceSum = 0.0
                     for obs in observations {
                         if let top = obs.topCandidates(1).first {
@@ -329,6 +334,14 @@ enum MacNativeCapabilities {
                             if !trimmed.isEmpty {
                                 lines.append(trimmed)
                                 confidenceSum += Double(top.confidence)
+                                lineDtos.append(MacOcrLineDto(
+                                    text: trimmed,
+                                    x: Int((obs.boundingBox.origin.x * pixelSize.width).rounded()),
+                                    y: Int(((1 - obs.boundingBox.origin.y - obs.boundingBox.height) * pixelSize.height).rounded()),
+                                    width: max(1, Int((obs.boundingBox.width * pixelSize.width).rounded())),
+                                    height: max(1, Int((obs.boundingBox.height * pixelSize.height).rounded())),
+                                    confidence: Double(top.confidence)
+                                ))
                             }
                         }
                     }
@@ -337,7 +350,8 @@ enum MacNativeCapabilities {
                         return .success(MacExtractedTextDto(
                             text: String(lines.joined(separator: "\n").prefix(2048)),
                             source: "ocr",
-                            confidence: avgConf
+                            confidence: avgConf,
+                            lines: lineDtos
                         ))
                     }
                 }
@@ -347,6 +361,17 @@ enum MacNativeCapabilities {
         }
 
         return .success(MacExtractedTextDto(text: "", source: "none", confidence: 0.0))
+    }
+
+    private static func imagePixelSize(_ data: Data) -> CGSize? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.doubleValue,
+              let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.doubleValue,
+              width > 0, height > 0 else {
+            return nil
+        }
+        return CGSize(width: width, height: height)
     }
 
     private static func collectSafeAccessibleStrings(

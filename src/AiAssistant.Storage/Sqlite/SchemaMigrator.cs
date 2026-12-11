@@ -227,6 +227,74 @@ internal static class SchemaMigrator
             );
 
             CREATE INDEX IF NOT EXISTS ix_range_reports_range ON range_reports(from_date, to_date, version);
+            """),
+        new(
+            new SchemaVersion(12, "S17_ReportReviewState"),
+            """
+            ALTER TABLE daily_reports ADD COLUMN review_state INTEGER NULL;
+            ALTER TABLE daily_reports ADD COLUMN confirmed_at_utc TEXT NULL;
+            ALTER TABLE daily_reports ADD COLUMN review_note TEXT NULL;
+            """),
+        new(
+            new SchemaVersion(13, "S18_ProjectsAndAttributions"),
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                description TEXT NULL,
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS project_rules (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                field INTEGER NOT NULL,
+                match INTEGER NOT NULL,
+                pattern TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 100,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_project_rules_project
+                ON project_rules(project_id, priority, enabled);
+
+            CREATE TABLE IF NOT EXISTS event_project_attributions (
+                event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                method INTEGER NOT NULL,
+                rule_id TEXT NULL,
+                confidence REAL NOT NULL DEFAULT 1.0,
+                updated_at_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_event_project_attributions_project
+                ON event_project_attributions(project_id);
+            """),
+        new(
+            new SchemaVersion(14, "S19_CalendarEvents"),
+            """
+            CREATE TABLE IF NOT EXISTS calendar_events (
+                event_key TEXT PRIMARY KEY,
+                uid TEXT NOT NULL,
+                source INTEGER NOT NULL,
+                start_utc TEXT NOT NULL,
+                end_utc TEXT NOT NULL,
+                local_date TEXT NOT NULL,
+                time_zone_id TEXT NULL,
+                summary TEXT NOT NULL,
+                location TEXT NULL,
+                all_day INTEGER NOT NULL,
+                recurrence_id TEXT NULL,
+                last_synced_at_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_calendar_events_local_date
+                ON calendar_events(local_date, start_utc);
+            CREATE INDEX IF NOT EXISTS ix_calendar_events_source
+                ON calendar_events(source);
             """)
     ];
 

@@ -12,4 +12,12 @@ public interface IImageOcrRecognizer
     CapabilityState Capability { get; }
 
     Task<string?> RecognizeAsync(ImageFrameBuffer frame, CancellationToken ct);
+
+    /// <summary>
+    /// Recognizes text together with pixel boxes. The default returns no layout so an older
+    /// implementation keeps compiling; sensitive-media masking then fails closed instead of
+    /// guessing where a sensitive value sits in the image.
+    /// </summary>
+    Task<IReadOnlyList<OcrTextLine>> RecognizeLinesAsync(ImageFrameBuffer frame, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<OcrTextLine>>([]);
 }

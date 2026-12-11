@@ -56,10 +56,21 @@ struct MacScreenFrameDto: Codable, Sendable {
     var windowTitle: String? = nil
 }
 
+struct MacOcrLineDto: Codable, Sendable {
+    let text: String
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+    let confidence: Double
+}
+
 struct MacExtractedTextDto: Codable, Sendable {
     let text: String
     let source: String
     let confidence: Double
+    /// Additive optional field: older hosts ignore it, older helpers omit it.
+    var lines: [MacOcrLineDto]? = nil
 }
 
 struct MacFileChangeDto: Codable, Sendable {

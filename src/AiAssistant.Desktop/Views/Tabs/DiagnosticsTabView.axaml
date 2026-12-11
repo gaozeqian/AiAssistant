@@ -105,6 +105,16 @@
                      FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
+      <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasOnboardingFunnel}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="首启漏斗" Classes="cardTitle" />
+          <TextBlock Text="{Binding OnboardingFunnelText}" TextWrapping="Wrap"
+                     automation:AutomationProperties.Name="首启漏斗时间" />
+          <TextBlock Text="只记录向导开始/完成与首份日报的本地时间，不包含填写内容，也不上报。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
 
       <!-- 模型只在这里显示健康状态；配置入口已移到「设置」页（首次运行的必做步骤不该埋在排障页）。 -->
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">

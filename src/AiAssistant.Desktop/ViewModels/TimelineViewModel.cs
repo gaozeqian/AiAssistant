@@ -16,6 +16,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private readonly TimelinePreviewLoader _previewLoader;
     private readonly IUserPreferencesAdmin? _preferences;
     private readonly CaptureControlUseCase? _capture;
+    private readonly ProjectCorrectionUseCase? _projectCorrection;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly ProgressPulseController _progressPulse;
     private CancellationTokenSource? _queryCts;
@@ -47,17 +48,21 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private TimelineMergePlan? _mergePlan;
     private AppFilterOption _selectedAppFilter = AppFilterOption.All;
     private SourceFilterOption _selectedSourceFilter = SourceFilterOption.All;
+    private ProjectDefinition? _selectedProject;
+    private string _projectCorrectionStatus = string.Empty;
     private bool _disposed;
     private double _progressPulseValue;
 
     public TimelineViewModel(
         TimelineUseCase timeline,
         IUserPreferencesAdmin? preferences = null,
-        CaptureControlUseCase? capture = null)
+        CaptureControlUseCase? capture = null,
+        ProjectCorrectionUseCase? projectCorrection = null)
     {
         _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
         _preferences = preferences;
         _capture = capture;
+        _projectCorrection = projectCorrection;
         _previewLoader = new TimelinePreviewLoader(_timeline);
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
@@ -69,6 +74,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         ExcludeSelectedAppCommand = new AsyncRelayCommand(ExcludeSelectedAppAsync, CanMutateSelectedEvent);
         ToggleMeetingMarkerCommand = new AsyncRelayCommand(ToggleMeetingMarkerAsync, () => CanToggleMeetingMarker);
         OpenReportsCommand = new RelayCommand(() => ReportRefreshRequested?.Invoke(this, EventArgs.Empty));
+        AssignProjectCommand = new AsyncRelayCommand(AssignProjectAsync, CanAssignProject);
+        ClearProjectCommand = new AsyncRelayCommand(ClearProjectAsync, () => HasSelectedEvent && _projectCorrection is not null && !IsMutating);
         AppFilterOptions.Add(AppFilterOption.All);
         SourceFilterOptions.Add(SourceFilterOption.All);
         foreach (var source in Enum.GetValues<SourceKind>())
@@ -86,6 +93,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(HasEvents));
             OnPropertyChanged(nameof(ShowSelectionHint));
         };
+        _ = LoadProjectOptionsAsync();
     }
 
     public ObservableCollection<TimelineDateItem> ActiveDates { get; } = [];
@@ -95,6 +103,40 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     public ObservableCollection<AppFilterOption> AppFilterOptions { get; } = [];
 
     public ObservableCollection<SourceFilterOption> SourceFilterOptions { get; } = [];
+
+    public ObservableCollection<ProjectDefinition> ProjectOptions { get; } = [];
+
+    public IAsyncRelayCommand AssignProjectCommand { get; }
+
+    public IAsyncRelayCommand ClearProjectCommand { get; }
+
+    public bool HasProjectCorrection => _projectCorrection is not null;
+
+    public ProjectDefinition? SelectedProject
+    {
+        get => _selectedProject;
+        set
+        {
+            if (SetProperty(ref _selectedProject, value))
+            {
+                AssignProjectCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public string ProjectCorrectionStatus
+    {
+        get => _projectCorrectionStatus;
+        private set
+        {
+            if (SetProperty(ref _projectCorrectionStatus, value))
+            {
+                OnPropertyChanged(nameof(HasProjectCorrectionStatus));
+            }
+        }
+    }
+
+    public bool HasProjectCorrectionStatus => !string.IsNullOrEmpty(ProjectCorrectionStatus);
 
     public IAsyncRelayCommand RefreshCommand { get; }
 
@@ -282,6 +324,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(MeetingMarkerButtonText));
                 NotifyMutationCommands();
                 _ = LoadPreviewSafelyAsync(value);
+                _ = RefreshSelectedProjectAsync(value);
             }
         }
     }
@@ -398,7 +441,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     /// </summary>
     public bool ShowSelectionHint => HasEvents && SelectedEvent is null;
 
-    public bool HasNoMedia => SelectedEvent is { HasMedia: false };
+    public bool HasNoMedia => SelectedEvent is { HasMedia: false, IsMediaSuppressed: false };
 
     public bool HasPreview => PreviewImage is not null;
 
@@ -615,8 +658,11 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             // 切换日期时取消上一次查询属预期，静默降级。
             AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Desktop.TimelineViewModel.LoadSelectedDateSafelyAsync", ex);
         }
-        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.LoadSelectedDateSafelyAsync",
+                ex);
             ErrorMessage = "无法读取所选日期，请稍后重试。";
             StatusMessage = "读取失败";
         }
@@ -768,6 +814,148 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task LoadProjectOptionsAsync()
+    {
+        if (_projectCorrection is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var projects = await _projectCorrection.ListProjectsAsync(_disposeCts.Token);
+            ProjectOptions.Clear();
+            foreach (var project in projects.Where(project => !project.Archived))
+            {
+                ProjectOptions.Add(project);
+            }
+
+            if (ProjectOptions.Count == 0)
+            {
+                ProjectCorrectionStatus = "尚未创建项目；可在「设置 → 项目与归因」中添加。";
+            }
+        }
+        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+        {
+            // ViewModel disposed while loading; no UI update needed.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // This load is fire-and-forget from the constructor; an unavailable projects table
+            // must surface as page status instead of an unobserved task exception.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.LoadProjectOptions",
+                ex);
+            ProjectCorrectionStatus = "读取项目列表失败；不影响时间线浏览。";
+        }
+    }
+
+    private async Task RefreshSelectedProjectAsync(TimelineEventItem? item)
+    {
+        if (_projectCorrection is null || item is null)
+        {
+            SelectedProject = null;
+            ProjectCorrectionStatus = string.Empty;
+            return;
+        }
+
+        try
+        {
+            var current = await _projectCorrection.GetAsync(item.Event.Id, _disposeCts.Token);
+            if (!ReferenceEquals(SelectedEvent, item))
+            {
+                return;
+            }
+
+            SelectedProject = current is null
+                ? null
+                : ProjectOptions.FirstOrDefault(project => project.Id == current.ProjectId);
+            ProjectCorrectionStatus = current is null
+                ? "当前未归属项目。"
+                : $"当前归属：{SelectedProject?.Name ?? current.ProjectId}（{MethodLabel(current.Method)}）。";
+        }
+        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+        {
+            // ViewModel disposed while loading; no UI update needed.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.RefreshSelectedProject",
+                ex);
+            ProjectCorrectionStatus = "读取项目归属失败；不影响时间线浏览。";
+        }
+    }
+
+    private async Task AssignProjectAsync()
+    {
+        if (_projectCorrection is null ||
+            SelectedEvent is null ||
+            SelectedProject is null ||
+            IsMutating)
+        {
+            return;
+        }
+
+        IsMutating = true;
+        try
+        {
+            var eventId = SelectedEvent.Event.Id;
+            var projectName = SelectedProject.Name;
+            if (!await _projectCorrection.AssignAsync(eventId, SelectedProject.Id, _disposeCts.Token))
+            {
+                ProjectCorrectionStatus = "项目归属未保存。";
+                return;
+            }
+
+            ProjectCorrectionStatus = $"已保存用户归属：{projectName}；重新生成日报后生效。";
+            await RefreshSelectedProjectAsync(SelectedEvent);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ProjectCorrectionStatus = "保存项目归属失败；请检查本地存储。";
+        }
+        finally
+        {
+            IsMutating = false;
+        }
+    }
+
+    private async Task ClearProjectAsync()
+    {
+        if (_projectCorrection is null || SelectedEvent is null || IsMutating)
+        {
+            return;
+        }
+
+        IsMutating = true;
+        try
+        {
+            var eventId = SelectedEvent.Event.Id;
+            await _projectCorrection.ClearAsync(eventId, _disposeCts.Token);
+            ProjectCorrectionStatus = "已清除项目归属；重新生成日报后生效。";
+            await RefreshSelectedProjectAsync(SelectedEvent);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            ProjectCorrectionStatus = "清除项目归属失败；请检查本地存储。";
+        }
+        finally
+        {
+            IsMutating = false;
+        }
+    }
+
+    private static string MethodLabel(ProjectAttributionMethod method) => method switch
+    {
+        ProjectAttributionMethod.User => "用户更正",
+        ProjectAttributionMethod.Rule => "规则",
+        _ => "模型建议"
+    };
+
+    private bool CanAssignProject() =>
+        HasSelectedEvent && SelectedProject is not null && _projectCorrection is not null && !IsMutating;
+
     private bool CanMutateSelectedEvent() => SelectedEvent is not null && !IsMutating;
 
     private bool CanMergeSelectedEvent() => _mergePlan is not null && !IsMutating;
@@ -798,6 +986,8 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanToggleMeetingMarker));
         OnPropertyChanged(nameof(MeetingMarkerButtonText));
         MergeSelectedEventCommand.NotifyCanExecuteChanged();
+        AssignProjectCommand.NotifyCanExecuteChanged();
+        ClearProjectCommand.NotifyCanExecuteChanged();
     }
 
     private async Task ToggleMeetingMarkerAsync()

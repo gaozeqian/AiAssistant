@@ -55,6 +55,26 @@ final class MacHelperTests: XCTestCase {
         XCTAssertEqual(decoded.screenFrame?.perceptualHash, 42)
     }
 
+    func testExtractedTextRoundTripsOptionalOcrLines() throws {
+        let response = MacIpcResponse(
+            requestId: "2",
+            ok: true,
+            extractedText: MacExtractedTextDto(
+                text: "password=secret\nnotes",
+                source: "ocr",
+                confidence: 0.9,
+                lines: [
+                    MacOcrLineDto(text: "password=secret", x: 4, y: 6, width: 80, height: 18, confidence: 0.93),
+                    MacOcrLineDto(text: "notes", x: 4, y: 30, width: 40, height: 18, confidence: 0.88)
+                ]))
+
+        let decoded = try decoder.decode(MacIpcResponse.self, from: encoder.encode(response))
+        XCTAssertEqual(decoded.extractedText?.lines?.count, 2)
+        XCTAssertEqual(decoded.extractedText?.lines?.first?.x, 4)
+        XCTAssertEqual(decoded.extractedText?.lines?.first?.width, 80)
+        XCTAssertEqual(decoded.extractedText?.lines?.last?.text, "notes")
+    }
+
     func testScreenFrameRoundTripsDisplayWindowIdentity() throws {
         let frame = MacScreenFrameDto(
             width: 1280,

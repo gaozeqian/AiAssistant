@@ -24,6 +24,49 @@ public sealed class PrivacyBlacklistPolicy
     ];
 
     private string[] _customPatterns = [];
+    private string[] _sessionPausedApps = [];
+    private readonly Lock _sessionPauseSync = new();
+
+    public IReadOnlyList<string> GetSessionPausedApps()
+    {
+        lock (_sessionPauseSync)
+        {
+            return _sessionPausedApps;
+        }
+    }
+
+    /// <summary>
+    /// Session-only exclusions. They are deliberately not persisted: a restart must return the app to
+    /// normal capture, while the persistent blacklist remains the explicit "exclude" action.
+    /// </summary>
+    public void UpdateSessionPausedApps(IEnumerable<string> appNames)
+    {
+        var normalized = appNames
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        lock (_sessionPauseSync)
+        {
+            _sessionPausedApps = normalized;
+        }
+    }
+
+    public bool IsSessionPaused(string? appName)
+    {
+        if (string.IsNullOrWhiteSpace(appName))
+        {
+            return false;
+        }
+
+        string[] paused;
+        lock (_sessionPauseSync)
+        {
+            paused = _sessionPausedApps;
+        }
+
+        return paused.Any(name => string.Equals(name, appName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
 
     public IReadOnlyList<string> GetEffectivePatterns() =>
         DefaultPatterns.Concat(_customPatterns)
@@ -52,6 +95,22 @@ public sealed class PrivacyBlacklistPolicy
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Sample-level session pause. A composite frame attributed to one app may still contain a
+    /// paused window, so the visible-window list is checked exactly like the persistent blacklist.
+    /// </summary>
+    public bool IsSessionPaused(CapturedSample sample)
+    {
+        ArgumentNullException.ThrowIfNull(sample);
+        if (IsSessionPaused(sample.AppName))
+        {
+            return true;
+        }
+
+        return sample.VisibleWindows is { Count: > 0 } windows &&
+               windows.Any(window => IsSessionPaused(window.AppName));
     }
 
     /// <summary>

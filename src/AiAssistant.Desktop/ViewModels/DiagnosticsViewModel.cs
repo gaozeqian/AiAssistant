@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
@@ -50,6 +51,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _resourceCts = new();
     private string _runtimeResourceText = "正在采样本机资源…";
     private bool _hasRuntimeResource;
+    private string _onboardingFunnelText = string.Empty;
+    private bool _hasOnboardingFunnel;
     private bool _isLoading;
 
     public DiagnosticsViewModel(
@@ -114,6 +117,19 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     {
         get => _hasRuntimeResource;
         private set => SetProperty(ref _hasRuntimeResource, value);
+    }
+
+    /// <summary>Local first-run funnel, shown only when this install has recorded any of its steps.</summary>
+    public string OnboardingFunnelText
+    {
+        get => _onboardingFunnelText;
+        private set => SetProperty(ref _onboardingFunnelText, value);
+    }
+
+    public bool HasOnboardingFunnel
+    {
+        get => _hasOnboardingFunnel;
+        private set => SetProperty(ref _hasOnboardingFunnel, value);
     }
 
     private async Task RunResourceSamplingAsync(CancellationToken ct)
@@ -341,6 +357,10 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
                 : FormatModelSummary(snapshot.ModelCapability);
             ModelEndpointsText = FormatModelEndpoints(snapshot);
             _modelProbePending = snapshot.ModelProbePending;
+            HasOnboardingFunnel = snapshot.OnboardingFunnel is not null;
+            OnboardingFunnelText = snapshot.OnboardingFunnel is { } funnel
+                ? FormatOnboardingFunnel(funnel)
+                : string.Empty;
 
             DiagnosticsDisplayFormatter.Replace(
                 Capabilities,
@@ -437,6 +457,27 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         }
 
         return snapshot.ModelProbePending ? "正在探测端点能力…" : "尚未探测端点能力";
+    }
+
+    private string FormatOnboardingFunnel(OnboardingFunnelSummary funnel)
+    {
+        string Local(DateTimeOffset? at) => at is { } value
+            ? TimeZoneInfo.ConvertTime(value, _clock.LocalTimeZone)
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)
+            : "未记录";
+
+        var firstReport = funnel.FirstReportGeneratedAtUtc is null
+            ? "未生成"
+            : Local(funnel.FirstReportGeneratedAtUtc);
+        var elapsed = funnel.TimeToFirstReport switch
+        {
+            null => "—",
+            { TotalMinutes: >= 1 } span => span.TotalMinutes.ToString("F0", CultureInfo.CurrentCulture) + " 分钟",
+            { } span => Math.Max(1, Math.Round(span.TotalSeconds)).ToString("F0", CultureInfo.CurrentCulture) + " 秒"
+        };
+
+        return $"向导开始：{Local(funnel.StartedAtUtc)} · 完成/跳过：{Local(funnel.CompletedAtUtc)} · " +
+               $"首份日报：{firstReport} · 首报耗时：{elapsed}";
     }
 
     private static string FormatModelSummary(ModelCapabilitySnapshot model)

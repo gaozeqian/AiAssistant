@@ -18,6 +18,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
     private readonly ReportGenerationOptions _options;
     private readonly ReportEventCollector _collector;
     private readonly AppCategoryCatalog _categories;
+    private readonly IProjectRepository? _projects;
+    private readonly ProjectAttributionService? _projectAttributions;
+    private readonly ICalendarContextProvider? _calendar;
 
     public ActivityRangeReportService(
         IEventRepository events,
@@ -26,7 +29,10 @@ public sealed class ActivityRangeReportService : IRangeReportService
         ILogger<ActivityRangeReportService> logger,
         ModelEndpointTier tier = ModelEndpointTier.LocalOffline,
         ReportGenerationOptions? options = null,
-        AppCategoryCatalog? categories = null)
+        AppCategoryCatalog? categories = null,
+        IProjectRepository? projects = null,
+        ProjectAttributionService? projectAttributions = null,
+        ICalendarContextProvider? calendar = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(model);
@@ -39,6 +45,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
         _options = options ?? new ReportGenerationOptions();
         _collector = new ReportEventCollector(events, _options.EventPageSize);
         _categories = categories ?? new AppCategoryCatalog();
+        _projects = projects;
+        _projectAttributions = projectAttributions;
+        _calendar = calendar;
     }
 
     public async Task<RangeReport> GenerateAsync(
@@ -51,7 +60,8 @@ public sealed class ActivityRangeReportService : IRangeReportService
             (fromDate, toDate) = (toDate, fromDate);
         }
 
-        var digest = await CollectAndAggregateAsync(fromDate, toDate, ct);
+        var (digest, projectEvents) = await CollectAndAggregateAsync(fromDate, toDate, ct);
+        var projectDigest = await BuildProjectDigestAsync(projectEvents, ct);
         var daily = BuildDailyStats(digest, fromDate, toDate);
         var spanDays = toDate.DayNumber - fromDate.DayNumber + 1;
         ActivityDigest? previous = null;
@@ -59,7 +69,7 @@ public sealed class ActivityRangeReportService : IRangeReportService
         {
             var previousTo = fromDate.AddDays(-1);
             var previousFrom = previousTo.AddDays(-(spanDays - 1));
-            previous = await CollectAndAggregateAsync(previousFrom, previousTo, ct);
+            (previous, _) = await CollectAndAggregateAsync(previousFrom, previousTo, ct);
         }
 
         if (digest.EventCount == 0)
@@ -67,9 +77,30 @@ public sealed class ActivityRangeReportService : IRangeReportService
             const string empty = "# 区间活动报告\n\n该区间没有可用的本地活动记录。";
             return new RangeReport(fromDate, toDate, empty, "{}", daily, "none", true, "no-evidence");
         }
+
+        var calendarEntries = await GetCalendarEntriesAsync(fromDate, toDate, ct);
         var overview = BuildDeterministicOverview(daily, digest);
         var categoryStats = BuildCategoryStats(digest);
+        var focus = FocusScoreCalculator.Compute(digest, _categories);
         var insights = BuildInsights(toDate, digest, previous);
+        insights.Insert(0, new WeeklyInsight(
+            "focus",
+            "专注度",
+            focus.Summary,
+            toDate,
+            EvidenceCount: focus.Score));
+        foreach (var recommendation in focus.Recommendations)
+        {
+            insights.Add(new WeeklyInsight(
+                "focus-recommendation",
+                recommendation.Title,
+                recommendation.Detail,
+                recommendation.EvidenceDate ?? toDate,
+                recommendation.AppName,
+                recommendation.Source,
+                recommendation.EvidenceCount));
+        }
+
         var modelId = "extractive";
         var degraded = false;
         string? degradedReason = null;
@@ -77,7 +108,7 @@ public sealed class ActivityRangeReportService : IRangeReportService
         {
             if (_model.Capability.IsOperational)
             {
-                var prompt = BuildModelPrompt(fromDate, toDate, daily, digest);
+                var prompt = BuildModelPrompt(fromDate, toDate, daily, digest, calendarEntries);
                 var response = await _model.CompleteAsync(
                     new ModelCompletionRequest(
                         "你是本机活动周报助手。只根据给定统计与记录写 2-3 段简体中文总结，不编造，不输出 Markdown 表格。",
@@ -120,7 +151,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
             modelId,
             degraded,
             categoryStats,
-            insights);
+            insights,
+            projectDigest,
+            calendarEntries);
         var redacted = _redactor.Redact(markdown);
         var statsJson = JsonSerializer.Serialize(
             new
@@ -133,6 +166,8 @@ public sealed class ActivityRangeReportService : IRangeReportService
                 Degraded = degraded,
                 CategoryStats = categoryStats,
                 Insights = insights,
+                Projects = projectDigest.Projects,
+                Focus = focus,
                 HourlyActivity = digest.HourlyActivity,
                 AppTransitions = digest.AppTransitions,
                 ContextSwitchCount = digest.ContextSwitchCount
@@ -151,25 +186,53 @@ public sealed class ActivityRangeReportService : IRangeReportService
             insights,
             digest.HourlyActivity,
             digest.AppTransitions,
-            digest.ContextSwitchCount);
+            digest.ContextSwitchCount,
+            focus);
     }
 
-    private async Task<ActivityDigest> CollectAndAggregateAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct)
+    private async Task<(ActivityDigest Digest, IReadOnlyList<ActivityEvent> Events)> CollectAndAggregateAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct)
     {
         var aggregator = new ActivityDigestAggregator(
             _options.TimelineSlotMinutes,
             _options.SamplesPerSlot,
             _options.RepresentativeSampleLimit,
             _options.MaxEventDuration);
+        List<ActivityEvent>? events = _projects is null
+            ? null
+            : new List<ActivityEvent>(Math.Min(_options.MaxSegmentationEvents, 4096));
 
         await foreach (var item in _collector.QueryAllAsync(
                            new EventQuery(FromLocalDate: fromDate, ToLocalDate: toDate),
                            ct))
         {
             aggregator.Add(item);
+            if (events is not null && events.Count < _options.MaxSegmentationEvents)
+            {
+                events.Add(item);
+            }
         }
 
-        return aggregator.Build();
+        return (aggregator.Build(), events ?? []);
+    }
+
+    private async Task<ProjectDigest> BuildProjectDigestAsync(
+        IReadOnlyList<ActivityEvent> events,
+        CancellationToken ct)
+    {
+        if (_projects is null || events.Count == 0)
+        {
+            return ProjectDigest.Empty;
+        }
+
+        var projects = await _projects.ListProjectsAsync(ct);
+        var rules = await _projects.ListRulesAsync(ct);
+        var attributions = _projectAttributions is null
+            ? null
+            : await _projectAttributions.AttributeAsync(events, ct);
+        return ProjectDigestBuilder.Build(events, projects, rules, attributions);
     }
 
     private static List<DailyActivityStat> BuildDailyStats(
@@ -205,11 +268,37 @@ public sealed class ActivityRangeReportService : IRangeReportService
                $"主要应用为 {string.Join("、", topApps)}。";
     }
 
+    private async Task<IReadOnlyList<CalendarContextEntry>> GetCalendarEntriesAsync(
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct)
+    {
+        if (_calendar is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await _calendar.GetAsync(fromDate, toDate, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Range calendar context degraded with {ExceptionType}.", ex.GetType().Name);
+            return [];
+        }
+    }
+
     private static string BuildModelPrompt(
         DateOnly fromDate,
         DateOnly toDate,
         IReadOnlyList<DailyActivityStat> daily,
-        ActivityDigest digest)
+        ActivityDigest digest,
+        IReadOnlyList<CalendarContextEntry> calendarEntries)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"区间：{fromDate:yyyy-MM-dd} 至 {toDate:yyyy-MM-dd}");
@@ -241,6 +330,20 @@ public sealed class ActivityRangeReportService : IRangeReportService
 
             builder.AppendLine(CultureInfo.InvariantCulture,
                 $"- {item.Timestamp.LocalDate:yyyy-MM-dd} {item.AppName} | {item.WindowTitle} | {text}");
+        }
+
+        if (calendarEntries.Count > 0)
+        {
+            builder.AppendLine("日历背景（只读；仅作计划背景，不要把未来会议写成已完成成果）：");
+            foreach (var entry in calendarEntries.Take(40))
+            {
+                var time = entry is { AllDay: false, StartLocal: { } start, EndLocal: { } end }
+                    ? string.Create(CultureInfo.InvariantCulture, $"{start:HH\\:mm}-{end:HH\\:mm}")
+                    : "全天";
+                builder.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"- {entry.Date:yyyy-MM-dd} {time} {entry.Summary}");
+            }
         }
 
         return builder.ToString();
@@ -362,7 +465,9 @@ public sealed class ActivityRangeReportService : IRangeReportService
         string modelId,
         bool degraded,
         List<CategoryStat> categoryStats,
-        List<WeeklyInsight> insights)
+        List<WeeklyInsight> insights,
+        ProjectDigest projectDigest,
+        IReadOnlyList<CalendarContextEntry> calendarEntries)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"# {fromDate:yyyy年MM月dd日} – {toDate:yyyy年MM月dd日} 活动报告");
@@ -376,6 +481,39 @@ public sealed class ActivityRangeReportService : IRangeReportService
             foreach (var insight in insights)
             {
                 builder.AppendLine(CultureInfo.InvariantCulture, $"- **{insight.Title}**：{insight.Detail}");
+            }
+        }
+
+        if (projectDigest.HasProjects)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 项目进展");
+            builder.AppendLine("| 项目 | 事件数 | 活跃分钟 | 代表标题 |");
+            builder.AppendLine("|---|---|---|---|");
+            foreach (var project in projectDigest.Projects)
+            {
+                var titles = string.Join("、", project.TopTitles);
+                builder.AppendLine(CultureInfo.InvariantCulture,
+                    $"| {project.ProjectName} | {project.EventCount} | {project.ActiveMinutes} | {titles.Replace("|", "\\|", StringComparison.Ordinal)} |");
+            }
+        }
+
+        if (calendarEntries.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 会议与计划");
+            builder.AppendLine("来自本地只读日历，仅作为计划背景，不代表已完成。");
+            foreach (var entry in calendarEntries)
+            {
+                var time = entry is { AllDay: false, StartLocal: { } start, EndLocal: { } end }
+                    ? string.Create(CultureInfo.InvariantCulture, $"{start:HH\\:mm}-{end:HH\\:mm}")
+                    : "全天";
+                var location = string.IsNullOrWhiteSpace(entry.Location)
+                    ? string.Empty
+                    : $" · {entry.Location}";
+                builder.AppendLine(
+                    CultureInfo.InvariantCulture,
+                    $"- {entry.Date:yyyy-MM-dd} {time} {entry.Summary.Replace("|", "\\|", StringComparison.Ordinal)}{location}");
             }
         }
 

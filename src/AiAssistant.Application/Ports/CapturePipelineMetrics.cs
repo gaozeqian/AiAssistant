@@ -9,4 +9,5 @@ public sealed record CapturePipelineMetrics(
     long CoalescedDuplicateFrames,
     long DroppedByBlacklist,
     long DroppedByOverload,
-    long ControlCommandsProcessed);
+    long ControlCommandsProcessed,
+    long DroppedBySessionPause = 0);

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.ValueObjects;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -78,13 +79,15 @@ public sealed class OnboardingViewModel : ObservableObject
         ICapabilityProvider? capabilities,
         CaptureControlViewModel capture,
         ModelConfigurationEditorViewModel modelConfig,
-        Func<CancellationToken, Task>? startCapture = null)
+        Func<CancellationToken, Task>? startCapture = null,
+        ILocalModelAdvisor? modelAdvisor = null)
     {
         _preferences = preferences;
         _capabilities = capabilities;
         _startCapture = startCapture;
         Capture = capture ?? throw new ArgumentNullException(nameof(capture));
         ModelConfig = modelConfig ?? throw new ArgumentNullException(nameof(modelConfig));
+        ModelAdvisor = new LocalModelAdvisorViewModel(modelAdvisor, ModelConfig);
         ModelConfig.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ModelConfigurationEditorViewModel.IsModelConfigured)
@@ -94,6 +97,12 @@ public sealed class OnboardingViewModel : ObservableObject
             }
         };
         _currentStepIndex = MapStoredStep(State);
+        if (_preferences is not null &&
+            State.IsIncomplete() &&
+            _preferences.Current.OnboardingStartedAtUtc is null)
+        {
+            _ = MarkStartedAsync();
+        }
 
         NextCommand = new AsyncRelayCommand(NextAsync, () => !IsBusy);
         BackCommand = new RelayCommand(Back, () => CurrentStepIndex > 0 && !IsBusy);
@@ -116,6 +125,9 @@ public sealed class OnboardingViewModel : ObservableObject
     public CaptureControlViewModel Capture { get; }
 
     public ModelConfigurationEditorViewModel ModelConfig { get; }
+
+    /// <summary>First-run hint: detect a local runtime, fill the form, never save automatically.</summary>
+    public LocalModelAdvisorViewModel ModelAdvisor { get; }
 
     public ObservableCollection<OnboardingPermissionItem> Permissions { get; } = [];
 
@@ -264,12 +276,28 @@ public sealed class OnboardingViewModel : ObservableObject
             ? "模型已配置，采集已开始。稍后可以在「日报/周报」页生成首份日报。"
             : "尚未配置模型：日报与问答会在配置后可用，可稍后在「设置 → 模型配置」完成。";
 
+    /// <summary>Clearly labelled fictional preview; never written to the database or sent to a model.</summary>
+    public string SampleReportPreview { get; } =
+        "示例（虚构内容，用于说明最终形态）\n\n" +
+        "概览：今天主要推进了日报审阅与项目归因，下午处理了两次评审。\n\n" +
+        "关键成果：\n" +
+        "• 完成日报草稿与人工备注 [E1]\n" +
+        "• 修正时间线后重新生成 v2 [E2]\n\n" +
+        "项目进展：\n" +
+        "• AiAssistant：日报审阅闭环，约 95 分钟\n" +
+        "• 客户方案：评审材料，约 40 分钟\n\n" +
+        "下一步：补充项目规则并验证首报耗时 [E3]";
+
     /// <summary>Reopens the wizard from the first step; capture in an existing session keeps running.</summary>
     public async Task ReopenAsync()
     {
         if (_preferences is not null)
         {
             await PersistStateAsync(OnboardingState.NotStarted);
+            if (_preferences.Current.OnboardingStartedAtUtc is null)
+            {
+                await MarkStartedAsync();
+            }
         }
 
         CurrentStepIndex = 0;
@@ -433,6 +461,11 @@ public sealed class OnboardingViewModel : ObservableObject
     private async Task CompleteAsync(bool openReports)
     {
         await PersistStateAsync(OnboardingState.Done);
+        if (_preferences is not null)
+        {
+            await MarkCompletedAsync();
+        }
+
         StateChanged?.Invoke(this, EventArgs.Empty);
         var restart = ModelConfig.HasPendingRestart;
         CloseRequested?.Invoke(this, new OnboardingClosedEventArgs(openReports));
@@ -453,6 +486,11 @@ public sealed class OnboardingViewModel : ObservableObject
         try
         {
             await PersistStateAsync(OnboardingState.Skipped);
+            if (_preferences is not null)
+            {
+                await MarkCompletedAsync();
+            }
+
             await StartCaptureAsync();
             StateChanged?.Invoke(this, EventArgs.Empty);
             CloseRequested?.Invoke(this, new OnboardingClosedEventArgs(OpenReports: false));
@@ -473,6 +511,31 @@ public sealed class OnboardingViewModel : ObservableObject
         {
             CurrentStepIndex--;
             StatusMessage = string.Empty;
+        }
+    }
+
+    private async Task MarkStartedAsync()
+    {
+        try
+        {
+            await _preferences!.MarkOnboardingStartedAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Funnel timestamps are best-effort; the wizard must still open.
+            SuppressedExceptionLog.Trace("Desktop.OnboardingViewModel.MarkStartedAsync", ex);
+        }
+    }
+
+    private async Task MarkCompletedAsync()
+    {
+        try
+        {
+            await _preferences!.MarkOnboardingCompletedAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            SuppressedExceptionLog.Trace("Desktop.OnboardingViewModel.MarkCompletedAsync", ex);
         }
     }
 

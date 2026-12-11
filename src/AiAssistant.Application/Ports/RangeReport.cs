@@ -15,7 +15,8 @@ public sealed record RangeReport(
     IReadOnlyList<WeeklyInsight>? Insights = null,
     IReadOnlyList<HourlyActivityStat>? HourlyActivity = null,
     IReadOnlyList<AppTransitionStat>? AppTransitions = null,
-    int ContextSwitchCount = 0)
+    int ContextSwitchCount = 0,
+    FocusScore? Focus = null)
 {
     public int TotalEvents => DailyStats.Sum(item => item.EventCount);
 

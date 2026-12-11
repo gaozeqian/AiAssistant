@@ -21,6 +21,39 @@ namespace AiAssistant.Desktop.Tests;
 public sealed partial class DesktopViewModelTests
 {
     [Fact]
+    public void TimelineItem_ExplainsMaskedAndSuppressedScreenshots()
+    {
+        var timestamp = OccurredTimestamp.FromInstant(
+            new DateTimeOffset(2026, 12, 11, 9, 0, 0, TimeSpan.Zero),
+            TimeZoneInfo.Utc);
+        var masked = new TimelineEventItem(new ActivityEvent(
+            "masked",
+            timestamp,
+            SourceKind.ScreenFrame,
+            "App",
+            "Title",
+            metadata: new Dictionary<string, string>
+            {
+                [SensitiveMediaMetadata.MaskRectangles] = "1,2,3,4;5,6,7,8"
+            }));
+        Assert.True(masked.HasSensitiveMediaText);
+        Assert.Contains("2 处", masked.SensitiveMediaText, StringComparison.Ordinal);
+
+        var suppressed = new TimelineEventItem(new ActivityEvent(
+            "suppressed",
+            timestamp,
+            SourceKind.ScreenFrame,
+            "App",
+            "Title",
+            metadata: new Dictionary<string, string>
+            {
+                [SensitiveMediaMetadata.MediaSuppressed] = "1"
+            }));
+        Assert.True(suppressed.HasSensitiveMediaText);
+        Assert.Contains("截图未保存", suppressed.SensitiveMediaText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public Task Timeline_DecryptsMediaOnlyAfterEventSelection() => RunInHeadlessSession(async () =>
     {
         var repository = new InMemoryEventRepository();

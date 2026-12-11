@@ -27,14 +27,16 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     {
         Pause,
         Resume,
-        UpdateBlacklist
+        UpdateBlacklist,
+        UpdateSessionPause
     }
 
     private sealed record ControlCommand(
         ControlCommandKind Kind,
         string? Reason,
         IReadOnlyList<string>? Patterns,
-        TaskCompletionSource Ack);
+        TaskCompletionSource Ack,
+        IReadOnlyList<string>? Apps = null);
 
     private readonly IReadOnlyList<ICaptureSource> _sources;
     private readonly IScreenCapture? _screenCapture;
@@ -59,6 +61,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private long _persistedEvents;
     private long _coalescedDuplicateFrames;
     private long _droppedByBlacklist;
+    private long _droppedBySessionPause;
     private long _droppedByOverload;
     private long _controlCommandsProcessed;
     private bool _started;
@@ -119,6 +122,8 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
 
     public IReadOnlyList<string> BlacklistedPatterns => _blacklistPolicy.GetEffectivePatterns();
 
+    public IReadOnlyList<string> SessionPausedApps => _blacklistPolicy.GetSessionPausedApps();
+
     public event EventHandler<CapturePipelineMetrics>? MetricsUpdated;
 
     public CapturePipelineMetrics GetMetricsSnapshot() =>
@@ -129,7 +134,8 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
             Interlocked.Read(ref _coalescedDuplicateFrames),
             Interlocked.Read(ref _droppedByBlacklist),
             Interlocked.Read(ref _droppedByOverload),
-            Interlocked.Read(ref _controlCommandsProcessed));
+            Interlocked.Read(ref _controlCommandsProcessed),
+            Interlocked.Read(ref _droppedBySessionPause));
 
     public Task StartAsync(CancellationToken ct)
     {
@@ -186,6 +192,16 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
         await tcs.Task.WaitAsync(ct);
     }
 
+    public async Task SetSessionPausedAppsAsync(IReadOnlyList<string> appNames, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(appNames);
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await _controlChannel.Writer.WriteAsync(
+            new ControlCommand(ControlCommandKind.UpdateSessionPause, null, null, tcs, appNames),
+            ct);
+        await tcs.Task.WaitAsync(ct);
+    }
+
     public Task SubmitSampleAsync(CapturedSample sample, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sample);
@@ -199,6 +215,13 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
         if (_blacklistPolicy.IsExcluded(sample))
         {
             Interlocked.Increment(ref _droppedByBlacklist);
+            NotifyMetrics();
+            return Task.CompletedTask;
+        }
+
+        if (_blacklistPolicy.IsSessionPaused(sample))
+        {
+            Interlocked.Increment(ref _droppedBySessionPause);
             NotifyMetrics();
             return Task.CompletedTask;
         }
@@ -433,6 +456,10 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                 case ControlCommandKind.UpdateBlacklist:
                     _blacklistPolicy.UpdateCustomPatterns(cmd.Patterns ?? []);
                     break;
+
+                case ControlCommandKind.UpdateSessionPause:
+                    _blacklistPolicy.UpdateSessionPausedApps(cmd.Apps ?? []);
+                    break;
             }
 
             Interlocked.Increment(ref _controlCommandsProcessed);
@@ -464,6 +491,10 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
                 break;
             case CaptureSampleOutcome.SkippedBlacklist:
                 Interlocked.Increment(ref _droppedByBlacklist);
+                NotifyMetrics();
+                break;
+            case CaptureSampleOutcome.SkippedSessionPause:
+                Interlocked.Increment(ref _droppedBySessionPause);
                 NotifyMetrics();
                 break;
             case CaptureSampleOutcome.CoalescedDuplicate:

@@ -1,5 +1,8 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
+using AiAssistant.Core.Domain;
 using AiAssistant.Core.Exceptions;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -10,6 +13,7 @@ namespace AiAssistant.Desktop.ViewModels;
 public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
 {
     private readonly CaptureControlUseCase _capture;
+    private readonly CaptureTransparencyUseCase? _transparency;
     private readonly IUserPreferencesAdmin? _preferences;
     private bool _isPaused;
     private bool _isBusy;
@@ -25,6 +29,12 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
     private string _autoStartStatusMessage = string.Empty;
     private string _metricsText = string.Empty;
     private string _autoStartText = "尚未启用开机自启";
+    private string _todayCaptureSummary = "正在读取今日采集…";
+    private string _todaySourceText = string.Empty;
+    private string _transparencyStatusMessage = string.Empty;
+    private bool _isTransparencyBusy;
+    private bool _sensitiveScreenshotMaskingEnabled = true;
+    private string _sensitiveMaskingStatusMessage = string.Empty;
     private bool _disposed;
 
     // 上次载入/保存时的值：用于判断"有未保存的修改"，避免切页时静默丢弃编辑内容。
@@ -36,15 +46,19 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
     public CaptureControlViewModel(
         CaptureControlUseCase capture,
         IPrivacyChannelControl? privacyChannels = null,
-        IUserPreferencesAdmin? preferences = null)
+        IUserPreferencesAdmin? preferences = null,
+        CaptureTransparencyUseCase? transparency = null)
     {
         _capture = capture ?? throw new ArgumentNullException(nameof(capture));
+        _transparency = transparency;
         _preferences = preferences;
         TogglePauseCommand = new AsyncRelayCommand(TogglePauseAsync);
         SaveBlacklistCommand = new AsyncRelayCommand(SaveBlacklistAsync);
         SaveCaptureSettingsCommand = new AsyncRelayCommand(SaveCaptureSettingsAsync);
         CaptureSnapshotCommand = new AsyncRelayCommand(CaptureSnapshotAsync);
         ToggleAutoStartCommand = new AsyncRelayCommand(ToggleAutoStartAsync);
+        RefreshTransparencyCommand = new AsyncRelayCommand(RefreshTransparencyAsync, () => !IsTransparencyBusy);
+        ToggleSensitiveScreenshotMaskingCommand = new AsyncRelayCommand(ToggleSensitiveScreenshotMaskingAsync);
         Channels = new PrivacyChannelViewModel(privacyChannels);
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
         ApplyCapturePreferences();
@@ -60,6 +74,48 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
 
     /// <summary>Opt-in evidence channels (meeting transcription, browser tab ingest) shown on the same page.</summary>
     public PrivacyChannelViewModel Channels { get; }
+
+    public ObservableCollection<CaptureAppRow> TodayApps { get; } = [];
+
+    public IAsyncRelayCommand RefreshTransparencyCommand { get; }
+
+    public string TodayCaptureSummary
+    {
+        get => _todayCaptureSummary;
+        private set => SetProperty(ref _todayCaptureSummary, value);
+    }
+
+    public string TodaySourceText
+    {
+        get => _todaySourceText;
+        private set => SetProperty(ref _todaySourceText, value);
+    }
+
+    public string TransparencyStatusMessage
+    {
+        get => _transparencyStatusMessage;
+        private set
+        {
+            if (SetProperty(ref _transparencyStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasTransparencyStatus));
+            }
+        }
+    }
+
+    public bool HasTransparencyStatus => !string.IsNullOrEmpty(TransparencyStatusMessage);
+
+    public bool IsTransparencyBusy
+    {
+        get => _isTransparencyBusy;
+        private set
+        {
+            if (SetProperty(ref _isTransparencyBusy, value))
+            {
+                RefreshTransparencyCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
 
     public IAsyncRelayCommand TogglePauseCommand { get; }
 
@@ -131,6 +187,28 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
 
     /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
     public bool HasCapturePreferences => _preferences is not null;
+
+    public IAsyncRelayCommand ToggleSensitiveScreenshotMaskingCommand { get; }
+
+    public bool SensitiveScreenshotMaskingEnabled
+    {
+        get => _sensitiveScreenshotMaskingEnabled;
+        private set => SetProperty(ref _sensitiveScreenshotMaskingEnabled, value);
+    }
+
+    public string SensitiveMaskingStatusMessage
+    {
+        get => _sensitiveMaskingStatusMessage;
+        private set
+        {
+            if (SetProperty(ref _sensitiveMaskingStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasSensitiveMaskingStatus));
+            }
+        }
+    }
+
+    public bool HasSensitiveMaskingStatus => !string.IsNullOrEmpty(SensitiveMaskingStatusMessage);
 
     /// <summary>One directory per line; empty means file activity stays off.</summary>
     public string CaptureDirectoriesText
@@ -259,6 +337,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         AutoStartEnabled = await _capture.IsAutoStartEnabledAsync();
         ApplyMetrics(_capture.GetMetrics());
         Channels.Refresh();
+        await RefreshTransparencyAsync();
     }
 
     public void Dispose()
@@ -281,6 +360,122 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
             CaptureStatusMessage = IsPaused ? "已暂停，恢复后不会补采此期间的数据" : "已恢复本机采集";
         }, message => CaptureStatusMessage = message);
     }
+
+    private async Task RefreshTransparencyAsync()
+    {
+        if (_transparency is null)
+        {
+            TodayCaptureSummary = "当前环境没有接入采集透明度查询。";
+            TodaySourceText = string.Empty;
+            TodayApps.Clear();
+            return;
+        }
+
+        if (IsTransparencyBusy)
+        {
+            return;
+        }
+
+        IsTransparencyBusy = true;
+        try
+        {
+            var snapshot = await _transparency.GetTodayAsync(CancellationToken.None);
+            TodayCaptureSummary = snapshot.Day.EventCount == 0
+                ? "今天还没有采集到活动。开始使用后，这里会显示应用与来源计数。"
+                : $"今天已采集 {snapshot.Day.EventCount} 条活动 · {snapshot.Day.MediaCount} 张截图" +
+                  (snapshot.LastCaptureAtUtc is { } last
+                      ? $" · 最后 {last.ToLocalTime():HH:mm}"
+                      : string.Empty);
+            TodaySourceText = string.Join(
+                " · ",
+                snapshot.Day.Sources.Select(item => $"{SourceLabel(item.Source)} {item.EventCount}"));
+
+            TodayApps.Clear();
+            foreach (var app in snapshot.Day.Apps)
+            {
+                var isPaused = snapshot.SessionPausedApps.Contains(app.AppName, StringComparer.OrdinalIgnoreCase);
+                TodayApps.Add(new CaptureAppRow(
+                    app.AppName,
+                    app.EventCount,
+                    app.MediaCount,
+                    app.LastOccurredAtUtc,
+                    isPaused,
+                    () => PauseOrResumeAsync(app.AppName, isPaused),
+                    () => ExcludeAppAsync(app.AppName)));
+            }
+
+            TransparencyStatusMessage = snapshot.SessionPausedApps.Count == 0
+                ? string.Empty
+                : $"本次运行已暂停：{string.Join("、", snapshot.SessionPausedApps)}";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            TransparencyStatusMessage = "读取今日采集失败；采集本身不受影响。";
+        }
+        finally
+        {
+            IsTransparencyBusy = false;
+        }
+    }
+
+    private async Task PauseOrResumeAsync(string appName, bool isPaused)
+    {
+        if (_transparency is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (isPaused)
+            {
+                await _transparency.ResumeAppAsync(appName, CancellationToken.None);
+            }
+            else
+            {
+                await _transparency.PauseAppAsync(appName, CancellationToken.None);
+            }
+
+            await RefreshTransparencyAsync();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            TransparencyStatusMessage = "暂停状态未保存；采集本身不受影响。";
+        }
+    }
+
+    private async Task ExcludeAppAsync(string appName)
+    {
+        if (_transparency is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _transparency.ExcludeAppAsync(appName, CancellationToken.None);
+            BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
+            _savedBlacklistText = BlacklistText;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
+            await RefreshTransparencyAsync();
+            TransparencyStatusMessage = $"已永久排除「{appName}」；重启后仍生效。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            TransparencyStatusMessage = "排除未保存；请检查本地存储权限。";
+        }
+    }
+
+    private static string SourceLabel(SourceKind source) => source switch
+    {
+        SourceKind.WindowActivity => "窗口",
+        SourceKind.ScreenFrame => "截图",
+        SourceKind.FileActivity => "文件",
+        SourceKind.MicrophoneAudio => "音频",
+        SourceKind.BrowserTab => "浏览器",
+        SourceKind.SystemControl => "控制",
+        _ => "其他"
+    };
 
     private async Task SaveBlacklistAsync()
     {
@@ -404,6 +599,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         CaptureDirectoriesText = string.Join(Environment.NewLine, current.CaptureDirectories);
         CaptureIdleSeconds = current.CaptureIdleSeconds;
         CaptureMaxFrameSeconds = current.CaptureMaxFrameSeconds;
+        SensitiveScreenshotMaskingEnabled = current.SensitiveScreenshotMasking;
         CaptureSavedBaseline();
     }
 
@@ -424,6 +620,34 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
             await _capture.CaptureSnapshotNowAsync();
             CaptureStatusMessage = IsPaused ? "当前已暂停，未生成快照" : "快照已提交，返回时间线刷新即可查看";
         }, message => CaptureStatusMessage = message);
+    }
+
+    private async Task ToggleSensitiveScreenshotMaskingAsync()
+    {
+        if (_preferences is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var enabled = !SensitiveScreenshotMaskingEnabled;
+            await _preferences.SetSensitiveScreenshotMaskingAsync(enabled, CancellationToken.None);
+            SensitiveScreenshotMaskingEnabled = _preferences.Current.SensitiveScreenshotMasking;
+            SensitiveMaskingStatusMessage = SensitiveScreenshotMaskingEnabled
+                ? "已开启：截图落盘前遮罩敏感区域；无法定位敏感区域时不保存该截图。"
+                : "已关闭：截图原样加密保存；事件文字仍会脱敏。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or AiAssistantDomainException)
+        {
+            SensitiveScreenshotMaskingEnabled = _preferences.Current.SensitiveScreenshotMasking;
+            SensitiveMaskingStatusMessage = "保存失败，请检查数据目录权限。";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task ToggleAutoStartAsync()
@@ -501,6 +725,48 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
     private void ApplyMetrics(CapturePipelineMetrics metrics)
     {
         IsPaused = metrics.IsPaused;
-        MetricsText = $"队列 {metrics.QueuedDataItems} · 已保存 {metrics.PersistedEvents} · 合并重复 {metrics.CoalescedDuplicateFrames} · 黑名单拦截 {metrics.DroppedByBlacklist} · 过载丢弃 {metrics.DroppedByOverload}";
+        MetricsText = $"队列 {metrics.QueuedDataItems} · 已保存 {metrics.PersistedEvents} · 合并重复 {metrics.CoalescedDuplicateFrames} · 黑名单拦截 {metrics.DroppedByBlacklist} · 会话暂停 {metrics.DroppedBySessionPause} · 过载丢弃 {metrics.DroppedByOverload}";
     }
+}
+
+/// <summary>One application row in the today's-capture transparency panel.</summary>
+public sealed class CaptureAppRow
+{
+    public CaptureAppRow(
+        string appName,
+        int eventCount,
+        int mediaCount,
+        DateTimeOffset? lastOccurredAtUtc,
+        bool isPaused,
+        Func<Task> togglePause,
+        Func<Task> exclude)
+    {
+        AppName = appName;
+        EventCount = eventCount;
+        MediaCount = mediaCount;
+        IsPaused = isPaused;
+        LastSeenText = lastOccurredAtUtc is { } last
+            ? last.ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture)
+            : "—";
+        TogglePauseCommand = new AsyncRelayCommand(togglePause);
+        ExcludeCommand = new AsyncRelayCommand(exclude);
+    }
+
+    public string AppName { get; }
+
+    public int EventCount { get; }
+
+    public int MediaCount { get; }
+
+    public bool IsPaused { get; }
+
+    public string CountText => $"{EventCount} 条 · {MediaCount} 张截图";
+
+    public string LastSeenText { get; }
+
+    public string PauseButtonText => IsPaused ? "恢复" : "暂停";
+
+    public IAsyncRelayCommand TogglePauseCommand { get; }
+
+    public IAsyncRelayCommand ExcludeCommand { get; }
 }
