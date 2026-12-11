@@ -1,0 +1,21 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    应用级默认排版：由 ShellTheme.Apply 加载，生产与 headless 测试共用同一入口。
+    放在窗口级覆盖不到下拉列表、菜单等弹出层，会出现"选择框里的文字比下拉项小一号"。
+    默认字号跟随正文令牌。此前没有应用级默认值，未显式标注字号的文字落到 Fluent 的 14px，
+    与令牌表里的正文 12 并存：同一个 secondary 按钮在隐私页是 14px、在报告页是 12px，
+    设置页同一张卡片里的说明（12）夹在标签（14）之间。
+    TextBox / ComboBox 等的控件主题自带 FontSize，样式优先级高于继承值，所以除了窗口级默认值，
+    这些控件还要各写一条；两类控件的公共基类不同（TextBlock 不是 TemplatedControl），只能分开声明。
+  -->
+  <Style Selector="Window">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+  <Style Selector="TextBlock">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+  <Style Selector="TextBox, Button, CheckBox, ToggleSwitch, ComboBox, ComboBoxItem, DatePicker, NumericUpDown, TimePicker, Expander, ListBox, ListBoxItem, MenuItem">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+</Styles>

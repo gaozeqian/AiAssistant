@@ -78,8 +78,7 @@
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingXs}">
               <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold"
                          TextWrapping="Wrap" />
-              <Border Grid.Column="1" Background="{DynamicResource AccentSoftBackgroundBrush}"
-                      CornerRadius="{DynamicResource RadiusSm}" Padding="8,4" VerticalAlignment="Top">
+              <Border Grid.Column="1" Classes="accentBadge" VerticalAlignment="Top">
                 <TextBlock Text="{Binding BadgeText}" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold"
                            Foreground="{DynamicResource BadgeForegroundBrush}" />
               </Border>
@@ -167,7 +166,7 @@
                       <DataTemplate x:DataType="vm:MeetingEvidenceItem">
                         <Border Padding="0,8" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1">
                           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
-                            <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace"
+                            <TextBlock Text="{Binding TimeText}" FontFamily="{DynamicResource FontFamilyMono}"
                                        FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
                                        VerticalAlignment="Top" />
                             <StackPanel Grid.Column="1" Spacing="2">

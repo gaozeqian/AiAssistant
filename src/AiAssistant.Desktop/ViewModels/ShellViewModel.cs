@@ -39,10 +39,12 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         DataManagementViewModel? data = null,
         IUserPreferencesAdmin? preferences = null,
         OnboardingViewModel? onboarding = null,
-        MeetingsViewModel? meetings = null)
+        MeetingsViewModel? meetings = null,
+        SettingsViewModel? settings = null)
     {
         _preferences = preferences;
         Onboarding = onboarding;
+        Settings = settings ?? new SettingsViewModel();
         Timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
         Capture = capture ?? throw new ArgumentNullException(nameof(capture));
         Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -52,14 +54,18 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Data = data;
         Meetings = meetings;
         _voiceNavigation = voiceNavigation;
-        SelectSectionCommand = new RelayCommand<string>(SelectSection);
-        ShowSearchCommand = new RelayCommand(ShowSearch);
-        RefreshCurrentCommand = new AsyncRelayCommand(RefreshCurrentAsync);
+        // 窗口级快捷键与深链按钮在覆盖整个窗口的层打开时不可用：Ctrl+数字 / Ctrl+F / F5 不应作用于
+        // 遮罩背后的页面，首启向导期间也不应再叠一层快捷键帮助。F1 与 Esc 仍用于关闭已打开的帮助。
+        SelectSectionCommand = new RelayCommand<string>(SelectSection, _ => !IsWindowModalOpen);
+        ShowSearchCommand = new RelayCommand(ShowSearch, () => !IsWindowModalOpen);
+        RefreshCurrentCommand = new AsyncRelayCommand(RefreshCurrentAsync, () => !IsWindowModalOpen);
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         RequestExitCommand = new RelayCommand(RequestExit);
         DismissTrayNoticeCommand = new RelayCommand(DismissTrayNotice);
         OpenOnboardingCommand = new AsyncRelayCommand(OpenOnboardingAsync, () => Onboarding is not null);
-        ToggleShortcutHelpCommand = new RelayCommand(() => IsShortcutHelpVisible = !IsShortcutHelpVisible);
+        ToggleShortcutHelpCommand = new RelayCommand(
+            () => IsShortcutHelpVisible = !IsShortcutHelpVisible,
+            () => !IsOnboardingVisible);
         CloseShortcutHelpCommand = new RelayCommand(() => IsShortcutHelpVisible = false);
         // 全新安装没有 preferences.json：先显示窗口并说明"关闭＝隐藏到托盘"，
         // 用户确认过一次后才回到托盘常驻启动，避免首次运行看起来"什么都没发生"。
@@ -83,7 +89,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             _isOnboardingVisible = Onboarding.ShouldShow;
         }
 
-        Diagnostics.OnboardingRequested += OnOnboardingRequested;
+        Settings.OnboardingRequested += OnOnboardingRequested;
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
@@ -102,13 +108,13 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Meetings.EvidenceNavigationRequested += OnEvidenceNavigationRequested;
         }
 
-        Diagnostics.ModelConfig.RestartRequested += OnRestartRequested;
-        Diagnostics.ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
+        Settings.ModelConfig.RestartRequested += OnRestartRequested;
+        Settings.ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
         Diagnostics.PropertyChanged += OnDiagnosticsPropertyChanged;
         Diagnostics.VoicePageRequested += OnVoicePageRequested;
         // Both restart-bound settings (voice engine, local MCP port) use the same flow as the model
         // configuration: save, then relaunch so the change is actually in effect.
-        Diagnostics.RestartRequested += OnRestartBoundSettingSaved;
+        Settings.RestartRequested += OnRestartBoundSettingSaved;
         if (Voice is not null)
         {
             Voice.RestartRequested += OnRestartBoundSettingSaved;
@@ -125,6 +131,12 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public CaptureControlViewModel Capture { get; }
 
     public DiagnosticsViewModel Diagnostics { get; }
+
+    /// <summary>
+    /// Model endpoints, consent and the local MCP listener. Separate from <see cref="Diagnostics"/>:
+    /// settings are what the user configures, diagnostics answer whether something is broken.
+    /// </summary>
+    public SettingsViewModel Settings { get; }
 
     public ReportsViewModel Reports { get; }
 
@@ -148,9 +160,17 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isOnboardingVisible, value))
             {
                 OnPropertyChanged(nameof(ShowOnboardingHint));
+                OnPropertyChanged(nameof(IsWindowModalOpen));
+                NotifyShortcutCommands();
             }
         }
     }
+
+    /// <summary>
+    /// True while a layer that covers the whole window (shortcut help, first-run wizard) is open.
+    /// The pages underneath must not react to window shortcuts until it closes.
+    /// </summary>
+    public bool IsWindowModalOpen => IsShortcutHelpVisible || IsOnboardingVisible;
 
     /// <summary>Shown after Skip: the wizard is closed but the first-run setup is still incomplete.</summary>
     public bool ShowOnboardingHint =>
@@ -185,7 +205,23 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public bool IsShortcutHelpVisible
     {
         get => _isShortcutHelpVisible;
-        private set => SetProperty(ref _isShortcutHelpVisible, value);
+        private set
+        {
+            if (SetProperty(ref _isShortcutHelpVisible, value))
+            {
+                OnPropertyChanged(nameof(IsWindowModalOpen));
+                NotifyShortcutCommands();
+            }
+        }
+    }
+
+    /// <summary>Commands whose availability depends on <see cref="IsWindowModalOpen"/> re-evaluate here.</summary>
+    private void NotifyShortcutCommands()
+    {
+        SelectSectionCommand.NotifyCanExecuteChanged();
+        ShowSearchCommand.NotifyCanExecuteChanged();
+        RefreshCurrentCommand.NotifyCanExecuteChanged();
+        ToggleShortcutHelpCommand.NotifyCanExecuteChanged();
     }
 
     public event EventHandler? ExitRequested;
@@ -194,7 +230,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     /// <summary>Lets the host report a failed automatic relaunch without closing the current window.</summary>
     public void ReportRestartFailure(string message) =>
-        Diagnostics.ModelConfig.ReportRestartFailure(message);
+        Settings.ModelConfig.ReportRestartFailure(message);
 
     public event Action<ThemeVariant>? ThemeVariantChanged;
 
@@ -274,6 +310,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 UnsavedSourceFor(_selectedSectionIndex)?.HasUnsavedChanges is true &&
                 _pendingSectionIndex != value)
             {
+                // 拦截后控件与视图模型会对不上，由 MainWindow 负责把标签栏拉回当前页。
                 ArmSectionSwitch(value);
                 return;
             }
@@ -306,7 +343,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ShellSection.Capture => Capture,
         ShellSection.Voice => Voice,
         ShellSection.Data => Data,
-        ShellSection.Diagnostics => Diagnostics,
+        ShellSection.Settings => Settings,
         _ => null
     };
 
@@ -367,7 +404,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 return "数据边界：已暂停";
             }
 
-            var model = Diagnostics.ModelConfig;
+            var model = Settings.ModelConfig;
             if (model.IsPublicCloudEndpointSelected)
             {
                 return model.IsPublicCloudConsentGranted
@@ -423,7 +460,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// shell surfaces this instead of letting the first failure look like a bug.
     /// </summary>
     public bool NeedsModelSetup =>
-        Diagnostics.ModelConfig.HasModelConfiguration && !Diagnostics.ModelConfig.IsModelConfigured;
+        Settings.ModelConfig.HasModelConfiguration && !Settings.ModelConfig.IsModelConfigured;
 
     /// <summary>Inverse of <see cref="NeedsModelSetup"/>; XAML cannot negate a parent-path binding.</summary>
     public bool IsModelConfigured => !NeedsModelSetup;
@@ -645,10 +682,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             _platformSettings.ColorValuesChanged -= OnPlatformColorValuesChanged;
         }
 
-        Diagnostics.ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
+        Settings.ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
+        Settings.RestartRequested -= OnRestartBoundSettingSaved;
+        Settings.OnboardingRequested -= OnOnboardingRequested;
         Diagnostics.PropertyChanged -= OnDiagnosticsPropertyChanged;
         Diagnostics.VoicePageRequested -= OnVoicePageRequested;
-        Diagnostics.RestartRequested -= OnRestartBoundSettingSaved;
         if (Voice is not null)
         {
             Voice.RestartRequested -= OnRestartBoundSettingSaved;
@@ -659,7 +697,6 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Data.RestartRequested -= OnDataRestartRequested;
         }
 
-        Diagnostics.OnboardingRequested -= OnOnboardingRequested;
         if (Onboarding is not null)
         {
             Onboarding.CloseRequested -= OnOnboardingClosed;
@@ -670,6 +707,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Timeline.Dispose();
         Capture.Dispose();
         Diagnostics.Dispose();
+        Settings.Dispose();
         Reports.Dispose();
         Data?.Dispose();
         Voice?.Dispose();

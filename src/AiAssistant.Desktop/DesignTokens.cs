@@ -58,6 +58,12 @@ public static class DesignTokens
     /// </summary>
     public const string FontStack = "Inter, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC, Segoe UI, sans-serif";
 
+    /// <summary>
+    /// Monospace stack for timestamps, log columns, tokens and diff lines. Cascadia Mono ships with
+    /// Windows Terminal and falls back to Consolas, then to the platform monospace face.
+    /// </summary>
+    public const string MonospaceFontStack = "Cascadia Mono, Consolas, monospace";
+
     /// <summary>Motion durations; zeroed when the OS asks for reduced motion.</summary>
     public static class Motion
     {
@@ -110,6 +116,7 @@ public static class DesignTokens
         resources["RadiusLg"] = new CornerRadius(Radius.Lg);
 
         resources["FontFamilyBody"] = new FontFamily(FontStack);
+        resources["FontFamilyMono"] = new FontFamily(MonospaceFontStack);
 
         resources["DurationFast"] = TimeSpan.FromMilliseconds(reducedMotion ? 0 : Motion.FastMs);
         resources["DurationBase"] = TimeSpan.FromMilliseconds(reducedMotion ? 0 : Motion.BaseMs);

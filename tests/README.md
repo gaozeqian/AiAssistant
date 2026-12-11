@@ -18,7 +18,7 @@
 | `AiAssistant.Models.Tests` | 模型网关、路由策略、端点代理、密钥管理、能力探测 | Unit / Integration |
 | `AiAssistant.LocalApi.Tests` | Loopback MCP JSON-RPC、鉴权、限流、传输硬化 | Integration |
 | `AiAssistant.Report.Tests` | Summarization、Export、Scheduler 报告链路 | Unit / Integration |
-| `AiAssistant.Desktop.Tests` | Avalonia Headless UI、ViewModel、无障碍名与快捷键（不引用任何 `Platform.*`） | UI |
+| `AiAssistant.Desktop.Tests` | Avalonia Headless UI、ViewModel、无障碍名与快捷键；`E2E_` 用例驱动真实 `MainWindow` 覆盖关键流程与异常路径（不引用任何 `Platform.*`） | UI |
 | `AiAssistant.Platform.Tests` | 三平台契约与适配器，按 `Windows/`、`macOS/`、`Linux/` 分目录 | Integration / LiveHardware |
 | `AiAssistant.Soak.Tests` | 加速与真实时钟浸泡（受环境变量控制，缺省显式 Skip） | Soak |
 | `AiAssistant.Host.Tests` | DI 全模块解析、CLI 参数解析、`0/1/2/3` 退出码契约 | Unit / Integration |

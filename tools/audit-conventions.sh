@@ -36,7 +36,7 @@ note() { printf 'NOTE  %s\n' "$*"; }
 echo "== R1 根目录白名单 =="
 
 ALLOWED="AiAssistant.sln CHANGELOG.md CLAUDE.md CONTRIBUTING.md Directory.Build.props Directory.Build.targets Directory.Packages.props EULA.md LICENSE README.md SECURITY.md THIRD-PARTY-NOTICES.md artifacts build docs global.json native nuget.config samples src tests tools dotnet.config"
-ALLOWED_HIDDEN=".claude .config .editorconfig .gitattributes .github .gitignore .workbuddy .workbuddy-ai"
+ALLOWED_HIDDEN=".claude .config .editorconfig .gitattributes .github .gitignore"
 
 for entry in * .[!.]*; do
   [[ -e "$entry" ]] || continue
@@ -51,15 +51,6 @@ for entry in * .[!.]*; do
   esac
 done
 CHECKS=$((CHECKS + 1))
-
-# 目录型忽略规则必须用带斜杠的路径检查，否则目录不存在时 git check-ignore 会误报。
-for d in .workbuddy/ .workbuddy-ai/; do
-  if git check-ignore -q "$d"; then
-    pass "R1 $d 已被 .gitignore 忽略（本地工具目录，不入库）"
-  else
-    fail "R1 $d 未忽略"
-  fi
-done
 
 echo "== R2 目录职责 =="
 for d in src tests docs build tools native samples; do

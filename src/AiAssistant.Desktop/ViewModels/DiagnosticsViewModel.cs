@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
@@ -12,10 +11,11 @@ using CommunityToolkit.Mvvm.Input;
 namespace AiAssistant.Desktop.ViewModels;
 
 /// <summary>
-/// Local diagnostics surface. Model configuration and secret administration live in their own
-/// view models; this type owns snapshot formatting, MCP status and sanitized export.
+/// Local diagnostics surface: platform capabilities, database and pipeline health, recent report
+/// jobs, sanitized logs and the sanitized export. Settings that the user configures (model
+/// endpoints, consent, the local MCP listener) belong to <see cref="SettingsViewModel"/>.
 /// </summary>
-public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSource, IDisposable
+public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 {
     /// <summary>Diagnostics is an overview, not a job history browser; keep the list scannable.</summary>
     public const int RecentJobDisplayLimit = 5;
@@ -30,8 +30,6 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
 
     private readonly DiagnosticsUseCase _diagnostics;
     private readonly IClock _clock;
-    private readonly ILocalMcpControl? _mcp;
-    private readonly IUserPreferencesAdmin? _userPreferences;
     private readonly string? _exportDirectory;
     private readonly ProgressPulseController _progressPulse;
     private CancellationTokenSource? _modelProbePollCts;
@@ -46,19 +44,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     private string _exportPreviewJson = string.Empty;
     private string _lastRefreshText = "尚未刷新";
     private string _errorMessage = string.Empty;
-    private string _mcpStatusText = "本地 MCP 默认关闭";
-    private string _mcpTokenText = "点击“显示令牌”获取本地凭据";
-    private string _mcpPortStatusMessage = string.Empty;
-    private string _mcpPortSourceText = "端口使用默认值 47831。";
-    private bool _mcpEnabled;
-    private bool _mcpLockedByEnvironment;
-    private int _mcpPort = 47831;
-    private int _savedMcpPort = 47831;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
-    private string _vectorRebuildStatus = string.Empty;
-    private bool _hasVectorRebuildStatus;
-    private readonly IVectorRebuildProgressSource? _vectorRebuild;
     private readonly IRuntimeResourceProbe? _resourceProbe;
     private CancellationTokenSource? _resourceCts = new();
     private string _runtimeResourceText = "正在采样本机资源…";
@@ -67,54 +54,21 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
 
     public DiagnosticsViewModel(
         DiagnosticsUseCase diagnostics,
-        ILocalMcpControl? mcp = null,
         string? exportDirectory = null,
-        IModelConfigurationAdmin? modelConfiguration = null,
         IClock? clock = null,
-        IUserPreferencesAdmin? userPreferences = null,
         RuntimeDiagnosticsSummary? runtimeStatus = null,
-        IPublicCloudConsentAdmin? publicCloudConsent = null,
-        IModelConnectionTester? connectionTester = null,
-        IVectorRebuildProgressSource? vectorRebuildProgress = null,
         IRuntimeResourceProbe? resourceProbe = null)
     {
-        _vectorRebuild = vectorRebuildProgress;
         _resourceProbe = resourceProbe;
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _clock = clock ?? new SystemClock();
-        _mcp = mcp;
-        _userPreferences = userPreferences;
         _exportDirectory = exportDirectory;
         RuntimeStatus = runtimeStatus;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
-        ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent, connectionTester);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
-        ReopenOnboardingCommand = new RelayCommand(() => OnboardingRequested?.Invoke(this, EventArgs.Empty));
         GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync);
         ExportPreviewCommand = new AsyncRelayCommand(ExportPreviewAsync);
-        RevealMcpTokenCommand = new AsyncRelayCommand(RevealMcpTokenAsync);
-        RotateMcpTokenCommand = new AsyncRelayCommand(RotateMcpTokenAsync);
-        ToggleMcpEnabledCommand = new AsyncRelayCommand(ToggleMcpEnabledAsync);
-        SaveMcpPortCommand = new AsyncRelayCommand(SaveMcpPortAsync);
-        if (_userPreferences is not null)
-        {
-            McpPort = _userPreferences.Current.McpPort;
-        }
-
-        _savedMcpPort = McpPort;
-        ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
-        if (_vectorRebuild is not null)
-        {
-            _vectorRebuild.ProgressChanged += OnVectorRebuildProgress;
-        }
-
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
-        if (_mcp?.GetSnapshot() is { } mcpSnapshot)
-        {
-            _mcpEnabled = mcpSnapshot.Enabled;
-            _mcpLockedByEnvironment = mcpSnapshot.LockedByEnvironment;
-            _mcpPortSourceText = FormatMcpPortSource(mcpSnapshot);
-        }
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
         RecentJobs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasFailedJobs));
         if (_resourceProbe is not null && _resourceCts is { } resourceCts)
@@ -148,21 +102,6 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     }
 
     public ObservableCollection<DiagnosticLogItem> RecentLogs { get; } = [];
-
-    public ModelConfigurationEditorViewModel ModelConfig { get; }
-
-    /// <summary>Latest vector-rebuild stage, shown next to the model configuration card.</summary>
-    public string VectorRebuildStatus
-    {
-        get => _vectorRebuildStatus;
-        private set => SetProperty(ref _vectorRebuildStatus, value);
-    }
-
-    public bool HasVectorRebuildStatus
-    {
-        get => _hasVectorRebuildStatus;
-        private set => SetProperty(ref _hasVectorRebuildStatus, value);
-    }
 
     /// <summary>Real CPU/RSS/data/disk sample, refreshed every five seconds while diagnostics is open.</summary>
     public string RuntimeResourceText
@@ -251,32 +190,14 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
 
     public IAsyncRelayCommand RefreshCommand { get; }
 
-    /// <summary>Raised by settings when the user wants to see the first-run wizard again.</summary>
-    public event EventHandler? OnboardingRequested;
-
-    public IRelayCommand ReopenOnboardingCommand { get; }
-
     public IAsyncRelayCommand GeneratePreviewCommand { get; }
 
     public IAsyncRelayCommand ExportPreviewCommand { get; }
-
-    public IAsyncRelayCommand RevealMcpTokenCommand { get; }
-
-    public IAsyncRelayCommand RotateMcpTokenCommand { get; }
-
-    public IAsyncRelayCommand ToggleMcpEnabledCommand { get; }
-
-    public IAsyncRelayCommand SaveMcpPortCommand { get; }
 
     public IRelayCommand<CapabilityAction?> ExecuteCapabilityCommand { get; }
 
     /// <summary>Raised when a capability hint asks the user to continue on the voice page.</summary>
     public event EventHandler? VoicePageRequested;
-
-    public bool HasMcpControl => _mcp is not null;
-
-    /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
-    public bool HasMcpPortSetting => _userPreferences is not null;
 
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
@@ -354,70 +275,6 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
     }
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
-
-    public string McpStatusText
-    {
-        get => _mcpStatusText;
-        private set => SetProperty(ref _mcpStatusText, value);
-    }
-
-    public bool McpEnabled
-    {
-        get => _mcpEnabled;
-        private set => SetProperty(ref _mcpEnabled, value);
-    }
-
-    public int McpPort
-    {
-        get => _mcpPort;
-        set
-        {
-            if (SetProperty(ref _mcpPort, value))
-            {
-                OnPropertyChanged(nameof(HasUnsavedChanges));
-            }
-        }
-    }
-
-    /// <summary>Model form or MCP port edited but not saved.</summary>
-    public bool HasUnsavedChanges => McpPort != _savedMcpPort || ModelConfig.HasUnsavedChanges;
-
-    private void OnModelConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(ModelConfigurationEditorViewModel.HasUnsavedChanges))
-        {
-            OnPropertyChanged(nameof(HasUnsavedChanges));
-        }
-    }
-
-    public string McpPortStatusMessage
-    {
-        get => _mcpPortStatusMessage;
-        private set => SetProperty(ref _mcpPortStatusMessage, value);
-    }
-
-    /// <summary>True when the deployment pins the switch for this process.</summary>
-    public bool McpLockedByEnvironment
-    {
-        get => _mcpLockedByEnvironment;
-        private set => SetProperty(ref _mcpLockedByEnvironment, value);
-    }
-
-    /// <summary>Raised when a saved setting only takes effect in a new process.</summary>
-    public event EventHandler? RestartRequested;
-
-    /// <summary>Explains which source the effective port came from, replacing the old (wrong) caption.</summary>
-    public string McpPortSourceText
-    {
-        get => _mcpPortSourceText;
-        private set => SetProperty(ref _mcpPortSourceText, value);
-    }
-
-    public string McpTokenText
-    {
-        get => _mcpTokenText;
-        private set => SetProperty(ref _mcpTokenText, value);
-    }
 
     public string ExportStatusText
     {
@@ -501,18 +358,6 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
                 RecentLogs,
                 snapshot.RecentLogs?.Take(RecentLogDisplayLimit).Select(log => new DiagnosticLogItem(log)) ?? []);
 
-            if (_mcp is null)
-            {
-                McpStatusText = "本地 MCP 未接入";
-            }
-            else
-            {
-                var mcpSnapshot = _mcp.GetSnapshot();
-                McpEnabled = mcpSnapshot.Enabled;
-                McpLockedByEnvironment = mcpSnapshot.LockedByEnvironment;
-                McpPortSourceText = FormatMcpPortSource(mcpSnapshot);
-                McpStatusText = DiagnosticsDisplayFormatter.FormatMcpStatus(mcpSnapshot);
-            }
             LastRefreshText = $"最后刷新：{_clock.LocalNow:yyyy-MM-dd HH:mm:ss} · 诊断不包含正文、密钥或完整文件路径";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
@@ -593,101 +438,6 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
 
         return snapshot.ModelProbePending ? "正在探测端点能力…" : "尚未探测端点能力";
     }
-
-    private async Task RevealMcpTokenAsync()
-    {
-        if (_mcp is null)
-        {
-            return;
-        }
-
-        try
-        {
-            McpTokenText = await _mcp.RevealTokenAsync(CancellationToken.None);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
-        {
-            ErrorMessage = "无法读取本地 MCP 令牌，请检查系统密钥库权限。";
-        }
-    }
-
-    private async Task RotateMcpTokenAsync()
-    {
-        if (_mcp is null)
-        {
-            return;
-        }
-
-        try
-        {
-            McpTokenText = await _mcp.RotateTokenAsync(CancellationToken.None);
-            McpStatusText = DiagnosticsDisplayFormatter.FormatMcpStatus(_mcp.GetSnapshot());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
-        {
-            ErrorMessage = "无法轮换本地 MCP 令牌，请检查系统密钥库权限。";
-        }
-    }
-
-    private async Task ToggleMcpEnabledAsync()
-    {
-        if (_mcp is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await _mcp.SetEnabledAsync(!McpEnabled, CancellationToken.None);
-            McpEnabled = _mcp.GetSnapshot().Enabled;
-            McpStatusText = DiagnosticsDisplayFormatter.FormatMcpStatus(_mcp.GetSnapshot());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
-        {
-            ErrorMessage = "无法更新本地 MCP 开关，请检查权限或端口占用。";
-            // Revert the optimistic toggle so the control reflects the real (unchanged) state.
-            OnPropertyChanged(nameof(McpEnabled));
-        }
-    }
-
-    private async Task SaveMcpPortAsync()
-    {
-        if (_userPreferences is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await _userPreferences.SetMcpPortAsync(McpPort, CancellationToken.None);
-            McpPort = _userPreferences.Current.McpPort;
-            _savedMcpPort = McpPort;
-            OnPropertyChanged(nameof(HasUnsavedChanges));
-            McpPortStatusMessage = "端口已保存，正在重启应用…";
-            // The live options still describe the startup resolution, so state the post-save truth
-            // instead of re-deriving from a snapshot that has not been rebuilt yet.
-            McpPortSourceText = $"端口已保存为 {McpPort}。";
-            RestartRequested?.Invoke(this, EventArgs.Empty);
-        }
-        catch (Exception ex) when (ex is ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
-        {
-            McpPortStatusMessage = ex is ArgumentOutOfRangeException
-                ? ex.Message
-                : "端口保存失败，请检查数据目录权限。";
-        }
-    }
-
-    /// <summary>
-    /// Describes whether the effective MCP port came from the page or from the deployment defaults.
-    /// Environment variable names stay out of the UI: they are an operator detail, not a user choice.
-    /// </summary>
-    private static string FormatMcpPortSource(LocalMcpSnapshot snapshot) => snapshot switch
-    {
-        { PortFromUi: true, PortFromEnvironment: true } => "端口来自界面保存值；部署初值仅在首次启动时使用。",
-        { PortFromUi: true } => "端口来自界面保存值。",
-        { PortFromEnvironment: true } => "端口来自部署初值；在此保存后以界面值为准。",
-        _ => "端口使用默认值 47831。"
-    };
 
     private static string FormatModelSummary(ModelCapabilitySnapshot model)
     {
@@ -842,36 +592,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IUnsavedChangesSour
         }
     }
 
-    private void OnVectorRebuildProgress(object? sender, VectorRebuildProgress progress)
-    {
-        if (Dispatcher.UIThread.CheckAccess())
-        {
-            ApplyVectorRebuildProgress(progress);
-        }
-        else
-        {
-            Dispatcher.UIThread.Post(() => ApplyVectorRebuildProgress(progress));
-        }
-    }
-
-    private void ApplyVectorRebuildProgress(VectorRebuildProgress progress)
-    {
-        HasVectorRebuildStatus = true;
-        VectorRebuildStatus = progress.Stage == VectorRebuildStage.Failed
-            ? "向量索引重建失败；检索暂时使用关键词，后台会自动重试。"
-            : progress.Percent is { } percent
-                ? $"{progress.Message}（{percent}%）"
-                : progress.Message;
-    }
-
     public void Dispose()
     {
-        ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
-        if (_vectorRebuild is not null)
-        {
-            _vectorRebuild.ProgressChanged -= OnVectorRebuildProgress;
-        }
-
         _modelProbePollCts?.Cancel();
         _modelProbePollCts?.Dispose();
         _modelProbePollCts = null;

@@ -758,23 +758,24 @@ public sealed class AppRuntime : IAsyncDisposable
             captureControl,
             _services.GetRequiredService<IPrivacyChannelControl>(),
             preferences);
-        var diagnostics = new DiagnosticsViewModel(
-            _services.GetRequiredService<DiagnosticsUseCase>(),
+        var settings = new SettingsViewModel(
             _services.GetRequiredService<ILocalMcpControl>(),
-            Path.Combine(_dataDirectory, "reports"),
             _services.GetRequiredService<IModelConfigurationAdmin>(),
-            Services.Clock,
             preferences,
-            CreateRuntimeDiagnosticsSummary(),
             _services.GetRequiredService<IPublicCloudConsentAdmin>(),
             _services.GetRequiredService<IModelConnectionTester>(),
-            _services.GetService<IVectorRebuildProgressSource>(),
+            _services.GetService<IVectorRebuildProgressSource>());
+        var diagnostics = new DiagnosticsViewModel(
+            _services.GetRequiredService<DiagnosticsUseCase>(),
+            Path.Combine(_dataDirectory, "reports"),
+            Services.Clock,
+            CreateRuntimeDiagnosticsSummary(),
             _services.GetService<IRuntimeResourceProbe>());
         var onboarding = new OnboardingViewModel(
             preferences,
             _services.GetService<ICapabilityProvider>(),
             capture,
-            diagnostics.ModelConfig,
+            settings.ModelConfig,
             StartCaptureAsync);
         return new ShellViewModel(
             new TimelineViewModel(_services.GetRequiredService<TimelineUseCase>(), preferences, captureControl),
@@ -811,7 +812,8 @@ public sealed class AppRuntime : IAsyncDisposable
             onboarding,
             new MeetingsViewModel(
                 _services.GetRequiredService<IMeetingReviewService>(),
-                Services.Clock));
+                Services.Clock),
+            settings);
     }
 
     public async ValueTask DisposeAsync()

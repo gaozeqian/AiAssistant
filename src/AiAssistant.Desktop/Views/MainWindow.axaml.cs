@@ -1,3 +1,4 @@
+using System;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views.Tabs;
 using Avalonia.Controls;
@@ -13,6 +14,29 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+    }
+
+    /// <summary>
+    /// Keeps the tab strip on the page the shell actually is on when the view model refuses a switch.
+    /// </summary>
+    /// <remarks>
+    /// The strip is bound two-way and moves first; a rejected setter leaves no change to notify, so the
+    /// control stays on a tab the shell never selected. Measured on the real window: after one blocked
+    /// click the strip showed 「时间线」 while the shell was still on 「隐私与控制」, and because the
+    /// control had already reached that tab, the promised second click raised no change event and
+    /// nothing but a keyboard shortcut could leave the page. Re-announcing an unchanged value does not
+    /// help (the binding drops it), so the view restores the control from the shell's state.
+    /// </remarks>
+    private void OnNavigationSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is not ShellViewModel shell || sender is not TabControl tabs
+            || tabs.SelectedIndex == shell.SelectedSectionIndex)
+        {
+            return;
+        }
+
+        // Deferred: the selection change that raised this event is still being processed.
+        Dispatcher.UIThread.Post(() => tabs.SelectedIndex = shell.SelectedSectionIndex);
     }
 
     public void ShowFromTray()

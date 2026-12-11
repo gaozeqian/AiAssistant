@@ -1,7 +1,8 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:sys="using:System"
-        xmlns:automation="using:Avalonia.Automation">
+        xmlns:automation="using:Avalonia.Automation"
+        xmlns:views="using:AiAssistant.Desktop.Views">
   <Styles.Resources>
     <StreamGeometry x:Key="CompactSpinnerIncreaseIcon">M0,9 L10,0 20,9 19,10 10,2 1,10 z</StreamGeometry>
     <StreamGeometry x:Key="CompactSpinnerDecreaseIcon">M0,1 L10,10 20,1 19,0 10,8 1,0 z</StreamGeometry>
@@ -79,13 +80,15 @@
                   <RepeatButton Name="PART_IncreaseButton"
                                 Theme="{StaticResource CompactSpinnerButton}"
                                 IsTabStop="{TemplateBinding IsTabStop}"
-                                Foreground="{TemplateBinding Foreground}">
+                                Foreground="{TemplateBinding Foreground}"
+                                automation:AutomationProperties.Name="增加">
                     <PathIcon Width="8" Height="4" Data="{StaticResource CompactSpinnerIncreaseIcon}" />
                   </RepeatButton>
                   <RepeatButton Name="PART_DecreaseButton"
                                 Theme="{StaticResource CompactSpinnerButton}"
                                 IsTabStop="{TemplateBinding IsTabStop}"
-                                Foreground="{TemplateBinding Foreground}">
+                                Foreground="{TemplateBinding Foreground}"
+                                automation:AutomationProperties.Name="减少">
                     <PathIcon Width="8" Height="4" Data="{StaticResource CompactSpinnerDecreaseIcon}" />
                   </RepeatButton>
                 </StackPanel>
@@ -145,6 +148,14 @@
 
   <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner">
     <Setter Property="Theme" Value="{StaticResource CompactNumericSpinner}" />
+  </Style>
+  <!--
+    数字输入框把键盘焦点交给模板内的编辑框，而无障碍名称挂在容器上；读屏只会念出"编辑框"。
+    附加行为把容器的名称同步给编辑框，所有数字输入框共用，页面只需给容器命名。
+    （内容经由 ContentPresenter 承载，`/template/ TextBox` 选择器命中不了它，所以不能只用样式。）
+  -->
+  <Style Selector="NumericUpDown">
+    <Setter Property="views:SpinnerAutomation.IsEnabled" Value="True" />
   </Style>
   <Style Selector="Button.primary">
     <Setter Property="Theme" Value="{StaticResource PrimaryButton}" />
@@ -273,6 +284,25 @@
   <Style Selector="TextBlock.muted">
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
     <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <!--
+    卡片标题共用类：此前每张卡片各写一遍 FontSize + FontWeight，漏写的落到 Fluent 默认 14px，
+    诊断页的七张卡片与设置页的「设置导航」因此比其他页面的卡片标题小 1px。
+  -->
+  <Style Selector="TextBlock.cardTitle">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeTitle}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <!-- 顶栏状态徽标与内容区强调徽标：底色、圆角、内距只在这里定义。 -->
+  <Style Selector="Border.statusBadge">
+    <Setter Property="Background" Value="{DynamicResource HeaderBadgeBackgroundBrush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource RadiusLg}" />
+    <Setter Property="Padding" Value="12,6" />
+  </Style>
+  <Style Selector="Border.accentBadge">
+    <Setter Property="Background" Value="{DynamicResource AccentSoftBackgroundBrush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
+    <Setter Property="Padding" Value="8,4" />
   </Style>
   <!-- 能力状态：默认正文色，需要关注时用警示色；文字本身（可用/降级）始终存在，不单靠颜色。 -->
   <Style Selector="TextBlock.status">

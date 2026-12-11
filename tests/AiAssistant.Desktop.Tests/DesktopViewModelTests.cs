@@ -129,16 +129,9 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public async Task Diagnostics_McpPinnedByDeployment_DisablesSwitchWithoutNamingEnvironmentVariables()
+    public void Settings_McpPinnedByDeployment_DisablesSwitchWithoutNamingEnvironmentVariables()
     {
-        var useCase = new DiagnosticsUseCase(
-            new FakeCapabilityProvider(),
-            new FakeMaintenanceService(),
-            new FakeCaptureCoordinator(),
-            new FakeReportJobQueue());
-        using var viewModel = new DiagnosticsViewModel(useCase, new PinnedEnvironmentMcpControl());
-
-        await viewModel.RefreshAsync();
+        using var viewModel = new SettingsViewModel(mcp: new PinnedEnvironmentMcpControl());
 
         Assert.True(viewModel.McpLockedByEnvironment);
         Assert.Contains("已由部署配置固定", viewModel.McpStatusText, StringComparison.Ordinal);
@@ -150,14 +143,9 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public void Diagnostics_ModelConfiguration_DoesNotSayWhereTheValuesComeFrom()
+    public void Settings_ModelConfiguration_DoesNotSayWhereTheValuesComeFrom()
     {
-        var useCase = new DiagnosticsUseCase(
-            new FakeCapabilityProvider(),
-            new FakeMaintenanceService(),
-            new FakeCaptureCoordinator(),
-            new FakeReportJobQueue());
-        using var viewModel = new DiagnosticsViewModel(useCase, modelConfiguration: new EnvironmentModelsAdmin());
+        using var viewModel = new SettingsViewModel(modelConfiguration: new EnvironmentModelsAdmin());
 
         Assert.Equal("http://127.0.0.1:11434", viewModel.ModelConfig.ChatBaseUrl);
         Assert.DoesNotContain("环境变量", viewModel.ModelConfig.ModelConfigStatus, StringComparison.Ordinal);

@@ -39,8 +39,9 @@
               <ItemsControl ItemsSource="{Binding Permissions}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:OnboardingPermissionItem">
+                    <!-- 行距只由外层 Spacing 控制：此前每行再留 8px 下边距，权限行之间空出 16px。 -->
                     <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
-                            Padding="{DynamicResource SpaceMd}" Margin="0,0,0,8">
+                            Padding="{DynamicResource SpaceMd}">
                       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
                         <StackPanel Spacing="{DynamicResource SpacingXs}">
                           <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
@@ -181,11 +182,9 @@
         <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto">
           <Button Classes="secondary" Content="上一步" Command="{Binding BackCommand}"
                   IsVisible="{Binding CanGoBack}" />
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
-            <Button Classes="primary" Content="{Binding NextButtonText}" Command="{Binding NextCommand}"
-                    IsEnabled="{Binding !IsBusy}"
-                    automation:AutomationProperties.Name="首启下一步" />
-          </StackPanel>
+          <Button Grid.Column="2" Classes="primary" Content="{Binding NextButtonText}" Command="{Binding NextCommand}"
+                  IsEnabled="{Binding !IsBusy}"
+                  automation:AutomationProperties.Name="首启下一步" />
         </Grid>
       </Grid>
     </Border>

@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-12-10 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 单元 | `Core.Tests`、`Application.Tests`、`Capture.Tests`、`Processing.Tests`、`Voice.Tests`、`Storage.Tests`、`Models.Tests`、`Report.Tests` | 领域、用例、编解码、存储、模型、报告链 |
 | 契约/集成 | `LocalApi.Tests`、`Platform.Tests`、`Host.Tests` | MCP 协议与鉴权、三平台契约、DI/CLI/退出码 |
-| UI | `Desktop.Tests` | Avalonia Headless、ViewModel、无障碍名与快捷键；不引用任何 `Platform.*` |
+| UI | `Desktop.Tests` | Avalonia Headless、ViewModel、无障碍名与快捷键；`E2E_` 前缀用例驱动真实 `MainWindow`（按键、点击、UIA Peer），覆盖布局、无障碍名称、焦点、字号令牌与异常路径；不引用任何 `Platform.*` |
 | 浸泡 | `Soak.Tests` | 加速多日与真实时钟浸泡 |
 | 架构 | `Architecture.Tests` | 依赖矩阵、内部暴露面、测试工程登记、静默 `return` 拦截 |
 | 共享基建 | `Testing.Common` | `FakeClock`、`TempArtifactDirectory`、`ProcessEnvironmentScope`、`AsyncAssert`（非测试程序集） |

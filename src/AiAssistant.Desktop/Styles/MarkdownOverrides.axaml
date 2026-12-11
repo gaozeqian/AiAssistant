@@ -1,0 +1,55 @@
+<!--
+  报告正文的排版覆盖，接在 Markdown.Avalonia 的内置 Fluent 主题之后（后者绑定的是控件库自己的
+  字号：正文 14px、一级标题 44.8px，与应用的字号令牌不在一个刻度上）。
+  内置主题挂在每个 MarkdownScrollViewer 自己的 Styles 上，窗口级样式优先级低于它，所以这些规则
+  必须作为该主题集合的后续条目加载，见 ReportsDailyView / ReportsWeeklyView / ReportsRangeView。
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ct="using:ColorTextBlock.Avalonia"
+        xmlns:editors="using:AvaloniaEdit"
+        xmlns:editing="using:AvaloniaEdit.Editing">
+  <!--
+    正文、列表标记与表格单元格都走正文令牌。内置主题给这几类分别设了 14px，只按类型匹配的规则
+    压不过带类名的选择器，所以这里逐类声明。
+  -->
+  <Style Selector="ct|CTextBlock.Paragraph, ct|CTextBlock.ListMarker">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+  <Style Selector="Border.Table ct|CTextBlock">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+  <!-- 标题沿用应用的六级字号令牌：24 / 20 / 18 / 15 / 13 / 13。 -->
+  <Style Selector="ct|CTextBlock.Heading1">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeDocument}" />
+    <!-- 内置主题给一级标题的是细体，缩到 24px 后中文笔画会发虚。 -->
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ct|CTextBlock.Heading2">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizePage}" />
+  </Style>
+  <Style Selector="ct|CTextBlock.Heading3">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBrand}" />
+  </Style>
+  <Style Selector="ct|CTextBlock.Heading4">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeTitle}" />
+  </Style>
+  <Style Selector="ct|CTextBlock.Heading5, ct|CTextBlock.Heading6">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeLabel}" />
+  </Style>
+  <!--
+    代码块：内置主题在它的样式集合末尾追加了一条 `.CodeBlock TextEditor` 的等宽字体规则（西文栈 menlo →
+    Consolas），排在下面的覆盖之后。字号直接覆盖编辑器即可；字体族改设在真正绘制代码的 TextArea 上，
+    它的选择器更具体，能够排在那条规则之后生效。
+  -->
+  <Style Selector="Border.CodeBlock editors|TextEditor">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+  </Style>
+  <Style Selector="Border.CodeBlock editors|TextEditor editing|TextArea">
+    <Setter Property="FontFamily" Value="{DynamicResource FontFamilyMono}" />
+  </Style>
+  <Style Selector="TextBlock.CodeBlock">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+    <Setter Property="FontFamily" Value="{DynamicResource FontFamilyMono}" />
+  </Style>
+</Styles>

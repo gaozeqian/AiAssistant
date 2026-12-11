@@ -75,7 +75,7 @@
                          TextWrapping="Wrap" Foreground="{DynamicResource DangerForegroundBrush}" />
               <Grid ColumnDefinitions="*,Auto">
                 <TextBox x:Name="BackupKeyBox" Text="{Binding PendingBackupKey, Mode=OneWay}" IsReadOnly="True"
-                         FontFamily="Cascadia Mono,Consolas,monospace" TextWrapping="Wrap"
+                         FontFamily="{DynamicResource FontFamilyMono}" TextWrapping="Wrap"
                          automation:AutomationProperties.Name="备份密钥" />
                 <Button Grid.Column="1" Classes="secondary" Content="复制密钥" Click="OnCopyBackupKeyClick"
                         Margin="8,0,0,0" automation:AutomationProperties.Name="复制备份密钥" />
@@ -101,7 +101,7 @@
               <TextBlock Text="输入导出时保存的备份密钥。密钥不区分大小写，可包含分隔符；解密校验通过后才会覆盖当前数据。"
                          TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
               <TextBox Text="{Binding RestoreKeyInput, Mode=TwoWay}" PlaceholderText="XXXX-XXXX-XXXX-…"
-                       FontFamily="Cascadia Mono,Consolas,monospace"
+                       FontFamily="{DynamicResource FontFamilyMono}"
                        automation:AutomationProperties.Name="备份密钥输入" />
               <WrapPanel>
                 <Button Classes="primary" Content="解密并校验" Command="{Binding ValidateRestoreKeyCommand}"
@@ -135,21 +135,18 @@
               <TextBlock Text="媒体保留（天）" Classes="muted" />
               <NumericUpDown Value="{Binding MediaRetentionDays, Mode=TwoWay}"
                              Minimum="1" Maximum="365" Increment="1" FormatString="0"
-                             Loaded="OnRetentionSpinnerLoaded"
                              automation:AutomationProperties.Name="媒体保留天数" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="命令音频保留（天）" Classes="muted" />
               <NumericUpDown Value="{Binding CommandAudioRetentionDays, Mode=TwoWay}"
                              Minimum="1" Maximum="365" Increment="1" FormatString="0"
-                             Loaded="OnRetentionSpinnerLoaded"
                              automation:AutomationProperties.Name="命令音频保留天数" />
             </StackPanel>
             <StackPanel Grid.Column="2" Spacing="{DynamicResource SpacingXs}">
               <TextBlock Text="存储上限（GB，0=不限）" Classes="muted" />
               <NumericUpDown Value="{Binding MaxStorageGigabytes, Mode=TwoWay}"
                              Minimum="0" Maximum="1000" Increment="1" FormatString="0"
-                             Loaded="OnRetentionSpinnerLoaded"
                              automation:AutomationProperties.Name="存储上限GB" />
             </StackPanel>
           </Grid>

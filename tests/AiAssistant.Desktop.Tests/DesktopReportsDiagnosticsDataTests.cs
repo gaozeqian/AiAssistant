@@ -177,9 +177,8 @@ public sealed partial class DesktopViewModelTests
                 new ActionCapabilityProvider(),
                 new FakeMaintenanceService(),
                 coordinator,
-                new TwentyJobsQueue()),
-            mcp: new ConfiguredMcpControl(),
-            modelConfiguration: new ConfiguredModelsAdmin());
+                new TwentyJobsQueue()));
+        var settings = new SettingsViewModel(mcp: new ConfiguredMcpControl(), modelConfiguration: new ConfiguredModelsAdmin());
         var shell = new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
             new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
@@ -187,7 +186,8 @@ public sealed partial class DesktopViewModelTests
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
                 TempArtifactDirectory.CreatePath("diag-layout")),
-            data: new DataManagementViewModel(new FakeDataDeletionService()));
+            data: new DataManagementViewModel(new FakeDataDeletionService()),
+            settings: settings);
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
@@ -723,7 +723,8 @@ public sealed partial class DesktopViewModelTests
                 new ActionCapabilityProvider(),
                 new FakeMaintenanceService(),
                 coordinator,
-                new TwentyJobsQueue()),
+                new TwentyJobsQueue()));
+        var settings = new SettingsViewModel(
             modelConfiguration: new PublicCloudModelsAdmin(),
             publicCloudConsent: consent);
         using var shell = new ShellViewModel(
@@ -732,13 +733,14 @@ public sealed partial class DesktopViewModelTests
             diagnostics,
             new ReportsViewModel(
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-                TempArtifactDirectory.CreatePath("data-boundary")));
+                TempArtifactDirectory.CreatePath("data-boundary")),
+            settings: settings);
 
         // The saved configuration already targets a public endpoint, but this session has not
         // granted consent: the header must say so instead of implying local-only traffic.
         Assert.Equal("数据边界：公网未授权", shell.DataBoundaryStatus);
 
-        var model = shell.Diagnostics.ModelConfig;
+        var model = shell.Settings.ModelConfig;
         Assert.Contains("正在采集", shell.TrayStatusText, StringComparison.Ordinal);
         Assert.Contains("公网未授权", shell.TrayStatusText, StringComparison.Ordinal);
 
@@ -1530,16 +1532,10 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task Diagnostics_ShowsVectorRebuildProgress() => RunInHeadlessSession(async () =>
+    public Task Settings_ShowsVectorRebuildProgress() => RunInHeadlessSession(async () =>
     {
         var progress = new FakeVectorRebuildProgressSource();
-        using var viewModel = new DiagnosticsViewModel(
-            new DiagnosticsUseCase(
-                new ActionCapabilityProvider(),
-                new FakeMaintenanceService(),
-                new FakeCaptureCoordinator(),
-                new TwentyJobsQueue()),
-            vectorRebuildProgress: progress);
+        using var viewModel = new SettingsViewModel(vectorRebuildProgress: progress);
 
         progress.Raise(new VectorRebuildProgress(
             VectorRebuildStage.Embedding,

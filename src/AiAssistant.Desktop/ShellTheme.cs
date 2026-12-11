@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Styling;
@@ -19,6 +20,10 @@ public static class ShellTheme
     {
         ArgumentNullException.ThrowIfNull(application);
         application.Styles.Add(new FluentTheme());
+        // 默认字号跟随正文令牌。排在 FluentTheme 之后才能覆盖它的默认值；放在应用级而不是窗口级，
+        // 是为了同时覆盖下拉列表、菜单等不在窗口视觉树里的弹出层。
+        var typography = new Uri("avares://AiAssistant.Desktop/Styles/DefaultTypography.axaml");
+        application.Styles.Add(new StyleInclude(typography) { Source = typography });
         ApplyPalette(application, IsHighContrast(application.PlatformSettings));
         // 令牌与主题无关，放在应用级资源里，XAML 通过 {DynamicResource FontSizeBody} 等引用。
         // 系统开启"减少动效"时时长令牌归零，Transition/Animation 立即完成。

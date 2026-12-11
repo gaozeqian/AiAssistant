@@ -29,7 +29,7 @@
     <Style Selector="TextBlock.logCategory">
       <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
       <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
-      <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+      <Setter Property="FontFamily" Value="{DynamicResource FontFamilyMono}" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
@@ -54,21 +54,22 @@
       <Grid ColumnDefinitions="*,*,*">
         <Border Grid.Column="0" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" Margin="0,0,6,0">
           <StackPanel Spacing="{DynamicResource SpacingSm}">
-            <TextBlock Text="加密数据库" FontWeight="SemiBold" />
+            <TextBlock Text="加密数据库" Classes="cardTitle" />
             <TextBlock Text="{Binding DatabaseText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           </StackPanel>
         </Border>
         <Border Grid.Column="1" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" Margin="6,0,6,0">
           <StackPanel Spacing="{DynamicResource SpacingSm}">
-            <TextBlock Text="采集管道" FontWeight="SemiBold" />
+            <TextBlock Text="采集管道" Classes="cardTitle" />
             <TextBlock Text="{Binding PipelineText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           </StackPanel>
         </Border>
         <Border Grid.Column="2" Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}" Margin="6,0,0,0">
           <StackPanel Spacing="{DynamicResource SpacingSm}">
-            <TextBlock Text="媒体保留清理" FontWeight="SemiBold" />
+            <TextBlock Text="媒体保留清理" Classes="cardTitle" />
+            <!-- 静态说明用弱化色：本页的规则是强调色只留给可交互元素，蓝色长段会被读成链接。 -->
             <TextBlock Text="按「数据与导出 → 保留与清理」中的当前设置擦除过期或超限媒体；已写入的媒体沿用写入时的保留期。"
-                       TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource AccentTextBrush}" />
+                       TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Text="{Binding RetentionText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           </StackPanel>
         </Border>
@@ -76,7 +77,7 @@
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}"
               IsVisible="{Binding HasRuntimeStatus}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="运行环境（只读）" FontWeight="SemiBold" />
+          <TextBlock Text="运行环境（只读）" Classes="cardTitle" />
           <TextBlock Text="以下状态由部署配置或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto"
@@ -97,7 +98,7 @@
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}"
               IsVisible="{Binding HasRuntimeResource}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="资源占用" FontWeight="SemiBold" />
+          <TextBlock Text="资源占用" Classes="cardTitle" />
           <TextBlock Text="{Binding RuntimeResourceText}" TextWrapping="Wrap"
                      automation:AutomationProperties.Name="本机资源占用" />
           <TextBlock Text="每 5 秒采样一次；数据目录大小最多缓存 30 秒，避免频繁遍历加密媒体目录。"
@@ -109,7 +110,7 @@
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="本机模型网关" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="本机模型网关" Classes="cardTitle" VerticalAlignment="Center" />
             <Button Grid.Column="1" Classes="secondary" Content="去设置"
                     Command="{Binding $parent[UserControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
                     CommandParameter="6"
@@ -121,7 +122,7 @@
       </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="平台能力" FontWeight="SemiBold" />
+          <TextBlock Text="平台能力" Classes="cardTitle" />
           <!-- 表头标为列头（IsColumnHeader）：伪表格没有 Grid 语义，屏幕阅读器至少能报出"列"。 -->
           <Grid ColumnDefinitions="130,85,*,260,120">
             <TextBlock Text="能力" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
@@ -160,7 +161,7 @@
       </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="最近后台任务" FontWeight="SemiBold" />
+          <TextBlock Text="最近后台任务" Classes="cardTitle" />
           <TextBlock Text="{Binding RecentJobsSummary}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <Grid ColumnDefinitions="168,120,100,*">
             <TextBlock Text="报告日期" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
@@ -193,7 +194,7 @@
           同时保留 Auto 的自然宽度（固定 120px 在 200% 文字下会把 12-04 18:39:09 截掉一半）。
         -->
         <StackPanel Spacing="{DynamicResource SpacingMd}" Grid.IsSharedSizeScope="True">
-          <TextBlock Text="最近脱敏结构化日志" FontWeight="SemiBold" />
+          <TextBlock Text="最近脱敏结构化日志" Classes="cardTitle" />
           <Grid ColumnSpacing="{DynamicResource SpacingSm}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto" SharedSizeGroup="LogTime" />
@@ -220,7 +221,7 @@
                     <ColumnDefinition Width="Auto" SharedSizeGroup="LogCategory" />
                     <ColumnDefinition Width="*" />
                   </Grid.ColumnDefinitions>
-                  <TextBlock Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                  <TextBlock Text="{Binding TimeText}" FontFamily="{DynamicResource FontFamilyMono}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
                   <TextBlock Grid.Column="1" Text="{Binding LevelText}" Classes="logLevel"
                              Classes.verbose="{Binding IsVerboseLevel}"
                              Classes.warning="{Binding IsWarningLevel}"
@@ -235,7 +236,7 @@
       </Border>
       <Border Background="{DynamicResource CardBackgroundBrush}" CornerRadius="{DynamicResource RadiusMd}" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="诊断导出（脱敏）" FontWeight="SemiBold" />
+          <TextBlock Text="诊断导出（脱敏）" Classes="cardTitle" />
           <TextBlock Text="先生成预览，确认后再保存为 Markdown / SVG / PNG / PDF / JSON。导出内容只有平台、数据库健康、采集管道、能力状态、最近任务与脱敏日志等元数据，不含活动正文、密钥或完整文件路径。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <WrapPanel>
@@ -246,7 +247,7 @@
                     automation:AutomationProperties.Name="确认导出脱敏预览" />
           </WrapPanel>
           <TextBox Text="{Binding ExportPreviewJson}" IsReadOnly="True" AcceptsReturn="True" MaxHeight="180"
-                   FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}" IsVisible="{Binding HasExportPreview}" />
+                   FontFamily="{DynamicResource FontFamilyMono}" FontSize="{DynamicResource FontSizeBody}" IsVisible="{Binding HasExportPreview}" />
           <TextBlock Text="{Binding ExportStatusText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
                      TextWrapping="Wrap" IsVisible="{Binding HasExportStatus}" />
         </StackPanel>

@@ -49,15 +49,19 @@
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
         <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock Text="时光" Foreground="{DynamicResource HeaderTextBrush}" FontSize="{DynamicResource FontSizeBrand}" FontWeight="SemiBold" />
           <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
-            <TextBlock Text="个人活动追踪 · 默认仅在本机处理" Foreground="{DynamicResource HeaderTextSecondaryBrush}"
-                       FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
+            <TextBlock Text="时光" Foreground="{DynamicResource HeaderTextBrush}" FontSize="{DynamicResource FontSizeBrand}" FontWeight="SemiBold" />
             <!-- 版本号来自 VersionPrefix：诊断与反馈时靠它确认用户实际运行的构建。 -->
             <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource HeaderTextSecondaryBrush}"
                        FontSize="{DynamicResource FontSizeCaption}" VerticalAlignment="Center"
                        automation:AutomationProperties.Name="应用版本" />
           </StackPanel>
+          <!--
+            副标题以省略号收尾：最小窗口（860）下如果「有任务失败」「未配置模型」同时出现，
+            右侧芯片会把这一列挤到 120px 左右；此前副标题不裁剪，直接画到第一个芯片下面。
+          -->
+          <TextBlock Text="个人活动追踪 · 默认仅在本机处理" Foreground="{DynamicResource HeaderTextSecondaryBrush}"
+                     FontSize="{DynamicResource FontSizeBody}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Center">
           <!-- 后台任务失败时不等到用户打开诊断页：顶栏直接给入口。 -->
@@ -75,15 +79,17 @@
                   Classes="headerChip"
                   IsVisible="{Binding !IsHighContrastActive}"
                   automation:AutomationProperties.Name="切换深色/浅色" />
-          <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
-            <TextBlock Text="{Binding CaptureStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}" />
+          <Border Classes="statusBadge">
+            <TextBlock Text="{Binding CaptureStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}"
+                       automation:AutomationProperties.Name="采集状态" />
           </Border>
-          <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
+          <Border Classes="statusBadge">
             <TextBlock Text="{Binding DataBoundaryStatus}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}"
                        automation:AutomationProperties.Name="数据边界状态" />
           </Border>
-          <Border Background="{DynamicResource HeaderBadgeBackgroundBrush}" CornerRadius="{DynamicResource RadiusLg}" Padding="12,6">
-            <TextBlock Text="{Binding Voice.StatusText}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}" />
+          <Border Classes="statusBadge">
+            <TextBlock Text="{Binding Voice.StatusText}" Foreground="{DynamicResource HeaderBadgeForegroundBrush}" FontSize="{DynamicResource FontSizeBody}"
+                       automation:AutomationProperties.Name="语音状态" />
           </Border>
           <!-- 退出是破坏性操作：第一次点击只进入待确认态，5 秒内再点一次才真正退出。 -->
           <Button Content="{Binding ExitButtonText}" Command="{Binding RequestExitCommand}"
@@ -140,7 +146,8 @@
         </Border>
       </StackPanel>
 
-      <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedSectionIndex}" Background="Transparent"
+      <TabControl x:Name="NavigationTabs" Grid.Row="1" SelectedIndex="{Binding SelectedSectionIndex}" Background="Transparent"
+                  SelectionChanged="OnNavigationSelectionChanged"
                   automation:AutomationProperties.Name="主导航">
         <!--
           按使用频率排序：日常（时间线/检索/日报）→ 页面内设置（采集/语音/数据）
@@ -182,6 +189,7 @@
       关闭方式：F1、Esc、右上角按钮。
     -->
     <Border Grid.RowSpan="2" IsVisible="{Binding IsShortcutHelpVisible}"
+            views:OverlayFocus.IsOpen="{Binding IsShortcutHelpVisible}"
             Background="{DynamicResource PreviewOverlayBrush}" Padding="{DynamicResource SpaceXl}"
             automation:AutomationProperties.Name="键盘快捷键帮助">
       <Border Background="{DynamicResource CardBackgroundBrush}"
@@ -200,31 +208,31 @@
             <Grid ColumnDefinitions="120,*"
                   RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                   RowSpacing="{DynamicResource SpacingSm}" ColumnSpacing="{DynamicResource SpacingMd}">
-              <TextBlock Text="Ctrl+1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Text="Ctrl+1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Column="1" Text="时间线" />
-              <TextBlock Grid.Row="1" Text="Ctrl+2" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="1" Text="Ctrl+2" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="1" Grid.Column="1" Text="检索与问答" />
-              <TextBlock Grid.Row="2" Text="Ctrl+3" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="2" Text="Ctrl+3" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="2" Grid.Column="1" Text="日报 / 周报" />
-              <TextBlock Grid.Row="3" Text="Ctrl+4" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="3" Text="Ctrl+4" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="3" Grid.Column="1" Text="隐私与控制" />
-              <TextBlock Grid.Row="4" Text="Ctrl+5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="4" Text="Ctrl+5" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="4" Grid.Column="1" Text="语音" />
-              <TextBlock Grid.Row="5" Text="Ctrl+6" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="5" Text="Ctrl+6" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="5" Grid.Column="1" Text="数据与导出" />
-              <TextBlock Grid.Row="6" Text="Ctrl+7" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="6" Text="Ctrl+7" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="6" Grid.Column="1" Text="设置" />
-              <TextBlock Grid.Row="7" Text="Ctrl+8" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="7" Text="Ctrl+8" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="7" Grid.Column="1" Text="本地诊断" />
-              <TextBlock Grid.Row="8" Text="Ctrl+9" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="8" Text="Ctrl+9" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="8" Grid.Column="1" Text="会议" />
-              <TextBlock Grid.Row="9" Text="Ctrl+F" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="9" Text="Ctrl+F" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="9" Grid.Column="1" Text="跳到检索并聚焦输入框" />
-              <TextBlock Grid.Row="10" Text="F5" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="10" Text="F5" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="10" Grid.Column="1" Text="刷新当前页" />
-              <TextBlock Grid.Row="11" Text="F1" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="11" Text="F1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="11" Grid.Column="1" Text="显示 / 关闭本帮助" />
-              <TextBlock Grid.Row="12" Text="Esc" FontFamily="Cascadia Mono,Consolas,monospace" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="12" Text="Esc" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="12" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
             </Grid>
           </StackPanel>
@@ -233,7 +241,9 @@
     </Border>
 
     <!-- 首启向导覆盖整个窗口（含顶栏），完成/跳过后隐藏。 -->
-    <Grid Grid.RowSpan="2" IsVisible="{Binding IsOnboardingVisible}">
+    <Grid Grid.RowSpan="2" IsVisible="{Binding IsOnboardingVisible}"
+          views:OverlayFocus.IsOpen="{Binding IsOnboardingVisible}"
+          automation:AutomationProperties.Name="首启设置向导">
       <views:OnboardingView DataContext="{Binding Onboarding}" />
     </Grid>
   </Grid>

@@ -66,13 +66,14 @@
             <Grid>
               <ListBox ItemsSource="{Binding Events}" SelectedItem="{Binding SelectedEvent}"
                        Background="Transparent" BorderThickness="0"
+                       automation:AutomationProperties.Name="活动记录列表"
                        Classes.appear="{Binding !IsLoading}">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:TimelineEventItem">
                     <Border Padding="10,8" CornerRadius="{DynamicResource RadiusSm}" Margin="0,2">
                       <!-- 时间列按自然宽度（Auto）：固定 76px 在 150%+ 文字缩放下会把 18:41:09 截成 18:4。 -->
                       <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto">
-                        <TextBlock Grid.RowSpan="3" Text="{Binding TimeText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="{DynamicResource FontSizeBody}"
+                        <TextBlock Grid.RowSpan="3" Text="{Binding TimeText}" FontFamily="{DynamicResource FontFamilyMono}" FontSize="{DynamicResource FontSizeBody}"
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,10,0" />
                         <TextBlock Grid.Column="1" Text="{Binding AppName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                         <!-- 两行上限 + 省略号：固定 MaxHeight 会把长标题从中间硬切且不留提示。 -->
@@ -117,8 +118,9 @@
               <TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
                          IsVisible="{Binding HasDisplayText}" />
             </StackPanel>
-            <Border Grid.Column="1" Background="{DynamicResource AccentSoftBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="8,4" VerticalAlignment="Top">
-              <TextBlock Text="仅本机" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource BadgeForegroundBrush}" />
+            <Border Grid.Column="1" Classes="accentBadge" VerticalAlignment="Top">
+              <TextBlock Text="仅本机" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource BadgeForegroundBrush}"
+                       automation:AutomationProperties.Name="数据仅保存在本机" />
             </Border>
           </Grid>
 
@@ -217,6 +219,7 @@
     -->
     <Border x:Name="PreviewZoomLayer" DataContext="{Binding Timeline}" x:DataType="vm:TimelineViewModel"
             IsVisible="{Binding IsPreviewZoomed}" Background="{DynamicResource PreviewOverlayBrush}"
+            KeyboardNavigation.TabNavigation="Cycle"
             Padding="{DynamicResource SpaceLg}">
       <Grid RowDefinitions="Auto,*,Auto">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto">

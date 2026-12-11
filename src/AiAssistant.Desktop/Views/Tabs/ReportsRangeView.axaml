@@ -1,0 +1,54 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:md="using:Markdown.Avalonia"
+             xmlns:mds="using:Markdown.Avalonia.StyleCollections"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Tabs.ReportsRangeView"
+             x:DataType="vm:ReportsViewModel">
+  <Grid RowDefinitions="Auto,*">
+    <StackPanel Spacing="{DynamicResource SpacingSm}">
+      <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+              Padding="{DynamicResource SpaceMd}" IsVisible="{Binding IsRangeReportDegraded}">
+        <StackPanel Spacing="{DynamicResource SpacingXs}">
+          <TextBlock Text="当前为统计模式：未配置可用模型，报告只包含本地统计与时间线。"
+                     Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap" />
+          <Button Classes="secondary" Content="配置模型"
+                  Command="{Binding $parent[TabControl].((vm:ShellViewModel)DataContext).SelectSectionCommand}"
+                  CommandParameter="6"
+                  HorizontalAlignment="Left"
+                  automation:AutomationProperties.Name="配置模型以生成叙述总结" />
+        </StackPanel>
+      </Border>
+      <ItemsControl ItemsSource="{Binding RangeBars}"
+                    automation:AutomationProperties.Name="区间每日分布">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:DailyBarItem">
+          <Grid ColumnDefinitions="56,*,90" Margin="0,2">
+            <TextBlock Text="{Binding DateText}" FontSize="{DynamicResource FontSizeBody}" VerticalAlignment="Center" />
+            <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
+                         Height="10" VerticalAlignment="Center" Margin="0,0,8,0"
+                         automation:AutomationProperties.Name="当日活动量" />
+            <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource FontSizeBody}"
+                       Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
+          </Grid>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+    <Grid Grid.Row="1" Margin="0,12,0,0">
+      <md:MarkdownScrollViewer Markdown="{Binding RangeMarkdown}" SaveScrollValueWhenContentUpdated="False">
+    <md:MarkdownScrollViewer.MarkdownStyle>
+      <!-- 内置 Fluent 主题，再接应用字号令牌的覆盖；主题集合有归属，不能在视图间共享实例。 -->
+      <mds:MarkdownStyleFluentTheme>
+        <StyleInclude Source="avares://AiAssistant.Desktop/Styles/MarkdownOverrides.axaml" />
+      </mds:MarkdownStyleFluentTheme>
+    </md:MarkdownScrollViewer.MarkdownStyle>
+  </md:MarkdownScrollViewer>
+      <TextBlock Text="还没有区间报告。选择起止日期后点击「生成」。"
+                 Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
+                 VerticalAlignment="Center" Margin="24"
+                 IsVisible="{Binding !HasRangeMarkdown}" />
+    </Grid>
+  </Grid>
+</UserControl>

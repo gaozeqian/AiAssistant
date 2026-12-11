@@ -109,7 +109,7 @@ public static class UiE2ERunner
         await StepAsync("N1 首启向导：模型步骤", async () =>
         {
             var onboarding = shell.Onboarding ?? throw new InvalidOperationException("首启向导未装配");
-            var config = shell.Diagnostics.ModelConfig;
+            var config = shell.Settings.ModelConfig;
             if (string.IsNullOrWhiteSpace(config.ChatModel))
             {
                 throw new InvalidOperationException("模型步骤没有读取到隔离数据目录中的模型名");
@@ -134,7 +134,7 @@ public static class UiE2ERunner
         await StepAsync("N2 模型配置：测试连接", async () =>
         {
             shell.SelectedSectionIndex = ShellSection.Settings;
-            var config = shell.Diagnostics.ModelConfig;
+            var config = shell.Settings.ModelConfig;
             if (!config.CanTestConnection)
             {
                 throw new InvalidOperationException("测试连接不可用");
