@@ -1072,8 +1072,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 ? $"{date:yyyy-MM-dd} 还没有日报"
                 : $"已加载 {Versions.Count} 个日报版本";
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.ReportsViewModel.Refresh",
+                ex);
             ErrorMessage = "读取日报失败，请检查加密数据库状态。";
         }
         finally
@@ -1323,8 +1326,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                 ? "本周还没有周报"
                 : $"本周 {WeeklyVersions.Count} 个周报版本";
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.ReportsViewModel.RefreshWeekly",
+                ex);
             ErrorMessage = "读取周报失败，请检查加密数据库状态。";
         }
     }

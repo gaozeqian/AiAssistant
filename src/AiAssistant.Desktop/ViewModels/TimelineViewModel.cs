@@ -658,8 +658,11 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             // 切换日期时取消上一次查询属预期，静默降级。
             AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Desktop.TimelineViewModel.LoadSelectedDateSafelyAsync", ex);
         }
-        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.LoadSelectedDateSafelyAsync",
+                ex);
             ErrorMessage = "无法读取所选日期，请稍后重试。";
             StatusMessage = "读取失败";
         }
@@ -836,8 +839,13 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         {
             // ViewModel disposed while loading; no UI update needed.
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // This load is fire-and-forget from the constructor; an unavailable projects table
+            // must surface as page status instead of an unobserved task exception.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.LoadProjectOptions",
+                ex);
             ProjectCorrectionStatus = "读取项目列表失败；不影响时间线浏览。";
         }
     }
@@ -870,8 +878,11 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         {
             // ViewModel disposed while loading; no UI update needed.
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.TimelineViewModel.RefreshSelectedProject",
+                ex);
             ProjectCorrectionStatus = "读取项目归属失败；不影响时间线浏览。";
         }
     }
