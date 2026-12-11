@@ -1,6 +1,6 @@
 # 发布与部署
 
-> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
 
 本文件合并原 `release/delivery-matrix.md`、`release/release-checklist.md`、`release/upgrade-and-uninstall.md` 与 `release/rollback.md`。
 
@@ -61,6 +61,8 @@
 3. `publish` 作业生成 SBOM、汇总 checksums、创建 draft GitHub Release。
 4. tag 推送走正式签名；手动触发可选择开发自签名（`-dev`）。
 
+`release.yml` 只由 tag 推送或 `workflow_dispatch` 触发，**PR 的 `ci.yml` 不会执行它**。因此任何改动 `release.yml` 的 PR（包括依赖升级引起的 action 版本变更）都无法被 PR CI 验证，必须在下次发版时由 §7 的清单项兜住，必要时先用 `workflow_dispatch` 跑一次 dry-run。
+
 ## 5. 安装
 
 **Windows**
@@ -105,6 +107,7 @@ cd aiassistant-0.1.13-linux-x64 && ./aiassistant
 ## 7. 发布校验清单
 
 - [ ] 三平台 build/format/test/audit/SBOM 全绿；源码树无逃逸产物。
+- [ ] `release.yml` 的 `publish` 作业执行成功：draft Release 已创建，tag 与 `VersionPrefix` 一致，资产齐全（三平台分发包 + SBOM + `SHA256SUMS.txt`）。这条同时覆盖 `softprops/action-gh-release` 等发布期 action 的版本变更——它们不受 PR CI 覆盖。
 - [ ] macOS `build/native/mac-helper.sh test` 与 `smoke` 通过。
 - [ ] Windows portable 与 MSI 来自同一 `publish/win-x64`；签名验证通过。
 - [ ] macOS Helper 位于 `.app/Contents/MacOS/`；签名/公证/装订通过。
