@@ -98,6 +98,22 @@ public sealed class PrivacyBlacklistPolicy
     }
 
     /// <summary>
+    /// Sample-level session pause. A composite frame attributed to one app may still contain a
+    /// paused window, so the visible-window list is checked exactly like the persistent blacklist.
+    /// </summary>
+    public bool IsSessionPaused(CapturedSample sample)
+    {
+        ArgumentNullException.ThrowIfNull(sample);
+        if (IsSessionPaused(sample.AppName))
+        {
+            return true;
+        }
+
+        return sample.VisibleWindows is { Count: > 0 } windows &&
+               windows.Any(window => IsSessionPaused(window.AppName));
+    }
+
+    /// <summary>
     /// Sample-level decision. Besides the sample's own app/title it inspects every window the media
     /// contains: a composite capture (Wayland portal stream) cannot name one owner, and storing its
     /// pixels would otherwise leak a blacklisted application shown on another output.

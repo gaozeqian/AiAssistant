@@ -17,7 +17,7 @@ public sealed record IcsParseResult(
 /// </summary>
 public static class IcsCalendarParser
 {
-    private const int MaxOccurrencesPerEvent = 400;
+    private const int MaxOccurrencesPerEvent = 10_000;
 
     public static IcsParseResult Parse(
         string content,
@@ -93,11 +93,12 @@ public static class IcsCalendarParser
     {
         var zone = ResolveZone(master.TimeZoneId, localTimeZone);
         var single = ToEvent(master, localTimeZone);
+        var unsupported = master.HasUnsupportedRecurrenceData ? 1 : 0;
         if (master.RRule is null)
         {
             return new ExpansionResult(
                 InRange(single, rangeStartUtc, rangeEndUtc) ? [single] : [],
-                UnsupportedCount: 0);
+                unsupported);
         }
 
         var rule = ParseRule(master.RRule, out var supported);
@@ -106,7 +107,7 @@ public static class IcsCalendarParser
             // Keep the master occurrence and surface that the series was not expanded.
             return new ExpansionResult(
                 InRange(single, rangeStartUtc, rangeEndUtc) ? [single] : [],
-                UnsupportedCount: 1);
+                unsupported + 1);
         }
 
         var wallStart = TimeZoneInfo.ConvertTime(master.StartUtc, zone).DateTime;
@@ -123,13 +124,37 @@ public static class IcsCalendarParser
             .Select(pair => pair.Key.Ticks)
             .ToHashSet();
 
-        var index = rule.Count is null ? FastForward(rule, wallStart, range.FromDate) : 0;
-        long generated = 0;
         var events = new List<CalendarEvent>();
-        while (generated < MaxOccurrencesPerEvent)
+        long index;
+        long generated;
+        if (rule.Count is { } boundedCount)
+        {
+            var (countedIndex, skipped) = CountedFastForward(rule, wallStart, range.FromDate);
+            if (skipped >= boundedCount)
+            {
+                return new ExpansionResult(events, unsupported);
+            }
+
+            index = countedIndex;
+            generated = skipped;
+        }
+        else
+        {
+            index = FastForward(rule, wallStart, range.FromDate);
+            generated = 0;
+        }
+
+        var truncated = false;
+        while (true)
         {
             if (rule.Count is { } count && generated >= count)
             {
+                break;
+            }
+
+            if (generated >= MaxOccurrencesPerEvent)
+            {
+                truncated = true;
                 break;
             }
 
@@ -182,7 +207,7 @@ public static class IcsCalendarParser
                 master.LastSyncedAtUtc));
         }
 
-        return new ExpansionResult(events, UnsupportedCount: 0);
+        return new ExpansionResult(events, unsupported + (truncated ? 1 : 0));
     }
 
     private static bool InRange(CalendarEvent item, DateTimeOffset rangeStartUtc, DateTimeOffset rangeEndUtc) =>
@@ -217,6 +242,31 @@ public static class IcsCalendarParser
     /// Advances one candidate step. <paramref name="matches"/> is false for a skipped day/month;
     /// false return means the series cannot continue.
     /// </summary>
+    /// <summary>
+    /// Fast-forwards a COUNT-bounded series only where the ordinal is exact (daily and simple
+    /// weekly). Monthly/BYDAY series stay at index 0 so COUNT is never miscounted.
+    /// </summary>
+    private static (long Index, long Skipped) CountedFastForward(
+        RRule rule,
+        DateTime wallStart,
+        DateOnly rangeFrom)
+    {
+        var rangeWall = rangeFrom.ToDateTime(TimeOnly.MinValue);
+        if (rangeWall <= wallStart)
+        {
+            return (0, 0);
+        }
+
+        var days = (rangeWall.Date - wallStart.Date).Days;
+        var skipped = rule.Frequency switch
+        {
+            RecurrenceFrequency.Daily => days / rule.Interval,
+            RecurrenceFrequency.Weekly when rule.ByDay.Count == 0 => days / (7 * rule.Interval),
+            _ => 0
+        };
+        return skipped <= 0 ? (0, 0) : (skipped, skipped);
+    }
+
     private static bool TryNextWallTime(RRule rule, DateTime wallStart, long index, out DateTime wall, out bool matches)
     {
         matches = true;
@@ -233,7 +283,7 @@ public static class IcsCalendarParser
                     // Walk day by day so BYDAY selects days inside the interval's active weeks.
                     var candidate = wallStart.Date.AddDays(index);
                     wall = candidate.Add(wallStart.TimeOfDay);
-                    var week = (candidate - wallStart.Date).Days / 7;
+                    var week = WeekIndex(wallStart.Date, candidate, rule.WeekStart);
                     matches = week % rule.Interval == 0 && rule.ByDay.Contains(candidate.DayOfWeek);
                     return true;
                 }
@@ -262,6 +312,19 @@ public static class IcsCalendarParser
                 wall = wallStart;
                 return false;
         }
+    }
+
+    private static int WeekIndex(DateTime start, DateTime candidate, DayOfWeek weekStart)
+    {
+        var startWeek = StartOfWeek(start, weekStart);
+        var candidateWeek = StartOfWeek(candidate, weekStart);
+        return (candidateWeek - startWeek).Days / 7;
+    }
+
+    private static DateTime StartOfWeek(DateTime date, DayOfWeek first)
+    {
+        var delta = (7 + (int)date.DayOfWeek - (int)first) % 7;
+        return date.Date.AddDays(-delta);
     }
 
     private static RRule? ParseRule(string raw, out bool supported)
@@ -358,7 +421,18 @@ public static class IcsCalendarParser
             }
         }
 
-        return new RRule(frequency.Value, interval, count, until, byDay);
+        var weekStart = DayOfWeek.Monday;
+        if (parts.TryGetValue("WKST", out var weekStartText))
+        {
+            var code = weekStartText.Trim().ToUpperInvariant();
+            if (code.Length != 2 || !TryParseDayOfWeek(code, out weekStart))
+            {
+                supported = false;
+                return null;
+            }
+        }
+
+        return new RRule(frequency.Value, interval, count, until, byDay, weekStart);
     }
 
     private static bool TryParseDayOfWeek(string code, out DayOfWeek day)
@@ -548,6 +622,7 @@ public static class IcsCalendarParser
             properties.TryGetValue("RRULE", out var ruleValues) && ruleValues.Count > 0 ? ruleValues[0].Value : null,
             exDates,
             recurrenceInstant,
+            properties.ContainsKey("RDATE") || properties.ContainsKey("EXRULE"),
             syncedAtUtc);
         return true;
     }
@@ -813,6 +888,7 @@ public static class IcsCalendarParser
         string? RRule,
         IReadOnlyList<DateTimeOffset> ExDates,
         DateTimeOffset? RecurrenceIdInstant,
+        bool HasUnsupportedRecurrenceData,
         DateTimeOffset LastSyncedAtUtc);
 
     private enum RecurrenceFrequency
@@ -827,5 +903,6 @@ public static class IcsCalendarParser
         int Interval,
         long? Count,
         DateTimeOffset? UntilUtc,
-        HashSet<DayOfWeek> ByDay);
+        HashSet<DayOfWeek> ByDay,
+        DayOfWeek WeekStart);
 }

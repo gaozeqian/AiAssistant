@@ -769,21 +769,27 @@ public sealed partial class DesktopViewModelTests
 
         var capture = Named<Border>(window, "CardCapture")!;
         var privacy = Named<Border>(window, "CardPrivacy")!;
+        var transparency = Named<Border>(window, "CardTransparency")!;
         Assert.Equal(0, Grid.GetRow(privacy));
         Assert.Equal(1, Grid.GetColumn(privacy));
+        Assert.Equal(1, Grid.GetRow(transparency));
+        Assert.Equal(2, Grid.GetColumnSpan(transparency));
 
         window.Width = 900;
         await WaitUntilAsync(() => Grid.GetRow(privacy) == 1);
 
-        // 窄屏：两张卡改为纵向堆叠，占满整行。
+        // 窄屏：两张卡改为纵向堆叠，占满整行；透明度卡排在其后而不是被覆盖。
         Assert.Equal(0, Grid.GetRow(capture));
         Assert.Equal(1, Grid.GetRow(privacy));
         Assert.Equal(0, Grid.GetColumn(privacy));
         Assert.Equal(1, Grid.GetColumnSpan(privacy));
+        Assert.Equal(2, Grid.GetRow(transparency));
+        Assert.Equal(1, Grid.GetColumnSpan(transparency));
 
         window.Width = 1240;
         await WaitUntilAsync(() => Grid.GetRow(privacy) == 0);
         Assert.Equal(1, Grid.GetColumn(privacy));
+        Assert.Equal(1, Grid.GetRow(transparency));
         window.Close();
     });
 

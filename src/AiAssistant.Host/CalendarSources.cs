@@ -50,7 +50,7 @@ internal sealed class IcsFileCalendarSource(IClock clock)
 /// </summary>
 internal sealed class CalDavCalendarSource(IClock clock, HttpMessageHandler? handler = null)
 {
-    internal const int MaxResponseCharacters = 10 * 1024 * 1024;
+    internal const int MaxResponseBytes = 10 * 1024 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
 
     public async Task<CalendarFetchResult> FetchAsync(
@@ -67,6 +67,10 @@ internal sealed class CalDavCalendarSource(IClock clock, HttpMessageHandler? han
             Timeout = RequestTimeout
         };
         using var request = new HttpRequestMessage(new HttpMethod("REPORT"), uri);
+        // HttpClient.Timeout ends at the response headers when ReadAsStream is used; this token
+        // covers the body read as well, including a server that sends headers and then stalls.
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overallCts.CancelAfter(RequestTimeout);
         request.Headers.TryAddWithoutValidation("Depth", "1");
         if (!string.IsNullOrWhiteSpace(userName))
         {
@@ -82,20 +86,41 @@ internal sealed class CalDavCalendarSource(IClock clock, HttpMessageHandler? han
         using var response = await client.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead,
-            ct);
+            overallCts.Token);
         if (!response.IsSuccessStatusCode)
         {
             throw new InvalidOperationException(
                 $"CalDAV 服务器返回 {(int)response.StatusCode}。");
         }
 
-        var body = await response.Content.ReadAsStringAsync(ct);
-        if (body.Length > MaxResponseCharacters)
+        if (response.Content.Headers.ContentLength is > MaxResponseBytes)
         {
             throw new InvalidOperationException("CalDAV 响应超过上限。");
         }
 
+        var body = await ReadBoundedBodyAsync(response, overallCts.Token);
         return ParseMultistatus(body, range);
+    }
+
+    private static async Task<string> ReadBoundedBodyAsync(
+        HttpResponseMessage response,
+        CancellationToken ct)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81_920];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + read > MaxResponseBytes)
+            {
+                throw new InvalidOperationException("CalDAV 响应超过上限。");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
     }
 
     private CalendarFetchResult ParseMultistatus(string body, CalendarSyncRange range)
@@ -168,8 +193,15 @@ internal sealed class CalDavCalendarSource(IClock clock, HttpMessageHandler? han
 
     private static string ConvertToUtcText(DateOnly date, TimeZoneInfo zone)
     {
-        var wall = date.ToDateTime(TimeOnly.MinValue);
-        var utc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(wall, DateTimeKind.Unspecified), zone);
+        var wall = DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified);
+        // Some zones skip local midnight on their DST transition; shift to a valid wall time
+        // instead of letting ConvertTimeToUtc throw and failing every sync that day.
+        for (var i = 0; i < 3 && zone.IsInvalidTime(wall); i++)
+        {
+            wall = wall.AddHours(1);
+        }
+
+        var utc = TimeZoneInfo.ConvertTimeToUtc(wall, zone);
         return utc.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
     }
 }

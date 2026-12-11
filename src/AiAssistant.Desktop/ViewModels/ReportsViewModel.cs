@@ -1149,7 +1149,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             var exportMarkdown = string.IsNullOrWhiteSpace(Markdown)
                 ? SelectedVersion.Report.Markdown
                 : Markdown;
-            if (SelectedVersion.Report.ReviewState == ReportReviewState.Confirmed)
+            var audience = SelectedAudience.Kind;
+            // The review note is internal. It must not ride along on a team/client export.
+            if (SelectedVersion.Report.ReviewState == ReportReviewState.Confirmed &&
+                audience == ReportAudience.PersonalReview)
             {
                 var confirmedAt = SelectedVersion.Report.ConfirmedAtUtc?
                                       .ToLocalTime()
@@ -1162,7 +1165,13 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
                                  $"\n\n---\n\n**审阅状态**：已确认 · {confirmedAt}{note}\n";
             }
 
-            var report = SelectedVersion.Report with { Markdown = exportMarkdown };
+            var report = SelectedVersion.Report with
+            {
+                Markdown = exportMarkdown,
+                StatsJson = audience == ReportAudience.PersonalReview
+                    ? SelectedVersion.Report.StatsJson
+                    : SanitizeStatsForAudience(SelectedVersion.Report.StatsJson)
+            };
             string path;
             string successMessage;
             if (SaveFilePicker is not null)
@@ -1211,6 +1220,47 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// 周报以"选中日期所在周"为锚点：和日报共用同一个日期选择器，避免再引入一个日期输入。
     /// force=false 时若本周已有版本则直接复用，与日报"生成 / 强制重生成"的语义一致。
     /// </summary>
+    /// <summary>
+    /// Audience exports keep the report body but drop internal evidence links and raw app names
+    /// from the JSON sidecar. Unknown/unparseable stats fail closed to an empty object.
+    /// </summary>
+    private static string SanitizeStatsForAudience(string statsJson)
+    {
+        if (string.IsNullOrWhiteSpace(statsJson))
+        {
+            return "{}";
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(statsJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return "{}";
+            }
+
+            var filtered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (property.NameEquals("Evidence") ||
+                    property.NameEquals("Citations") ||
+                    property.NameEquals("AppCounts"))
+                {
+                    continue;
+                }
+
+                filtered[property.Name] = property.Value.Clone();
+            }
+
+            return JsonSerializer.Serialize(filtered);
+        }
+        catch (JsonException ex)
+        {
+            SuppressedExceptionLog.Trace("Desktop.ReportsViewModel.SanitizeStatsForAudience", ex);
+            return "{}";
+        }
+    }
+
     private async Task GenerateWeeklyAsync(bool force)
     {
         if (_weekly is null || IsBusy || SelectedDate is null)
@@ -1528,7 +1578,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         ReviewStatusMessage = "正在退回草稿…";
         try
         {
-            if (!await _reports.ReopenAsync(reportId, CancellationToken.None))
+            if (!await _reports.ReopenAsync(reportId, ReviewNote, CancellationToken.None))
             {
                 ReviewStatusMessage = "退回未保存：该版本可能已被清理，请刷新后重试。";
                 return;

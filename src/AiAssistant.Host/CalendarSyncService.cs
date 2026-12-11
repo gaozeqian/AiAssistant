@@ -97,7 +97,7 @@ internal sealed class CalendarSyncService(
             throw;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-                                   HttpRequestException or TaskCanceledException or
+                                   HttpRequestException or OperationCanceledException or
                                    InvalidOperationException or ArgumentException or
                                    System.Xml.XmlException)
         {
@@ -116,4 +116,6 @@ internal sealed class CalendarSyncService(
             preferences.Current.CalendarSource,
             await repository.CountAsync(ct),
             await repository.GetLastSyncedAtUtcAsync(ct));
+
+    public Task ClearAsync(CancellationToken ct = default) => repository.ClearAsync(ct);
 }

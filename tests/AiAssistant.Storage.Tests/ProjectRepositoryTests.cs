@@ -111,6 +111,26 @@ public sealed class ProjectRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdateProject_RejectsDuplicateNameCaseInsensitively()
+    {
+        var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "rename") };
+        var factory = new EncryptedSqliteConnectionFactory(
+            options,
+            new StaticKeyStore(RandomNumberGenerator.GetBytes(32)));
+        await new SqliteDatabaseMaintenanceService(factory).InitializeAsync(CancellationToken.None);
+        var repository = new SqliteProjectRepository(factory);
+        await repository.CreateProjectAsync("Alpha", null, CancellationToken.None);
+        var beta = await repository.CreateProjectAsync("Beta", null, CancellationToken.None);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpdateProjectAsync(
+            beta,
+            "alpha",
+            description: null,
+            archived: false,
+            CancellationToken.None));
+    }
+
+    [Fact]
     public async Task CreateRule_RejectsInvalidRegexAndDuplicateProjectName()
     {
         var options = new StorageOptions { DataDirectory = Path.Combine(_tempRoot, "validation") };

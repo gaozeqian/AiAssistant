@@ -45,6 +45,9 @@ public interface ICalendarSyncService
     Task<CalendarSyncResult> SyncAsync(CancellationToken ct = default);
 
     Task<CalendarSyncStatus> GetStatusAsync(CancellationToken ct = default);
+
+    /// <summary>Drops all locally stored occurrences (source disabled or identity changed).</summary>
+    Task ClearAsync(CancellationToken ct = default) => Task.CompletedTask;
 }
 
 /// <summary>Write-only credential administration for CalDAV Basic auth.</summary>

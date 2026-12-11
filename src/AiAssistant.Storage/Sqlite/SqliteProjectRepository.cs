@@ -91,6 +91,17 @@ public sealed class SqliteProjectRepository(
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         var normalizedName = RequireName(name);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
+        await using (var exists = conn.CreateCommand())
+        {
+            exists.CommandText = "SELECT 1 FROM projects WHERE name = $name COLLATE NOCASE AND id <> $id LIMIT 1;";
+            exists.Parameters.AddWithValue("$name", normalizedName);
+            exists.Parameters.AddWithValue("$id", projectId);
+            if (await exists.ExecuteScalarAsync(ct) is not null)
+            {
+                throw new ArgumentException($"项目「{normalizedName}」已存在。", nameof(name));
+            }
+        }
+
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             UPDATE projects

@@ -271,9 +271,14 @@ public sealed class ProjectSettingsViewModel : ObservableObject
                 ? "还没有项目。先创建一个项目，再添加应用/标题/URL 规则。"
                 : $"已加载 {Projects.Count} 个项目、{_allRules.Count} 条规则。";
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException or ArgumentException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            StatusMessage = "读取项目规则失败；请检查本地存储。";
+            // Fire-and-forget during settings construction: a missing/locked projects table must
+            // surface as page status, never as an unobserved task exception.
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.ProjectSettingsViewModel.RefreshCore",
+                ex);
+            StatusMessage = "读取项目规则失败；请检查本地存储或数据库迁移状态。";
         }
     }
 

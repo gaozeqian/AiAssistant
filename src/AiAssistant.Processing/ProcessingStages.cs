@@ -140,21 +140,29 @@ public sealed class SensitiveMediaStage(
         if (input.ScreenshotPng is not { Length: > 0 } png ||
             input.MediaSuppressed ||
             isMaskingEnabled?.Invoke() == false ||
-            preferences?.Current.SensitiveScreenshotMasking == false ||
-            !SensitiveContentDetector.IsHighRisk(input.Text))
+            preferences?.Current.SensitiveScreenshotMasking == false)
+        {
+            return input;
+        }
+
+        var detectionText = input.Text ?? string.Empty;
+        var extractionMissing = string.IsNullOrWhiteSpace(detectionText);
+        if (!extractionMissing && !SensitiveContentDetector.IsHighRisk(detectionText))
         {
             return input;
         }
 
         if (ocr is null)
         {
-            return Suppress(input, "no_layout");
+            // With no extracted text there is no signal to mask; with text we know a secret is on
+            // screen and cannot localize it, so fail closed.
+            return extractionMissing ? input : Suppress(input, "no_layout");
         }
 
         if (!PngCodec.TryDecodeToBgra32(png, out var pixels, out var width, out var height, out _) ||
             pixels is null)
         {
-            return Suppress(input, "decode_failed");
+            return extractionMissing ? input : Suppress(input, "decode_failed");
         }
 
         IReadOnlyList<OcrTextLine> lines;
@@ -170,8 +178,39 @@ public sealed class SensitiveMediaStage(
         }
         catch (Exception)
         {
-            // OCR unavailability is exactly the case that must fail closed.
-            return Suppress(input, "no_layout");
+            // OCR unavailability is exactly the case that must fail closed when text already
+            // evidenced a secret. Without extracted text there is no signal to act on.
+            return extractionMissing ? input : Suppress(input, "no_layout");
+        }
+
+        // When accessibility/extraction produced nothing, use OCR layout text as the detection
+        // source so a recognisable secret on screen is still masked.
+        var joinedLines = string.Join('\n', lines.Select(line => line.Text));
+        if (extractionMissing)
+        {
+            if (lines.Count == 0 || !SensitiveContentDetector.IsHighRisk(joinedLines))
+            {
+                return input;
+            }
+
+            detectionText = joinedLines;
+        }
+
+        var matches = SensitiveContentDetector.Detect(detectionText);
+        if (matches.Count == 0)
+        {
+            return input;
+        }
+
+        // Every high-risk span from the source text must be locatable in an OCR line; otherwise the
+        // unmatched secret would remain readable in the persisted image.
+        var uncovered = matches.Any(match =>
+            !joinedLines.Contains(
+                detectionText.Substring(match.Start, match.Length),
+                StringComparison.OrdinalIgnoreCase));
+        if (uncovered)
+        {
+            return Suppress(input, "unmapped");
         }
 
         var rectangles = lines

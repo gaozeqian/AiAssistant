@@ -189,6 +189,74 @@ public sealed class IcsCalendarParserTests
     }
 
     [Fact]
+    public void Parser_AnchorsWeeklyByDayOnWeekStart()
+    {
+        var parsed = Parse(
+            """
+            BEGIN:VEVENT
+            UID:wkst
+            DTSTART:20260107T090000Z
+            DTEND:20260107T093000Z
+            RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR
+            SUMMARY:双周同步
+            END:VEVENT
+            """,
+            new DateOnly(2026, 1, 5),
+            new DateOnly(2026, 1, 25));
+
+        Assert.Equal(
+            [
+                new DateTimeOffset(2026, 1, 9, 9, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 1, 19, 9, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 1, 23, 9, 0, 0, TimeSpan.Zero)
+            ],
+            parsed.Events.Select(item => item.StartUtc).ToArray());
+    }
+
+    [Fact]
+    public void Parser_CountsRdateAsUnsupportedInsteadOfSilentlyDroppingIt()
+    {
+        var parsed = Parse(
+            """
+            BEGIN:VEVENT
+            UID:rdate
+            DTSTART:20261211T090000Z
+            DTEND:20261211T100000Z
+            RDATE:20261212T090000Z
+            SUMMARY:额外日期
+            END:VEVENT
+            """,
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 12));
+
+        Assert.Single(parsed.Events);
+        Assert.Equal(1, parsed.UnsupportedRecurrenceCount);
+    }
+
+    [Fact]
+    public void Parser_FastForwardsCountBoundedDailySeriesIntoTheWindow()
+    {
+        var parsed = Parse(
+            """
+            BEGIN:VEVENT
+            UID:long-daily
+            DTSTART:20251001T090000Z
+            DTEND:20251001T093000Z
+            RRULE:FREQ=DAILY;COUNT=450
+            SUMMARY:长期每日站会
+            END:VEVENT
+            """,
+            new DateOnly(2026, 11, 27),
+            new DateOnly(2026, 12, 3));
+
+        Assert.Equal(7, parsed.Events.Count);
+        Assert.Equal(
+            new DateTimeOffset(2026, 11, 27, 9, 0, 0, TimeSpan.Zero),
+            parsed.Events[0].StartUtc);
+        Assert.Equal(0, parsed.UnsupportedRecurrenceCount);
+    }
+
+    [Fact]
     public void Parser_CountsUnsupportedRecurrenceAndKeepsMaster()
     {
         var parsed = Parse(

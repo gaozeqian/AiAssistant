@@ -25,7 +25,7 @@ internal sealed record UserPreferenceDefaults(
 /// Single writer for <c>preferences.json</c>. Live option objects are updated where the runtime can
 /// observe a change without restarting; everything else is persisted for the next start.
 /// </summary>
-internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
+internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin, IDisposable
 {
     internal const int MinCadenceSeconds = 10;
     internal const int MaxCadenceSeconds = 3600;
@@ -36,6 +36,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     private readonly ScreenCaptureCadenceOptions _cadenceOptions;
     private readonly IClock _clock;
     private readonly ILogger<UserPreferencesAdmin>? _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private UserPreferencesData _data;
     private UserPreferencesSnapshot _current;
 
@@ -63,7 +64,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     public async Task SetThemeAsync(string? theme, CancellationToken ct = default)
     {
         var normalized = theme is "light" or "dark" ? theme : null;
-        await UpdateAsync(_data with { Theme = normalized }, ct);
+        await UpdateAsync(data => data with { Theme = normalized }, ct);
     }
 
     public async Task SetCaptureAsync(
@@ -78,7 +79,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         var maxFrame = Math.Clamp(maxFrameSeconds, MinCadenceSeconds, MaxCadenceSeconds);
 
         await UpdateAsync(
-            _data with
+            data => data with
             {
                 CaptureDirectories = normalized,
                 CaptureIdleSeconds = idle,
@@ -100,7 +101,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             .Select(pattern => pattern.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        await UpdateAsync(_data with { CaptureBlacklist = normalized }, ct);
+        await UpdateAsync(data => data with { CaptureBlacklist = normalized }, ct);
     }
 
     public async Task SetVoiceSwitchesAsync(
@@ -109,7 +110,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         CancellationToken ct = default)
     {
         await UpdateAsync(
-            _data with
+            data => data with
             {
                 WakeChimeEnabled = wakeChimeEnabled,
                 RecordCommandAudio = recordCommandAudio
@@ -121,7 +122,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
     }
 
     public Task SetVoiceEnabledAsync(bool enabled, CancellationToken ct = default) =>
-        UpdateAsync(_data with { VoiceEnabled = enabled }, ct);
+        UpdateAsync(data => data with { VoiceEnabled = enabled }, ct);
 
     public async Task SetAsrEngineAsync(
         string asrEngine,
@@ -134,7 +135,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             : Path.GetFullPath(whisperModelPath.Trim());
 
         await UpdateAsync(
-            _data with
+            data => data with
             {
                 AsrEngine = engine,
                 WhisperModelPath = engine == "whisper" ? modelPath : null
@@ -149,29 +150,29 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             throw new ArgumentOutOfRangeException(nameof(port), "端口必须在 1–65535 之间。");
         }
 
-        await UpdateAsync(_data with { McpPort = port }, ct);
+        await UpdateAsync(data => data with { McpPort = port }, ct);
     }
 
     public Task SetTrayNoticeSeenAsync(bool seen, CancellationToken ct = default) =>
-        UpdateAsync(_data with { TrayNoticeSeen = seen }, ct);
+        UpdateAsync(data => data with { TrayNoticeSeen = seen }, ct);
 
     public Task SetOnboardingStateAsync(OnboardingState state, CancellationToken ct = default)
     {
         // Local-only funnel metric: counts first-run completion/skip without any content.
         _logger?.LogInformation("Onboarding state set to {OnboardingState}.", state);
-        return UpdateAsync(_data with { OnboardingState = state }, ct);
+        return UpdateAsync(data => data with { OnboardingState = state }, ct);
     }
 
     public Task MarkOnboardingStartedAsync(CancellationToken ct = default) =>
         UpdateAsync(
-            _data with
+            data => data with
             {
-                OnboardingStartedAtUtc = _data.OnboardingStartedAtUtc ?? _clock.UtcNow
+                OnboardingStartedAtUtc = data.OnboardingStartedAtUtc ?? _clock.UtcNow
             },
             ct);
 
     public Task MarkOnboardingCompletedAsync(CancellationToken ct = default) =>
-        UpdateAsync(_data with { OnboardingCompletedAtUtc = _clock.UtcNow }, ct);
+        UpdateAsync(data => data with { OnboardingCompletedAtUtc = _clock.UtcNow }, ct);
 
     public Task SetPublicCloudConsentHistoryAsync(
         IReadOnlyList<PublicCloudConsentAuditEntry> entries,
@@ -182,7 +183,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             .OrderByDescending(entry => entry.OccurredAtUtc)
             .Take(20)
             .ToArray();
-        return UpdateAsync(_data with { PublicCloudConsentHistory = normalized }, ct);
+        return UpdateAsync(data => data with { PublicCloudConsentHistory = normalized }, ct);
     }
 
     public Task SetReportPresentationAsync(
@@ -193,7 +194,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         bool includeStandup,
         CancellationToken ct = default) =>
         UpdateAsync(
-            _data with
+            data => data with
             {
                 ReportTemplate = template,
                 ReportIncludeSummary = includeSummary,
@@ -204,10 +205,10 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
             ct);
 
     public Task SetReportAudienceAsync(ReportAudience audience, CancellationToken ct = default) =>
-        UpdateAsync(_data with { ReportAudience = audience }, ct);
+        UpdateAsync(data => data with { ReportAudience = audience }, ct);
 
     public Task SetSensitiveScreenshotMaskingAsync(bool enabled, CancellationToken ct = default) =>
-        UpdateAsync(_data with { SensitiveScreenshotMasking = enabled }, ct);
+        UpdateAsync(data => data with { SensitiveScreenshotMasking = enabled }, ct);
 
     public Task SetCalendarSettingsAsync(
         CalendarSourceKind? source,
@@ -216,7 +217,7 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         string? calDavUserName,
         CancellationToken ct = default) =>
         UpdateAsync(
-            _data with
+            data => data with
             {
                 CalendarSource = source,
                 CalendarIcsPath = source == CalendarSourceKind.IcsFile
@@ -247,18 +248,35 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
         }
 
         return UpdateAsync(
-            _data with
+            data => data with
             {
                 AppCategoryOverrides = normalized.Count == 0 ? null : normalized
             },
             ct);
     }
 
-    private async Task UpdateAsync(UserPreferencesData next, CancellationToken ct)
+    /// <summary>
+    /// Serializes the whole read-modify-write. Several UI actions save independently (and some
+    /// fire-and-forget); building the next record inside the gate keeps one save from reverting
+    /// another choice with a stale snapshot.
+    /// </summary>
+    private async Task UpdateAsync(
+        Func<UserPreferencesData, UserPreferencesData> mutate,
+        CancellationToken ct)
     {
-        await _store.SaveAsync(next, ct);
-        _data = next;
-        _current = BuildSnapshot();
+        ArgumentNullException.ThrowIfNull(mutate);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var next = mutate(_data);
+            await _store.SaveAsync(next, ct);
+            _data = next;
+            _current = BuildSnapshot();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private UserPreferencesSnapshot BuildSnapshot() =>
@@ -327,6 +345,8 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin
 
         return distinct;
     }
+
+    public void Dispose() => _gate.Dispose();
 
     private static string NormalizeEngine(string asrEngine) =>
         string.Equals(asrEngine, "whisper", StringComparison.OrdinalIgnoreCase) ? "whisper" : "sherpa";

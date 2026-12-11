@@ -41,15 +41,21 @@ public sealed class ReportUseCase(
             ct);
     }
 
-    /// <summary>Returns a confirmed version to draft; the version itself is never deleted.</summary>
-    public Task<bool> ReopenAsync(string reportId, CancellationToken ct = default)
+    /// <summary>
+    /// Returns a confirmed version to draft; the version itself is never deleted. Callers pass the
+    /// existing note so returning to draft does not silently erase a human annotation.
+    /// </summary>
+    public Task<bool> ReopenAsync(
+        string reportId,
+        string? note = null,
+        CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportId);
         return reportRepository.SetReviewStateAsync(
             reportId,
             ReportReviewState.Draft,
             confirmedAtUtc: null,
-            note: null,
+            note: NormalizeNote(note),
             ct);
     }
 

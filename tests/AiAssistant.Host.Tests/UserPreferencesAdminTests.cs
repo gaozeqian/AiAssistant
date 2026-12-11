@@ -32,6 +32,30 @@ public sealed class UserPreferencesAdminTests
     }
 
     [Fact]
+    public async Task ConcurrentSetters_DoNotLoseEachOthersChoices()
+    {
+        using var directory = new TempArtifactDirectory("preferences-admin");
+        var admin = CreateAdmin(directory, new UserPreferencesData(), out _, out _);
+
+        var saves = Enumerable.Range(0, 20)
+            .Select(index => index % 2 == 0
+                ? admin.SetThemeAsync("dark", CancellationToken.None)
+                : admin.SetMcpPortAsync(47832, CancellationToken.None))
+            .ToArray();
+        await Task.WhenAll(saves);
+
+        Assert.Equal("dark", admin.Current.Theme);
+        Assert.Equal(47832, admin.Current.McpPort);
+        var reloaded = CreateAdmin(
+            directory,
+            new UserPreferencesStore(directory.Path).Load(),
+            out _,
+            out _);
+        Assert.Equal("dark", reloaded.Current.Theme);
+        Assert.Equal(47832, reloaded.Current.McpPort);
+    }
+
+    [Fact]
     public async Task Setters_ApplyLiveOptionsAndPersistEveryChoice()
     {
         using var directory = new TempArtifactDirectory("preferences-admin");

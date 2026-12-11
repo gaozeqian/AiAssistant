@@ -219,7 +219,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
             return Task.CompletedTask;
         }
 
-        if (_blacklistPolicy.IsSessionPaused(sample.AppName))
+        if (_blacklistPolicy.IsSessionPaused(sample))
         {
             Interlocked.Increment(ref _droppedBySessionPause);
             NotifyMetrics();

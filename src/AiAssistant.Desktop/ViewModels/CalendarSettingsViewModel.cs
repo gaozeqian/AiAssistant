@@ -26,6 +26,10 @@ public sealed class CalendarSettingsViewModel(
     private string _syncStatusText = "尚未同步日历。";
     private bool _hasStoredPassword;
     private bool _isBusy;
+    private CalendarSourceKind? _savedSourceKind;
+    private string _savedIcsPath = string.Empty;
+    private string _savedCalDavUrl = string.Empty;
+    private string _savedCalDavUserName = string.Empty;
 
     public static IReadOnlyList<CalendarSourceOption> SourceOptions { get; } =
     [
@@ -143,6 +147,7 @@ public sealed class CalendarSettingsViewModel(
             IcsPath = current.CalendarIcsPath ?? string.Empty;
             CalDavUrl = current.CalendarCalDavUrl ?? string.Empty;
             CalDavUserName = current.CalendarCalDavUserName ?? string.Empty;
+            RememberSavedIdentity(current.CalendarSource, IcsPath, CalDavUrl, CalDavUserName);
         }
 
         if (credentials is not null)
@@ -204,6 +209,15 @@ public sealed class CalendarSettingsViewModel(
         try
         {
             var kind = SelectedSource.Kind;
+            var identityChanged = CalendarIdentityChanged(kind);
+            // A password belongs to one CalDAV identity. Delete it before saving a new URL or user
+            // so it can never be sent to a different host.
+            if (identityChanged && credentials is not null)
+            {
+                await credentials.DeletePasswordAsync(CancellationToken.None);
+                HasStoredPassword = false;
+            }
+
             await preferences.SetCalendarSettingsAsync(
                 kind,
                 IcsPath,
@@ -219,9 +233,17 @@ public sealed class CalendarSettingsViewModel(
                 HasStoredPassword = true;
             }
 
+            if (sync is not null && (kind != _savedSourceKind || identityChanged))
+            {
+                await sync.ClearAsync(CancellationToken.None);
+            }
+
+            RememberSavedIdentity(kind, IcsPath, CalDavUrl, CalDavUserName);
             StatusMessage = kind is null
                 ? "已关闭日历；报告不再包含日历上下文。"
-                : "已保存日历设置，点击“立即同步”载入日程。";
+                : identityChanged && !HasStoredPassword
+                    ? "已保存日历来源；请重新输入 CalDAV 密码后再同步。"
+                    : "已保存日历设置，点击“立即同步”载入日程。";
             await RefreshStatusAsync();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
@@ -321,7 +343,9 @@ public sealed class CalendarSettingsViewModel(
                     return false;
                 }
 
-                if (!HasStoredPassword && string.IsNullOrEmpty(CalDavPassword))
+                if (!HasStoredPassword &&
+                    string.IsNullOrEmpty(CalDavPassword) &&
+                    !CalendarIdentityChanged(CalendarSourceKind.CalDav))
                 {
                     error = "请填写 CalDAV 密码（保存后不会回显）。";
                     return false;
@@ -331,6 +355,28 @@ public sealed class CalendarSettingsViewModel(
             default:
                 return true;
         }
+    }
+
+    private bool CalendarIdentityChanged(CalendarSourceKind? kind) => kind switch
+    {
+        CalendarSourceKind.IcsFile =>
+            !string.Equals(IcsPath.Trim(), _savedIcsPath, StringComparison.OrdinalIgnoreCase),
+        CalendarSourceKind.CalDav =>
+            !string.Equals(CalDavUrl.Trim(), _savedCalDavUrl, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(CalDavUserName.Trim(), _savedCalDavUserName, StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+
+    private void RememberSavedIdentity(
+        CalendarSourceKind? kind,
+        string icsPath,
+        string calDavUrl,
+        string calDavUserName)
+    {
+        _savedSourceKind = kind;
+        _savedIcsPath = icsPath.Trim();
+        _savedCalDavUrl = calDavUrl.Trim();
+        _savedCalDavUserName = calDavUserName.Trim();
     }
 
     private async Task RefreshStatusAsync()

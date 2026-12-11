@@ -42,6 +42,33 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public async Task CalendarSettings_ClearsStoredPasswordWhenCalDavIdentityChanges()
+    {
+        var preferences = new FakeUserPreferencesAdmin();
+        var credentials = new FakeCalendarCredentials();
+        var sync = new FakeCalendarSyncService();
+        var viewModel = new CalendarSettingsViewModel(preferences, sync, credentials);
+        await viewModel.InitializeAsync();
+
+        viewModel.SelectedSource = CalendarSettingsViewModel.SourceOptions
+            .First(option => option.Kind == CalendarSourceKind.CalDav);
+        viewModel.CalDavUrl = "https://provider-a.example/calendar/";
+        viewModel.CalDavUserName = "alice";
+        viewModel.CalDavPassword = "secret-a";
+        await viewModel.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("secret-a", credentials.Password);
+
+        viewModel.CalDavUrl = "https://provider-b.example/calendar/";
+        await viewModel.SaveCommand.ExecuteAsync(null);
+
+        Assert.Null(credentials.Password);
+        Assert.False(viewModel.HasStoredPassword);
+        Assert.Equal("https://provider-b.example/calendar/", preferences.Current.CalendarCalDavUrl);
+        Assert.Contains("重新输入", viewModel.StatusMessage, StringComparison.Ordinal);
+        Assert.True(sync.ClearCount >= 2);
+    }
+
+    [Fact]
     public async Task CalendarSettings_RejectsInsecureUrlWithoutPersisting()
     {
         var preferences = new FakeUserPreferencesAdmin();
@@ -88,6 +115,14 @@ public sealed partial class DesktopViewModelTests
     private sealed class FakeCalendarSyncService : ICalendarSyncService
     {
         public int SyncCount { get; private set; }
+
+        public int ClearCount { get; private set; }
+
+        public Task ClearAsync(CancellationToken ct = default)
+        {
+            ClearCount++;
+            return Task.CompletedTask;
+        }
 
         public Task<CalendarSyncResult> SyncAsync(CancellationToken ct = default)
         {

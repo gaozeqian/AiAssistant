@@ -326,7 +326,7 @@ public sealed partial class DesktopViewModelTests
         await repository.AppendAsync(
             date,
             "# 今日日报\n\n## 概览\n完成日报审阅闭环。",
-            """{"Standup":{"Yesterday":"","Today":"","Blockers":[]}}""",
+            """{"Standup":{"Yesterday":"","Today":"","Blockers":[]},"Evidence":[{"Number":1,"Title":"secret event"}],"Citations":[{"Claim":"secret","EvidenceNumbers":[1]}],"AppCounts":{"SecretApp":1}}""",
             "gemma4:12b",
             ModelEndpointTier.LocalOffline,
             true,
@@ -358,6 +358,24 @@ public sealed partial class DesktopViewModelTests
         var exported = await File.ReadAllTextAsync(files[0]);
         Assert.Contains("审阅状态", exported, StringComparison.Ordinal);
         Assert.Contains("已核对来源", exported, StringComparison.Ordinal);
+
+        // Team/client exports must not carry the internal note or the evidence sidecar.
+        viewModel.SelectedAudience = viewModel.AudienceOptions
+            .First(option => option.Kind == ReportAudience.ClientProgress);
+        await viewModel.ExportCommand.ExecuteAsync(null);
+        var clientMarkdown = await File.ReadAllTextAsync(files[0]);
+        Assert.DoesNotContain("已核对来源", clientMarkdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("审阅状态", clientMarkdown, StringComparison.Ordinal);
+        var jsonFile = Assert.Single(Directory.GetFiles(exportDirectory, "*.json"));
+        var clientJson = await File.ReadAllTextAsync(jsonFile);
+        Assert.DoesNotContain("Evidence", clientJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("Citations", clientJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("SecretApp", clientJson, StringComparison.Ordinal);
+
+        // Returning to draft keeps the human note instead of erasing it.
+        await viewModel.ReopenReportCommand.ExecuteAsync(null);
+        Assert.False(viewModel.IsConfirmed);
+        Assert.Equal("已核对来源", viewModel.ReviewNote);
         Directory.Delete(exportDirectory, recursive: true);
     });
 

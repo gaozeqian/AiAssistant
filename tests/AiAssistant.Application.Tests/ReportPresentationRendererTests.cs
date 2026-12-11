@@ -166,6 +166,66 @@ public sealed class ReportPresentationRendererTests
     }
 
     [Fact]
+    public void TeamAudience_HidesCategoryStatsTable()
+    {
+        const string markdown = """
+            # 区间报告
+
+            ## 总结
+            本期完成迁移。
+
+            ## 应用分类
+            | 类别 | 事件数 |
+            |---|---|
+            | 开发 | 20 |
+            """;
+
+        var rendered = ReportPresentationRenderer.Render(
+            markdown,
+            ReportTemplateKind.Weekly,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            audience: ReportAudience.TeamUpdate);
+
+        Assert.Contains("## 总结", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 应用分类", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StandupTemplate_ClientAudienceDoesNotLeakTheStandupView()
+    {
+        var rendered = ReportPresentationRenderer.Render(
+            Markdown,
+            ReportTemplateKind.Standup,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            audience: ReportAudience.ClientProgress);
+
+        Assert.DoesNotContain("## 站会视图", rendered, StringComparison.Ordinal);
+        Assert.Contains("## 概览", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StandupTemplate_PersonalAudienceKeepsTheFastPath()
+    {
+        var rendered = ReportPresentationRenderer.Render(
+            Markdown,
+            ReportTemplateKind.Standup,
+            includeSummary: true,
+            includeTimeline: true,
+            includeStats: true,
+            includeStandup: true,
+            audience: ReportAudience.PersonalReview);
+
+        Assert.Contains("## 站会视图", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("## 概览", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PersonalReviewAudience_IsTheExistingCanonicalOutput()
     {
         var rendered = ReportPresentationRenderer.Render(

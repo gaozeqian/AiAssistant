@@ -94,7 +94,38 @@ public sealed class SensitiveMediaTests
         Assert.True(output.MediaSuppressed);
         Assert.Null(output.ScreenshotPng);
         Assert.Equal("1", output.Metadata[SensitiveMediaMetadata.MediaSuppressed]);
-        Assert.Equal("no_layout", output.Metadata[SensitiveMediaMetadata.FallbackReason]);
+        Assert.Equal("unmapped", output.Metadata[SensitiveMediaMetadata.FallbackReason]);
+    }
+
+    [Fact]
+    public async Task Stage_UsesOcrTextWhenExtractionMissing()
+    {
+        var png = WhitePng(160, 80);
+        var ocr = new FakeLayoutOcr(
+            [new OcrTextLine("card 4111 1111 1111 1111", 10, 10, 120, 18, 0.9)]);
+        var stage = new SensitiveMediaStage(ocr);
+
+        var output = await stage.ProcessAsync(Envelope(string.Empty, png), CancellationToken.None);
+
+        Assert.False(output.MediaSuppressed);
+        Assert.NotNull(output.ScreenshotPng);
+        Assert.Equal("10,10,120,18", output.Metadata[SensitiveMediaMetadata.MaskRectangles]);
+    }
+
+    [Fact]
+    public async Task Stage_Suppresses_WhenOnlyPartOfSensitiveTextIsLocatable()
+    {
+        var png = WhitePng(200, 80);
+        var ocr = new FakeLayoutOcr(
+            [new OcrTextLine("password=Sup3rSecret!", 10, 10, 160, 18, 0.9)]);
+        var stage = new SensitiveMediaStage(ocr);
+        var envelope = Envelope("password=Sup3rSecret! api_key=abc123", png);
+
+        var output = await stage.ProcessAsync(envelope, CancellationToken.None);
+
+        Assert.True(output.MediaSuppressed);
+        Assert.Null(output.ScreenshotPng);
+        Assert.Equal("unmapped", output.Metadata[SensitiveMediaMetadata.FallbackReason]);
     }
 
     [Fact]

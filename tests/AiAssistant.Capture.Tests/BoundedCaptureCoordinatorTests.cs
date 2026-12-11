@@ -201,13 +201,23 @@ public sealed class BoundedCaptureCoordinatorTests
         await coordinator.SubmitSampleAsync(
             new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Slack", "During session pause"),
             CancellationToken.None);
+        // A composite frame attributed to another app still contains the paused window.
+        await coordinator.SubmitSampleAsync(
+            new CapturedSample(
+                ((IClock)clock).Now(),
+                SourceKind.ScreenFrame,
+                "Chrome",
+                "Composite frame",
+                VisibleWindows: [new ScreenCaptureWindowRef("Slack", "Channel")]),
+            CancellationToken.None);
         await coordinator.SubmitSampleAsync(
             new CapturedSample(((IClock)clock).Now(), SourceKind.WindowActivity, "Rider", "Not paused"),
             CancellationToken.None);
         await WaitUntilAsync(() => repo.Snapshot().Any(e => e.WindowTitle == "Not paused"));
 
         Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "During session pause");
-        Assert.True(coordinator.GetMetricsSnapshot().DroppedBySessionPause >= 1);
+        Assert.DoesNotContain(repo.Snapshot(), e => e.WindowTitle == "Composite frame");
+        Assert.True(coordinator.GetMetricsSnapshot().DroppedBySessionPause >= 2);
 
         await coordinator.SetSessionPausedAppsAsync([], CancellationToken.None);
         clock.UtcNow = clock.UtcNow.AddSeconds(1);

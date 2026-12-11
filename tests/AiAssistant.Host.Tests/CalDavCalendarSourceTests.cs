@@ -42,6 +42,23 @@ public sealed class CalDavCalendarSourceTests
     }
 
     [Fact]
+    public async Task Fetch_RejectsOversizedResponse()
+    {
+        var source = new CalDavCalendarSource(new SystemClock(), new RecordingHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.MultiStatus)
+            {
+                Content = new ByteArrayContent(new byte[CalDavCalendarSource.MaxResponseBytes + 1])
+            }));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => source.FetchAsync(
+            "https://cal.example.test/",
+            "alice",
+            "secret",
+            Range,
+            CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Fetch_RejectsNonHttpsUrl()
     {
         var source = new CalDavCalendarSource(new SystemClock(), new RecordingHandler(_ =>

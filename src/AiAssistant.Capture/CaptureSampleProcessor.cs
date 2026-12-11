@@ -50,7 +50,7 @@ internal sealed class CaptureSampleProcessor(
             return CaptureSampleOutcome.SkippedBlacklist;
         }
 
-        if (blacklistPolicy.IsSessionPaused(sample.AppName))
+        if (blacklistPolicy.IsSessionPaused(sample))
         {
             return CaptureSampleOutcome.SkippedSessionPause;
         }
