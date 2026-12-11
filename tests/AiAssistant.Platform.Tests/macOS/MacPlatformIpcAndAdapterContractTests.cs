@@ -241,7 +241,11 @@ public sealed class MacPlatformIpcAndAdapterContractTests : IDisposable
     {
         var behavior = new FakeHelperBehavior();
         var launcher = new FakeMacHelperLauncher(behavior);
-        await using var supervisor = CreateSupervisor(launcher, out _);
+        // The 30 s clamp below produces 720k floats ≈ 3.84 MB of base64. The 500 ms default
+        // request budget is not enough to round-trip that frame on a contended CI runner, and a
+        // timeout is swallowed by design (playback must never break a voice command), which
+        // surfaces as a stale LastPlayedSamples. This case asserts the clamp, not IPC latency.
+        await using var supervisor = CreateSupervisor(launcher, out _, requestTimeoutMs: 5_000);
         await supervisor.StartAsync(CancellationToken.None);
         await WaitUntilAsync(() => supervisor.Status == MacHelperSupervisorStatus.Healthy);
 
