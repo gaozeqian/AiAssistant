@@ -228,6 +228,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             }
 
             shell.SettingsRequested += OpenSettings;
+            shell.MainWindowActivationRequested += ActivateMainWindow;
             shell.DiagnosticsRequested += OpenDiagnostics;
             shell.AboutRequested += ShowAbout;
             shell.ExitRequested += (_, _) => desktop.Shutdown();
@@ -339,6 +340,27 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         }
     }
 
+    /// <summary>
+    /// Shortcut help and the first-run wizard are layers inside the main window. When they are
+    /// opened from the independent settings window, that window stays above its owner, so hide it
+    /// first and then raise the main window; otherwise the new layer is rendered behind settings.
+    /// </summary>
+    private void ActivateMainWindow()
+    {
+        if (_settingsWindow is { } settings)
+        {
+            // Hiding keeps unsaved edits alive, so dialogs must move back to the visible owner
+            // without waiting for the settings window's Closed handler.
+            settings.Hide();
+            if (_mainWindow is { } owner)
+            {
+                _dialogService?.Attach(owner);
+            }
+        }
+
+        _mainWindow?.ShowFromTray();
+    }
+
     private void OpenSettings(SettingsCategory category)
     {
         if (_shell?.SettingsWindow is not { } settings || _mainWindow is not { } owner)
@@ -389,6 +411,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         {
             _settingsWindow.Show(owner);
         }
+
+        // The window may have been hidden by an overlay request rather than closed, which does not
+        // re-run the Opened handler; re-attach so later dialogs are owned by the visible window.
+        _dialogService?.Attach(_settingsWindow);
     }
 
     private void OpenDiagnostics()

@@ -86,6 +86,24 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public void GeneralSettings_ShortcutHelpRequestsMainWindowActivation()
+    {
+        using var shell = CreateFullShell();
+        var activations = 0;
+        shell.MainWindowActivationRequested += () => activations++;
+
+        shell.GeneralSettings.ShowShortcutsCommand.Execute(null);
+
+        Assert.True(shell.IsShortcutHelpVisible);
+        Assert.Equal(1, activations);
+
+        // Closing the layer is not an activation request; only opening it needs the window shuffle.
+        shell.CloseShortcutHelpCommand.Execute(null);
+        Assert.False(shell.IsShortcutHelpVisible);
+        Assert.Equal(1, activations);
+    }
+
+    [Fact]
     public Task SettingsWindow_CaptureTogglesHaveVisibleLabels() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();

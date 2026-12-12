@@ -196,6 +196,13 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// <summary>Raised by Ctrl+W / menu so the window can hide without stopping capture.</summary>
     public event Action? HideRequested;
 
+    /// <summary>
+    /// Raised when a layer that covers the whole main window (shortcut help, first-run wizard)
+    /// opens. Settings is an independent top-level window, so opening these from its general page
+    /// must also raise the main window above it; the host owns that window shuffle.
+    /// </summary>
+    public event Action? MainWindowActivationRequested;
+
     public int SelectedWorkspaceIndex
     {
         get => _selectedWorkspaceIndex;
@@ -250,6 +257,10 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ShowOnboardingHint));
                 OnPropertyChanged(nameof(IsWindowModalOpen));
                 NotifyShortcutCommands();
+                if (value)
+                {
+                    MainWindowActivationRequested?.Invoke();
+                }
             }
         }
     }
@@ -339,6 +350,10 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(IsWindowModalOpen));
                 NotifyShortcutCommands();
+                if (value)
+                {
+                    MainWindowActivationRequested?.Invoke();
+                }
             }
         }
     }

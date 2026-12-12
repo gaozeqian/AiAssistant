@@ -822,6 +822,37 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Shell_ReopeningOnboardingRequestsMainWindowActivation() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var (onboarding, preferences, _) = CreateOnboarding(OnboardingState.Done);
+        using var shell = new ShellViewModel(
+            new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            new DiagnosticsViewModel(
+                new DiagnosticsUseCase(
+                    new ActionCapabilityProvider(),
+                    new FakeMaintenanceService(),
+                    new FakeCaptureCoordinator(),
+                    new TwentyJobsQueue())),
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("onboarding-activation")),
+            preferences: preferences,
+            onboarding: onboarding);
+        var activations = 0;
+        shell.MainWindowActivationRequested += () => activations++;
+
+        // The wizard starts from the general settings page when first-run setup is already done.
+        Assert.False(shell.IsOnboardingVisible);
+        shell.GeneralSettings.ReopenOnboardingCommand.Execute(null);
+        await WaitUntilAsync(() => shell.IsOnboardingVisible);
+
+        Assert.True(shell.IsOnboardingVisible);
+        Assert.Equal(1, activations);
+    });
+
+    [Fact]
     public Task Shell_DataBoundaryStatus_TracksConsentAndPause() => RunInHeadlessSession(async () =>
     {
         var clock = new SystemClock();
