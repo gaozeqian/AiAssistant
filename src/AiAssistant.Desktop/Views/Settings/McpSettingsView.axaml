@@ -17,11 +17,14 @@
       <Border Classes="pageCard" IsVisible="{Binding HasMcpControl}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="只读本地 MCP" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <ToggleSwitch IsChecked="{Binding McpEnabled, Mode=OneWay}"
-                        Command="{Binding ToggleMcpEnabledCommand}"
-                        IsEnabled="{Binding !McpLockedByEnvironment}"
-                        OnContent="已启用" OffContent="已关闭"
-                        automation:AutomationProperties.Name="启用本地 MCP" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="启用本地 MCP" VerticalAlignment="Center" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding McpEnabled, Mode=OneWay}"
+                          Command="{Binding ToggleMcpEnabledCommand}"
+                          IsEnabled="{Binding !McpLockedByEnvironment}"
+                          OnContent="已启用" OffContent="已关闭" VerticalAlignment="Center"
+                          automation:AutomationProperties.Name="启用本地 MCP" />
+          </Grid>
           <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <TextBlock Text="当前状态由部署配置固定，无法在此修改。"
                      FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"

@@ -806,6 +806,9 @@ public sealed partial class DesktopViewModelTests
         Assert.True(shell.IsOnboardingVisible);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
             .Any(block => block.Text == "开始使用时光"));
+        var overlay = window.GetVisualDescendants().OfType<Grid>()
+            .Single(grid => AutomationProperties.GetName(grid) == "首启设置向导");
+        Assert.Equal(2, Grid.GetColumnSpan(overlay));
 
         await onboarding.SkipCommand.ExecuteAsync(null);
         Dispatcher.UIThread.RunJobs();
