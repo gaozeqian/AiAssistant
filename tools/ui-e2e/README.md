@@ -91,7 +91,7 @@ AIASSISTANT_SHERPA_MODEL_DIR=/path/to/sherpa \
 # 退出码 0 全部通过；1 有失败步骤；报告与截图写入 artifacts/test-results/e2e/ui-<时间>/
 ```
 
-- 输出目录可用 `AIASSISTANT_UI_E2E_OUTPUT` 覆盖；语音模型/KWS 资产缺失时该步标记为跳过而非失败。
+- 输出目录可用 `AIASSISTANT_UI_E2E_OUTPUT` 覆盖；语音资产缺失时该步验证降级说明而不是跳过。
 - 无推理运行时的主机可用 `AIASSISTANT_MODELS_CONFIG` 指向任意 OpenAI 兼容端点的
   `models.json`（schema 3）；UI 仍为真实驱动，但模型叙述质量不在断言范围内。
   Wayland 首次抓屏若停在 xdg-desktop-portal 授权对话框，快照步骤会显式跳过而不是失败。
@@ -116,8 +116,14 @@ AIASSISTANT_SHERPA_MODEL_DIR=/path/to/sherpa \
   `AIASSISTANT_SHERPA_MODEL_DIR` 指向 `<数据目录>/models/sherpa`；模型齐全时语音步骤
   走真实启停，缺失时验证降级说明。
 - 已知：真实桌面退出时异步服务释放可能阻塞，运行器写报告后会在 5 秒内确定性 `Environment.Exit`。
-- 2026-12-12 在 macOS 27.2.1 实测 46 步、0 失败、0 跳过（语音在本机未安装 Swift Helper/模型，
-  验证的是降级说明与设置项仍可用；安装 Helper、模型并授予麦克风权限后同一路径改测真实启停）。
+- 2026-12-12 在 macOS 27.2.1 实测 68 步、0 失败、0 跳过。Swift Helper 已构建，
+  KWS/Paraformer/VAD/MeloTTS 经 `AIASSISTANT_SHERPA_MODEL_DIR` 接入；麦克风、屏幕录制、
+  辅助功能 TCC 均已授权。语音步骤进入 `mode=functional`（真实启用/关闭）；手动快照
+  断言产生 2 个加密媒体；Helper 直连另验证到 1280×831 PNG、AX 文本
+  （`source=accessibility`）与截图 OCR（`source=ocr`）。末步清空前暂停采集，避免把
+  清空后新写入的帧误判为未清空。模型端点为本机 Ollama `gemma4:12b` +
+  `embeddinggemma-2:740m`，报告与截图见
+  `artifacts/test-results/e2e/ui-20261212-205214/`。
   同日在 Ubuntu 26.04 / GNOME 50 Wayland 交互桌面用**内网 Ollama**（`gemma4:12b` +
   `embeddinggemma-2:740m`）与已安装的 KWS/Paraformer/VAD/MeloTTS 资产实测 68 步、0 失败、
   0 跳过（首次未授权 Wayland portal 时快照步骤会显式跳过而不是失败）：

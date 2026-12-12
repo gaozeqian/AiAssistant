@@ -292,6 +292,7 @@ public static class UiE2ERunner
             return $"lines={lines.Count} status={shell.Capture.BlacklistStatusMessage}";
         });
 
+        var capturedMediaCount = 0;
         await StepAsync("N10 采集快照", async () =>
         {
             var snapshot = shell.Capture.CaptureSnapshotCommand.ExecuteAsync(null);
@@ -315,7 +316,36 @@ public static class UiE2ERunner
                 throw new InvalidOperationException(shell.Capture.CaptureStatusMessage);
             }
 
-            return shell.Capture.CaptureStatusMessage;
+            // A manual snapshot must reach the encrypted media store when Screen Recording is
+            // actually granted. The later date purge removes today's media, so assert it here.
+            await shell.Diagnostics.RefreshAsync();
+            var screenCaptureAvailable = shell.Diagnostics.Capabilities.Any(item =>
+                string.Equals(item.KindText, "屏幕采集", StringComparison.Ordinal) &&
+                string.Equals(item.StatusText, "可用", StringComparison.Ordinal));
+            if (screenCaptureAvailable)
+            {
+                var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
+                do
+                {
+                    capturedMediaCount = ParseEncryptedMediaCount(shell.Diagnostics.DatabaseText);
+                    if (capturedMediaCount > 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(500);
+                    await shell.Diagnostics.RefreshAsync();
+                }
+                while (DateTimeOffset.UtcNow < deadline);
+            }
+
+            if (screenCaptureAvailable && capturedMediaCount <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"屏幕采集可用但快照没有加密媒体：{shell.Diagnostics.DatabaseText}");
+            }
+
+            return $"{shell.Capture.CaptureStatusMessage}（加密媒体 {capturedMediaCount} 个）";
         });
 
         await StepAsync("N5 时间线按应用筛选", async () =>
@@ -2260,6 +2290,23 @@ public static class UiE2ERunner
                 throw new SkipStepException("数据页未装配");
             }
 
+            // The full E2E normally runs with live capture. Pause it before purging so the
+            // "timeline is empty" assertion measures the purge, not a frame captured a moment
+            // later. The screenshot chain is asserted at manual-snapshot time instead: today's
+            // media is already deleted by the date-purge step above.
+            await shell.Diagnostics.RefreshAsync();
+            var mediaBefore = ParseEncryptedMediaCount(shell.Diagnostics.DatabaseText);
+
+            if (!shell.Capture.IsPaused)
+            {
+                await WaitAsync(shell.Capture.TogglePauseCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            }
+
+            if (!shell.Capture.IsPaused)
+            {
+                throw new InvalidOperationException("清空前未能暂停采集");
+            }
+
             var deleteAll = shell.Data.DeleteAllCommand.ExecuteAsync(null);
             PromptDialogWindow? prompt = null;
             await WaitUntilAsync(
@@ -2291,7 +2338,7 @@ public static class UiE2ERunner
                 throw new InvalidOperationException($"清空后时间线仍有 {shell.Timeline.Events.Count} 条记录");
             }
 
-            return shell.Data.DeleteStatusMessage;
+            return $"{shell.Data.DeleteStatusMessage}（快照媒体 {capturedMediaCount} 个；清空前媒体 {mediaBefore} 个）";
         });
 
         var reportPath = Path.Combine(directory, "report.md");
@@ -2551,6 +2598,23 @@ public static class UiE2ERunner
     private static string Escape(string value) =>
         value.Replace("|", "\\|", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal)
             .Replace("\n", " ", StringComparison.Ordinal);
+
+    /// <summary>Extracts "N 个加密媒体" from the diagnostics database summary; -1 when absent.</summary>
+    private static int ParseEncryptedMediaCount(string text)
+    {
+        const string marker = " 个加密媒体";
+        var index = text.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return -1;
+        }
+
+        var separator = text.LastIndexOf('·', index);
+        var numeric = text[(separator + 1)..index].Trim();
+        return int.TryParse(numeric, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            ? count
+            : -1;
+    }
 
     private static string Slug(string name)
     {
