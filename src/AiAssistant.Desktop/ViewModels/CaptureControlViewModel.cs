@@ -636,6 +636,13 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
     {
         await RunSafelyAsync(async () =>
         {
+            // Keep the user informed while a platform permission dialog (macOS TCC, Wayland
+            // portal) is pending: the command can legitimately wait tens of seconds for them.
+            if (!IsPaused)
+            {
+                CaptureStatusMessage = "正在采集快照…若系统弹出屏幕共享授权，请允许。";
+            }
+
             await _capture.CaptureSnapshotNowAsync();
             CaptureStatusMessage = IsPaused ? "当前已暂停，未生成快照" : "快照已提交，返回时间线刷新即可查看";
         }, message => CaptureStatusMessage = message);
