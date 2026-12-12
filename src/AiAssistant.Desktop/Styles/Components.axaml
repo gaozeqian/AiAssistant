@@ -160,9 +160,10 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
+  <!-- 导航项之间留 6px（上下各 3px），4 项叠放时不至于糊成一片。 -->
   <Style Selector="ListBox.nav ListBoxItem">
     <Setter Property="Padding" Value="0" />
-    <Setter Property="Margin" Value="0,1" />
+    <Setter Property="Margin" Value="0,3" />
     <Setter Property="CornerRadius" Value="{DynamicResource RadiusSm}" />
   </Style>
   <Style Selector="ListBox.nav ListBoxItem /template/ ContentPresenter">
@@ -179,6 +180,30 @@
   </Style>
   <Style Selector="ListBox.nav ListBoxItem:selected TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+
+  <!--
+    折叠成 64px 图标轨道后，标签隐藏，图标要在轨道里居中而不是贴着左边。
+    导航项的列间距写在元素上（本地值样式改不动），所以不用压缩列宽，而是让图标跨满两列：
+    右侧的隐藏列宽度为 0，跨列后图标占满整行，再按整行居中，列间距不影响对称性。
+    品牌行两列，且整行直接放在侧栏里，直接把行本身居中、并把列间距归零即可。
+  -->
+  <Style Selector="Grid.brandRow">
+    <Setter Property="ColumnSpacing" Value="{DynamicResource SpacingSm}" />
+  </Style>
+  <Style Selector="Grid.brandRow.collapsed">
+    <Setter Property="ColumnSpacing" Value="0" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="ListBox.nav Grid.navItem.collapsed Path.icon">
+    <Setter Property="Grid.ColumnSpan" Value="2" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.menuButton.collapsed">
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.footerNav.collapsed">
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
   </Style>
 
   <Style Selector="Border.statusBar">

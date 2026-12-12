@@ -144,6 +144,82 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task E2E_CollapsedSidebarCentersEveryRailIcon() => RunInHeadlessSession(async () =>
+    {
+        // 折叠后只剩 64px 图标轨道：标签隐藏，图标必须居中在轨道里，而不是留着展开时的左对齐。
+        using var shell = CreateFullShell();
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.IsSidebarCollapsed = true;
+        Dispatcher.UIThread.RunJobs();
+
+        var rail = Assert.IsType<Border>(Assert.IsType<Grid>(window.Content).Children[0]);
+        Assert.Equal(shell.SidebarWidth, rail.Bounds.Width, 1);
+        var railCenter = rail.TranslatePoint(new Point(rail.Bounds.Width / 2, 0), window)!.Value.X;
+
+        double CenterX(Control control) =>
+            control.TranslatePoint(new Point(control.Bounds.Width / 2, 0), window)!.Value.X;
+
+        // 品牌方块 + 每个导航图标（macOS 无「菜单」按钮，Windows/Linux 多一个）。
+        var icons = rail.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>()
+            .Where(path => path.IsEffectivelyVisible)
+            .Cast<Control>()
+            .Append(rail.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == "时"))
+            .ToList();
+        Assert.True(icons.Count >= 7, $"折叠侧栏只找到 {icons.Count} 个可见图标");
+        foreach (var icon in icons)
+        {
+            var center = CenterX(icon);
+            Assert.True(
+                Math.Abs(center - railCenter) <= 1,
+                $"折叠后 {Describe(icon)} 未居中（中心 {center:F1}，轨道中心 {railCenter:F1}）");
+        }
+
+        // 展开后恢复带标签的完整导航。
+        shell.IsSidebarCollapsed = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert.All(
+            new[] { "时间线", "检索与问答", "日报与周报", "会议" },
+            label => Assert.True(
+                rail.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(block => block.Text == label)
+                    .IsEffectivelyVisible,
+                $"展开后「{label}」标签未恢复显示"));
+        window.Close();
+    });
+
+    [Fact]
+    public Task E2E_SidebarNavLeavesBreathingRoomAfterTheBrand() => RunInHeadlessSession(async () =>
+    {
+        // 品牌与四个导航项之间、导航项彼此之间都要留出可辨认的间距，不能层层贴在一起。
+        using var shell = CreateFullShell();
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        Dispatcher.UIThread.RunJobs();
+
+        var rail = Assert.IsType<Border>(Assert.IsType<Grid>(window.Content).Children[0]);
+        var brand = rail.GetVisualDescendants().OfType<Grid>().Single(grid => grid.Classes.Contains("brandRow"));
+        var items = rail.GetVisualDescendants().OfType<ListBoxItem>().ToList();
+        Assert.Equal(4, items.Count);
+
+        double Top(Control control) => control.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+        double Bottom(Control control) => control.TranslatePoint(new Point(0, control.Bounds.Height), window)!.Value.Y;
+
+        Assert.True(
+            Top(items[0]) - Bottom(brand) >= 8,
+            $"品牌与第一个导航项只隔 {Top(items[0]) - Bottom(brand):F0}px");
+        for (var index = 1; index < items.Count; index++)
+        {
+            var gap = Top(items[index]) - Bottom(items[index - 1]);
+            Assert.True(gap >= 4, $"第 {index} 与第 {index + 1} 个导航项只隔 {gap:F0}px");
+        }
+
+        window.Close();
+    });
+
+    [Fact]
     public Task E2E_MinimumHeightKeepsEvidenceListUsableWhileAnswerIsShown() => RunInHeadlessSession(async () =>
     {
         var clock = new SystemClock();

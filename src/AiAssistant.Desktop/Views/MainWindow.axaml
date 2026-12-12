@@ -41,7 +41,8 @@
             Background="{DynamicResource HeaderBackgroundBrush}"
             BorderBrush="{DynamicResource HeaderBorderBrush}" BorderThickness="0,0,1,0">
       <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="10,12,10,10">
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}">
+        <Grid Grid.Row="0" Classes="brandRow" Classes.collapsed="{Binding IsSidebarCollapsed}"
+              ColumnDefinitions="Auto,*">
           <Border Width="32" Height="32" CornerRadius="{DynamicResource RadiusSm}"
                   Background="{DynamicResource AccentBrush}" VerticalAlignment="Center">
             <TextBlock Text="时" Foreground="{DynamicResource OnAccentBrush}" FontSize="{DynamicResource FontSizeLabel}"
@@ -56,8 +57,8 @@
           </StackPanel>
         </Grid>
 
-        <Button Grid.Row="1" Classes="secondary menuButton" Margin="0,12,0,8"
-                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+        <Button Grid.Row="1" Classes="secondary menuButton" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                Margin="0,12,0,0" HorizontalAlignment="Stretch"
                 IsVisible="{Binding ShowsAppMenuButton}"
                 AutomationProperties.Name="应用菜单">
           <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
@@ -80,62 +81,59 @@
         </Button>
 
         <ListBox x:Name="WorkspaceList" Grid.Row="2" Classes="nav workspaceNav"
+                 Margin="0,12,0,0"
                  SelectedIndex="{Binding SelectedWorkspaceIndex, Mode=TwoWay}"
                  Background="Transparent" BorderThickness="0"
                  automation:AutomationProperties.Name="主导航">
           <ListBoxItem automation:AutomationProperties.Name="时间线"
                        automation:AutomationProperties.AcceleratorKey="Ctrl+1">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
+            <Grid Classes="navItem" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
               <Path Classes="icon" Data="{StaticResource IconClock}" />
               <TextBlock Grid.Column="1" Text="时间线" VerticalAlignment="Center"
                          IsVisible="{Binding !IsSidebarCollapsed}" />
-              <TextBlock Grid.Column="2" Text="Ctrl+1" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                         VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </Grid>
           </ListBoxItem>
           <ListBoxItem automation:AutomationProperties.Name="检索与问答"
                        automation:AutomationProperties.AcceleratorKey="Ctrl+2">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
+            <Grid Classes="navItem" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
               <Path Classes="icon" Data="{StaticResource IconSearch}" />
               <TextBlock Grid.Column="1" Text="检索与问答" VerticalAlignment="Center"
                          IsVisible="{Binding !IsSidebarCollapsed}" />
-              <TextBlock Grid.Column="2" Text="Ctrl+2" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                         VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </Grid>
           </ListBoxItem>
           <ListBoxItem automation:AutomationProperties.Name="日报与周报"
                        automation:AutomationProperties.AcceleratorKey="Ctrl+3">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
+            <Grid Classes="navItem" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
               <Path Classes="icon" Data="{StaticResource IconDocument}" />
               <TextBlock Grid.Column="1" Text="日报与周报" VerticalAlignment="Center"
                          IsVisible="{Binding !IsSidebarCollapsed}" />
-              <TextBlock Grid.Column="2" Text="Ctrl+3" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                         VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </Grid>
           </ListBoxItem>
           <ListBoxItem automation:AutomationProperties.Name="会议"
                        automation:AutomationProperties.AcceleratorKey="Ctrl+4">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
+            <Grid Classes="navItem" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="4,5">
               <Path Classes="icon" Data="{StaticResource IconUsers}" />
               <TextBlock Grid.Column="1" Text="会议" VerticalAlignment="Center"
                          IsVisible="{Binding !IsSidebarCollapsed}" />
-              <TextBlock Grid.Column="2" Text="Ctrl+4" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                         VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </Grid>
           </ListBoxItem>
         </ListBox>
 
         <StackPanel Grid.Row="3" Spacing="{DynamicResource SpacingXs}">
-          <Button Classes="secondary footerNav" Command="{Binding OpenSettingsCommand}"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+          <Button Classes="secondary footerNav" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  Command="{Binding OpenSettingsCommand}" HorizontalAlignment="Stretch"
                   automation:AutomationProperties.Name="打开设置">
             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
               <Path Classes="icon" Data="{StaticResource IconSliders}" />
               <TextBlock Text="设置…" VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </StackPanel>
           </Button>
-          <Button Classes="secondary footerNav" Command="{Binding OpenDiagnosticsCommand}"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+          <Button Classes="secondary footerNav" Classes.collapsed="{Binding IsSidebarCollapsed}"
+                  Command="{Binding OpenDiagnosticsCommand}" HorizontalAlignment="Stretch"
                   automation:AutomationProperties.Name="打开本地诊断">
             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
               <Path Classes="icon" Data="{StaticResource IconPulse}" />
