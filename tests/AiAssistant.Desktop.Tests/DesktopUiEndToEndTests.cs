@@ -2,6 +2,7 @@ using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using AiAssistant.Desktop.Services;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using AiAssistant.Desktop.Views.Settings;
@@ -265,6 +266,42 @@ public sealed partial class DesktopViewModelTests
         window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, "Escape");
         await WaitUntilAsync(() => !shell.IsShortcutHelpVisible);
         Assert.Same(searchBox, window.FocusManager?.GetFocusedElement());
+        window.Close();
+    });
+
+    [Fact]
+    public Task E2E_EveryAdvertisedShortcutIsBoundAndRouted() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateFullShell();
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        window.Activate();
+
+        // The shortcut registry feeds the menu and the F1 sheet; every gesture it advertises must
+        // exist on the window. Shift+F1 regressed exactly this way: it was listed but never bound.
+        var boundGestures = window.KeyBindings
+            .Select(binding => binding.Gesture)
+            .OfType<KeyGesture>()
+            .Select(gesture => (gesture.Key, gesture.KeyModifiers))
+            .ToHashSet();
+        foreach (var shortcut in ShellShortcutRegistry.Build(isMac: false))
+        {
+            Assert.Contains(
+                (shortcut.Gesture.Key, shortcut.Gesture.KeyModifiers),
+                boundGestures);
+        }
+
+        var diagnosticsRequested = 0;
+        shell.DiagnosticsRequested += () => diagnosticsRequested++;
+        window.KeyPress(Key.F1, RawInputModifiers.Shift, PhysicalKey.F1, "F1");
+        await WaitUntilAsync(() => diagnosticsRequested == 1);
+
+        window.KeyPress(Key.F1, RawInputModifiers.None, PhysicalKey.F1, "F1");
+        await WaitUntilAsync(() => shell.IsShortcutHelpVisible);
+        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, "Escape");
+        await WaitUntilAsync(() => !shell.IsShortcutHelpVisible);
+
         window.Close();
     });
 

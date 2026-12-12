@@ -26,6 +26,7 @@
     <KeyBinding Gesture="Ctrl+OemComma" Command="{Binding OpenSettingsCommand}" />
     <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F5" Command="{Binding RefreshCurrentCommand}" />
+    <KeyBinding Gesture="Shift+F1" Command="{Binding OpenDiagnosticsCommand}" />
     <KeyBinding Gesture="F1" Command="{Binding ToggleShortcutHelpCommand}" />
     <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
     <KeyBinding Gesture="Ctrl+W" Command="{Binding HideWindowCommand}" />
@@ -255,7 +256,7 @@
             </Grid>
 
             <Grid ColumnDefinitions="120,*"
-                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                   RowSpacing="{DynamicResource SpacingSm}" ColumnSpacing="{DynamicResource SpacingMd}">
               <TextBlock Text="Ctrl+1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Column="1" Text="时间线" />
@@ -273,10 +274,16 @@
               <TextBlock Grid.Row="6" Grid.Column="1" Text="收起 / 展开侧栏" />
               <TextBlock Grid.Row="7" Text="F5" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
               <TextBlock Grid.Row="7" Grid.Column="1" Text="刷新当前工作区" />
-              <TextBlock Grid.Row="8" Text="F1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="8" Grid.Column="1" Text="显示 / 关闭本帮助" />
-              <TextBlock Grid.Row="9" Text="Esc" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Row="9" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
+              <TextBlock Grid.Row="8" Text="Shift+F1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="8" Grid.Column="1" Text="打开本地诊断" />
+              <TextBlock Grid.Row="9" Text="F1" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="9" Grid.Column="1" Text="显示 / 关闭本帮助" />
+              <TextBlock Grid.Row="10" Text="Ctrl+W" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="10" Grid.Column="1" Text="隐藏到托盘（无托盘时退出）" />
+              <TextBlock Grid.Row="11" Text="Ctrl+Q" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="11" Grid.Column="1" Text="退出时光" />
+              <TextBlock Grid.Row="12" Text="Esc" FontFamily="{DynamicResource FontFamilyMono}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Row="12" Grid.Column="1" Text="关闭本帮助；在媒体预览里退出放大" />
             </Grid>
           </StackPanel>
         </ScrollViewer>
