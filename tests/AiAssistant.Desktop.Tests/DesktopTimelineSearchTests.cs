@@ -218,6 +218,65 @@ public sealed partial class DesktopViewModelTests
         window.Close();
     });
 
+    [Fact]
+    public Task FullWindow_TimelineSearchFiltersWhileTyping() => RunInHeadlessSession(async () =>
+    {
+        var repository = new InMemoryEventRepository();
+        var clock = new SystemClock();
+        var timestamp = ((IClock)clock).Now();
+        repository.Events.Add(new ActivityEvent(
+            "db",
+            timestamp,
+            SourceKind.WindowActivity,
+            "Rider",
+            "数据库迁移 repository 层",
+            extractedText: "数据库迁移 单元测试"));
+        repository.Events.Add(new ActivityEvent(
+            "chat",
+            OccurredTimestamp.FromInstant(timestamp.OccurredAtUtc.AddSeconds(1), TimeZoneInfo.Local),
+            SourceKind.WindowActivity,
+            "Slack",
+            "团队同步",
+            extractedText: "讨论发布计划"));
+
+        var timeline = new TimelineViewModel(new TimelineUseCase(repository, new FakeMediaStore(), clock));
+        await timeline.InitializeAsync();
+        Assert.Equal(2, timeline.Events.Count);
+
+        var diagnostics = new DiagnosticsUseCase(
+            new FakeCapabilityProvider(),
+            new FakeMaintenanceService(),
+            new FakeCaptureCoordinator(),
+            new FakeReportJobQueue());
+        using var shell = new ShellViewModel(
+            timeline,
+            new CaptureControlViewModel(new CaptureControlUseCase(new FakeCaptureCoordinator(), new FakeAutoStartService())),
+            new DiagnosticsViewModel(diagnostics),
+            new ReportsViewModel(
+                new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+                TempArtifactDirectory.CreatePath("timeline-search")),
+            voice: null,
+            voiceNavigation: null,
+            search: null);
+        var window = new MainWindow { DataContext = shell };
+        window.Show();
+        await shell.InitializeAsync();
+        await WaitUntilAsync(() => HasTextBox(window, "搜索应用、标题或正文"));
+
+        // Typing filters after the debounce; the box is labelled as a search field, so no extra
+        // Refresh click should be needed. Before this fix the text was only applied on F5.
+        var searchBox = TextBoxByName(window, "搜索应用、标题或正文");
+        searchBox.Focus();
+        window.KeyTextInput("数据库");
+        await WaitUntilAsync(() => timeline.Events.Count == 1 &&
+                                     timeline.Events[0].Title.Contains("数据库", StringComparison.Ordinal));
+
+        searchBox.SelectAll();
+        window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, "\b");
+        await WaitUntilAsync(() => timeline.Events.Count == 2);
+        window.Close();
+    });
+
     private static Control ZoomOverlay(Window window) =>
         window.GetVisualDescendants()
             .OfType<Control>()

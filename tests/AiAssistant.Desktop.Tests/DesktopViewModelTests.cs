@@ -283,6 +283,16 @@ public sealed partial class DesktopViewModelTests
                 matches = matches.Where(item => item.Source == source);
             }
 
+            if (!string.IsNullOrWhiteSpace(query.SearchKeyword))
+            {
+                var keyword = query.SearchKeyword.Trim();
+                matches = matches.Where(item =>
+                    item.AppName.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    item.WindowTitle.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    (item.Summary ?? item.ExtractedText ?? string.Empty)
+                        .Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            }
+
             if (query.Before is { } cursor)
             {
                 matches = matches.Where(item =>

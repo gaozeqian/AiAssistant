@@ -24,6 +24,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _queryCts;
     private CancellationTokenSource? _loadMoreCts;
     private CancellationTokenSource? _mediaCts;
+    private CancellationTokenSource? _searchFilterCts;
     private TimelineDateItem? _selectedDate;
     private TimelineEventItem? _selectedEvent;
     private Bitmap? _previewImage;
@@ -38,6 +39,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private bool _hasMore;
     private bool _suppressDateSelection;
     private bool _suppressFilterReload;
+    private bool _suppressSearchReload;
     private bool _isMutating;
     private bool _isDeleteArmed;
     private bool _isExcludeArmed;
@@ -399,7 +401,39 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     public string SearchText
     {
         get => _searchText;
-        set => SetProperty(ref _searchText, value);
+        set
+        {
+            if (!SetProperty(ref _searchText, value) || _suppressSearchReload || _disposed)
+            {
+                return;
+            }
+
+            // The box is labelled as a search field, so typing must filter the list. A short
+            // debounce turns a burst of keystrokes into one query instead of one query each.
+            ResetCancellation(ref _searchFilterCts);
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+            _searchFilterCts = cts;
+            _ = ApplySearchDebouncedAsync(cts.Token);
+        }
+    }
+
+    private async Task ApplySearchDebouncedAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
+            ct.ThrowIfCancellationRequested();
+            await LoadEventsAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer keystroke or navigation superseded this query.
+        }
+        catch (Exception ex) when (ex is AiAssistantDomainException or IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "搜索失败，请稍后重试。";
+            StatusMessage = "读取失败";
+        }
     }
 
     public string StatusMessage
@@ -512,7 +546,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         _suppressDateSelection = true;
         SelectedDate = target;
         _suppressDateSelection = false;
-        SearchText = string.Empty;
+        ResetSearchText();
         _suppressFilterReload = true;
         SelectedAppFilter = AppFilterOption.All;
         SelectedSourceFilter = SourceFilterOption.All;
@@ -569,7 +603,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         _suppressDateSelection = true;
         SelectedDate = target;
         _suppressDateSelection = false;
-        SearchText = string.Empty;
+        ResetSearchText();
         _suppressFilterReload = true;
         try
         {
@@ -636,6 +670,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         ResetCancellation(ref _queryCts);
         ResetCancellation(ref _loadMoreCts);
         ResetCancellation(ref _mediaCts);
+        ResetCancellation(ref _searchFilterCts);
         _progressPulse.Dispose();
         PreviewImage = null;
         _disposeCts.Cancel();
@@ -1456,6 +1491,20 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             {
                 IsPreviewLoading = false;
             }
+        }
+    }
+
+    /// <summary>Clears the box for date/event navigation without scheduling a redundant query.</summary>
+    private void ResetSearchText()
+    {
+        _suppressSearchReload = true;
+        try
+        {
+            SearchText = string.Empty;
+        }
+        finally
+        {
+            _suppressSearchReload = false;
         }
     }
 
