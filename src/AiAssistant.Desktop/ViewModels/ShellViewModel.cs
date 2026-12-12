@@ -17,8 +17,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private readonly IUserPreferencesAdmin? _preferences;
     // 必须写全 Avalonia.Application：本文件同时 using AiAssistant.Application.Ports，短名会被解析成那个命名空间。
     private readonly IPlatformSettings? _platformSettings = Avalonia.Application.Current?.PlatformSettings;
+    private readonly Func<bool>? _isCaptureStarted;
     private int _selectedWorkspaceIndex;
-    private string _captureStatus = "本机加密存储";
     private readonly VoiceNavigationHub? _voiceNavigation;
     private readonly ShellNavigationHub _navigationHub;
     private bool _trayNoticeVisible;
@@ -40,9 +40,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         MeetingsViewModel? meetings = null,
         SettingsViewModel? settings = null,
         ShellNavigationHub? navigationHub = null,
-        string? dataDirectory = null)
+        string? dataDirectory = null,
+        Func<bool>? isCaptureStarted = null)
     {
         _preferences = preferences;
+        _isCaptureStarted = isCaptureStarted;
         Onboarding = onboarding;
         Settings = settings ?? new SettingsViewModel();
         Timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
@@ -114,12 +116,13 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Onboarding.CloseRequested += OnOnboardingClosed;
             Onboarding.StateChanged += OnOnboardingStateChanged;
             Onboarding.RestartRequested += OnOnboardingRestartRequested;
+            Onboarding.PropertyChanged += OnOnboardingPropertyChanged;
             _isOnboardingVisible = Onboarding.ShouldShow;
         }
 
         Settings.OnboardingRequested += OnOnboardingRequested;
+        Settings.ProjectsChanged += OnProjectsChanged;
         Timeline.SetModelSetupState(NeedsModelSetup);
-        CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
             _voiceNavigation.TimelineRequested += OnTimelineRequested;
@@ -446,11 +449,18 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string CaptureStatus
-    {
-        get => _captureStatus;
-        private set => SetProperty(ref _captureStatus, value);
-    }
+    /// <summary>
+    /// Honest capture state for the status bar. First-run onboarding deliberately defers capture
+    /// until privacy is accepted or the wizard is skipped, so claiming "capturing" while nothing
+    /// is recorded (and the wizard itself says capture starts later) would be a privacy lie.
+    /// </summary>
+    public string CaptureStatus =>
+        _isCaptureStarted?.Invoke() == false
+            ? "采集尚未开始 · 完成首启设置后开始"
+            : Capture.CaptureStateText;
+
+    /// <summary>Green status dot only while capture is actually running (not deferred, not paused).</summary>
+    public bool IsCaptureRunning => _isCaptureStarted?.Invoke() != false && !Capture.IsPaused;
 
     /// <summary>
     /// Always-visible data-boundary badge: paused, local-only, intranet, or public with or without
@@ -716,6 +726,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         SettingsWindow.RestartRequested -= OnRestartRequested;
         Settings.RestartRequested -= OnRestartBoundSettingSaved;
         Settings.OnboardingRequested -= OnOnboardingRequested;
+        Settings.ProjectsChanged -= OnProjectsChanged;
         Diagnostics.PropertyChanged -= OnDiagnosticsPropertyChanged;
         Diagnostics.VoicePageRequested -= OnVoicePageRequested;
         if (Voice is not null)
@@ -734,6 +745,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Onboarding.CloseRequested -= OnOnboardingClosed;
             Onboarding.StateChanged -= OnOnboardingStateChanged;
             Onboarding.RestartRequested -= OnOnboardingRestartRequested;
+            Onboarding.PropertyChanged -= OnOnboardingPropertyChanged;
         }
 
         Timeline.Dispose();
@@ -747,9 +759,22 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void OnCaptureStateChanged(object? sender, EventArgs e)
     {
-        CaptureStatus = Capture.CaptureStateText;
+        OnPropertyChanged(nameof(CaptureStatus));
+        OnPropertyChanged(nameof(IsCaptureRunning));
         OnPropertyChanged(nameof(DataBoundaryStatus));
         OnPropertyChanged(nameof(TrayStatusText));
+    }
+
+    private void OnOnboardingPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // The privacy step starts capture before advancing to the done step; the status bar must
+        // flip from "not started" to "capturing" at that exact moment.
+        if (e.PropertyName is nameof(OnboardingViewModel.CurrentStepIndex) or nameof(OnboardingViewModel.State))
+        {
+            OnPropertyChanged(nameof(CaptureStatus));
+            OnPropertyChanged(nameof(IsCaptureRunning));
+            OnPropertyChanged(nameof(TrayStatusText));
+        }
     }
 
     private void OnReportJobsChanged(object? sender, EventArgs e) =>
@@ -779,11 +804,17 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private void OnOnboardingStateChanged(object? sender, EventArgs e) =>
         OnPropertyChanged(nameof(ShowOnboardingHint));
 
+    private void OnProjectsChanged(object? sender, EventArgs e) =>
+        _ = Timeline.RefreshProjectsAsync();
+
     private void OnOnboardingRestartRequested(object? sender, EventArgs e) => OnRestartRequested();
 
     private void OnOnboardingClosed(object? sender, OnboardingClosedEventArgs e)
     {
         IsOnboardingVisible = false;
+        OnPropertyChanged(nameof(CaptureStatus));
+        OnPropertyChanged(nameof(IsCaptureRunning));
+        OnPropertyChanged(nameof(TrayStatusText));
         if (e.OpenReports)
         {
             ShowReports();

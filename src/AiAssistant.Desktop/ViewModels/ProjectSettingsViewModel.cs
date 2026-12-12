@@ -72,6 +72,12 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         new(ProjectRuleMatch.Glob, "通配符")
     ];
 
+    /// <summary>
+    /// Raised after a project is created, updated or deleted. The timeline's assignment dropdown
+    /// lives in another view model and must follow the repository without an app restart.
+    /// </summary>
+    public event EventHandler? ProjectsChanged;
+
     public IAsyncRelayCommand RefreshCommand { get; }
 
     public IAsyncRelayCommand AddProjectCommand { get; }
@@ -498,6 +504,7 @@ public sealed class ProjectSettingsViewModel : ObservableObject
             await RefreshAfterActionAsync("项目已创建。");
             SelectedProject = Projects.FirstOrDefault(item =>
                 string.Equals(item.Name, createdName, StringComparison.OrdinalIgnoreCase)) ?? SelectedProject;
+            ProjectsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
         {
@@ -526,6 +533,10 @@ public sealed class ProjectSettingsViewModel : ObservableObject
                 ProjectArchived,
                 CancellationToken.None);
             await RefreshAfterActionAsync(updated ? "项目已保存。" : "项目不存在，未保存。");
+            if (updated)
+            {
+                ProjectsChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
         {
@@ -550,6 +561,10 @@ public sealed class ProjectSettingsViewModel : ObservableObject
             var deleted = await _repository.DeleteProjectAsync(SelectedProject.Id, CancellationToken.None);
             SelectedProject = null;
             await RefreshAfterActionAsync(deleted ? "项目及其规则已删除。" : "项目不存在。");
+            if (deleted)
+            {
+                ProjectsChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {

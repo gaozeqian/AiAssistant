@@ -132,6 +132,48 @@ public sealed partial class DesktopViewModelTests
         Assert.True(ByAutomationName<Button>(window, "打开设置")!.IsEffectivelyVisible);
         Assert.True(ByAutomationName<Button>(window, "打开本地诊断")!.IsEffectivelyVisible);
         Assert.True(ByAutomationName<Button>(window, "暂停或恢复采集")!.IsEffectivelyVisible);
+
+        // The sidebar collapses at this width, but the data boundary is a privacy guarantee and
+        // must stay visible rather than disappear with the labels.
+        Assert.True(shell.IsSidebarCollapsed);
+        var boundary = ByAutomationName<TextBlock>(window, "数据边界状态");
+        Assert.True(boundary!.IsEffectivelyVisible);
+        Assert.Contains("数据边界", boundary.Text ?? string.Empty, StringComparison.Ordinal);
+        window.Close();
+    });
+
+    [Fact]
+    public Task E2E_MinimumHeightKeepsEvidenceListUsableWhileAnswerIsShown() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var timestamp = ((IClock)clock).Now();
+        var evidence = new EvidenceReference(
+            "E1", "cited", timestamp.LocalDate, timestamp.OccurredAtUtc, "TestApp", "Synthetic test event",
+            "结构化证据摘录", false, "keyword+vector", 0.5);
+        using var shell = CreateFullShell(
+            evidenceSearch: new FakeEvidenceSearch(evidence),
+            answerer: new LongAnswerer(evidence));
+        var window = new MainWindow { DataContext = shell, Width = 860, Height = 660 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
+        shell.Search!.Query = "迁移";
+        await shell.Search.SearchCommand.ExecuteAsync(null);
+        await shell.Search.AskCommand.ExecuteAsync(null);
+        await WaitUntilAsync(() => shell.Search.HasAnswer);
+        Dispatcher.UIThread.RunJobs();
+
+        var searchView = window.GetVisualDescendants().OfType<Views.Workspaces.SearchView>().Single();
+        var evidenceItems = searchView.GetVisualDescendants().OfType<ItemsControl>()
+            .Single(control => ReferenceEquals(control.ItemsSource, shell.Search.Evidence));
+        var evidenceScroll = evidenceItems.GetVisualAncestors().OfType<ScrollViewer>().First();
+        Assert.True(
+            evidenceScroll.Bounds.Height >= 100,
+            $"最小窗口下证据列表只剩 {evidenceScroll.Bounds.Height:F0}px，无法阅读");
+        var header = searchView.GetVisualDescendants().OfType<TextBlock>()
+            .First(block => block.Text == shell.Search.Evidence[0].Header);
+        Assert.True(header.IsEffectivelyVisible);
+        Assert.True(header.Bounds.Height > 0);
         window.Close();
     });
 
@@ -479,7 +521,7 @@ public sealed partial class DesktopViewModelTests
     {
         var clock = new SystemClock();
         var coordinator = new FakeCaptureCoordinator();
-        var (onboarding, preferences, _) = CreateOnboarding(OnboardingState.NotStarted);
+        var (onboarding, preferences, captureStarted) = CreateOnboarding(OnboardingState.NotStarted);
         using var shell = new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(new InMemoryEventRepository(), new FakeMediaStore(), clock)),
             new CaptureControlViewModel(new CaptureControlUseCase(coordinator, new FakeAutoStartService())),
@@ -489,10 +531,18 @@ public sealed partial class DesktopViewModelTests
                 new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
                 TempArtifactDirectory.CreatePath("e2e-onboarding")),
             preferences: preferences,
-            onboarding: onboarding);
+            onboarding: onboarding,
+            isCaptureStarted: () => captureStarted[0]);
         var window = new MainWindow { DataContext = shell, Width = 860, Height = 660 };
         window.Show();
         await shell.InitializeAsync();
+
+        // The status bar must not claim capture before the privacy step starts it: the wizard
+        // itself tells the user capture begins only after setup.
+        Assert.False(captureStarted[0]);
+        Assert.False(shell.IsCaptureRunning);
+        Assert.Contains("采集尚未开始", shell.CaptureStatus, StringComparison.Ordinal);
+        Assert.DoesNotContain("正在本机采集", shell.CaptureStatus, StringComparison.Ordinal);
 
         var wizard = Assert.IsType<Grid>(ByAutomationName<Control>(window, "首启设置向导"));
         await WaitUntilAsync(() => shell.IsOnboardingVisible && FocusIsInside(window, wizard));
@@ -504,12 +554,17 @@ public sealed partial class DesktopViewModelTests
 
         ClickControl(window, "跳过首启设置");
         await WaitUntilAsync(() => !shell.IsOnboardingVisible);
+        Assert.True(captureStarted[0]);
+        Assert.True(shell.IsCaptureRunning);
+        Assert.Equal("正在本机采集", shell.CaptureStatus);
         Assert.True(shell.ShowOnboardingHint);
         Assert.True(ByAutomationName<Border>(window, "首启设置未完成")!.IsEffectivelyVisible);
 
         ClickControl(window, "继续首启设置");
         await WaitUntilAsync(() => shell.IsOnboardingVisible && FocusIsInside(window, wizard));
         Assert.False(ByAutomationName<Border>(window, "首启设置未完成")!.IsEffectivelyVisible);
+        // Reopening the wizard in a running session must not withdraw the truthful capture claim.
+        Assert.Equal("正在本机采集", shell.CaptureStatus);
         window.Close();
     });
 
@@ -894,7 +949,8 @@ public sealed partial class DesktopViewModelTests
         IModelConfigurationAdmin? modelConfiguration = null,
         IReportJobQueue? jobQueue = null,
         ILocalMcpControl? mcp = null,
-        ReportsViewModel? reports = null)
+        ReportsViewModel? reports = null,
+        IEvidenceQuestionAnswerer? answerer = null)
     {
         var clock = new SystemClock();
         var coordinator = new FakeCaptureCoordinator();
@@ -952,7 +1008,7 @@ public sealed partial class DesktopViewModelTests
             voice: new VoiceControlViewModel(
                 new FakeVoiceSession(), voiceLog, new FakeCommandAudioPlayer(), preferences),
             search: new SearchViewModel(
-                new EvidenceSearchUseCase(options.EvidenceSearch, new FakeAnswerer(), clock),
+                new EvidenceSearchUseCase(options.EvidenceSearch, answerer ?? new FakeAnswerer(), clock),
                 TempArtifactDirectory.CreatePath("e2e-shell-search"),
                 clock),
             data: new DataManagementViewModel(
@@ -974,6 +1030,24 @@ public sealed partial class DesktopViewModelTests
         return new EvidenceReference(
             "E1", "cited", now.LocalDate, now.OccurredAtUtc, "TestApp", "Synthetic test event",
             "结构化证据摘录", false, "keyword+vector", 0.5);
+    }
+
+    private sealed class LongAnswerer(EvidenceReference evidence) : IEvidenceQuestionAnswerer
+    {
+        public Task<EvidenceQaAnswer> AnswerAsync(
+            string question,
+            DateOnly fromDate,
+            DateOnly toDate,
+            CancellationToken ct) =>
+            Task.FromResult(new EvidenceQaAnswer(
+                question,
+                string.Join('\n', Enumerable.Repeat("这是一段较长的本地证据回答，用于验证最小窗口下证据列表仍有可用的可视高度。", 12)),
+                [evidence],
+                [evidence.EvidenceId],
+                "fake",
+                ModelEndpointTier.LocalOffline,
+                false,
+                null));
     }
 
     /// <summary>Completed jobs plus a counter, so a test can tell whether a refresh really ran.</summary>

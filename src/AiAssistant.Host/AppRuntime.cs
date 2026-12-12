@@ -82,6 +82,12 @@ public sealed class AppRuntime : IAsyncDisposable
     /// </summary>
     public bool IsOnboardingPending { get; private init; }
 
+    /// <summary>
+    /// Whether the capture pipeline has actually been started. First-run onboarding defers it, and
+    /// the shell must not claim "capturing" before this flips.
+    /// </summary>
+    public bool IsCaptureStarted => _captureStarted;
+
     /// <summary>Socket the running GUI listens on so a second launch can show its hidden window.</summary>
     public string InstanceSocketPath => Path.Combine(_dataDirectory, "instance.sock");
 
@@ -908,7 +914,8 @@ public sealed class AppRuntime : IAsyncDisposable
             meetings,
             settings,
             navigation,
-            dataDirectory: _dataDirectory);
+            dataDirectory: _dataDirectory,
+            isCaptureStarted: () => IsCaptureStarted);
     }
 
     public async ValueTask DisposeAsync()

@@ -109,7 +109,7 @@
                   </StackPanel>
 
                   <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding CanSummarize}">
-                    <Button Classes="primary" Content="生成摘要" Command="{Binding GenerateSummaryCommand}"
+                    <Button Classes="primary" Content="{Binding SummaryButtonText}" Command="{Binding GenerateSummaryCommand}"
                             HorizontalAlignment="Left"
                             automation:AutomationProperties.Name="生成会议摘要" />
                     <ProgressBar Minimum="0" Maximum="100" IsIndeterminate="True" IsVisible="{Binding IsSummarizing}" />

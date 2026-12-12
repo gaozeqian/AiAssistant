@@ -110,8 +110,10 @@
         </Grid>
 
         <!-- 回答面板：主阅读区宽度，超长时自己滚动，不再挤压 360px 侧栏。 -->
+        <!-- 回答面板与证据列表分享右栏高度：360 的上限在最小窗口（660）会把证据列表压到
+             不足一行。240 仍保留独立滚动，同时给证据列表留下可用的可视高度。 -->
         <Border Grid.Row="2" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
-                Padding="{DynamicResource SpaceMd}" Margin="0,12,0,0" MaxHeight="360"
+                Padding="{DynamicResource SpaceMd}" Margin="0,12,0,0" MaxHeight="240"
                 automation:AutomationProperties.Name="回答面板">
           <DockPanel>
             <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">

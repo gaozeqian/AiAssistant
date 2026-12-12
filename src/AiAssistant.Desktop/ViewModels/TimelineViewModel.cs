@@ -850,6 +850,12 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Reloads the assignment options after the project editor changes the repository. Without
+    /// this, a project created in settings stayed invisible here until the next app restart.
+    /// </summary>
+    public Task RefreshProjectsAsync() => LoadProjectOptionsAsync();
+
     private async Task LoadProjectOptionsAsync()
     {
         if (_projectCorrection is null)
@@ -859,11 +865,20 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
         try
         {
+            var selectedId = SelectedProject?.Id;
             var projects = await _projectCorrection.ListProjectsAsync(_disposeCts.Token);
             ProjectOptions.Clear();
             foreach (var project in projects.Where(project => !project.Archived))
             {
                 ProjectOptions.Add(project);
+            }
+
+            SelectedProject = selectedId is null
+                ? null
+                : ProjectOptions.FirstOrDefault(project => project.Id == selectedId);
+            if (SelectedEvent is not null)
+            {
+                await RefreshSelectedProjectAsync(SelectedEvent);
             }
 
             if (ProjectOptions.Count == 0)

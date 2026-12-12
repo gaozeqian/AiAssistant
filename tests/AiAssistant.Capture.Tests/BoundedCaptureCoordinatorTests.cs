@@ -93,6 +93,37 @@ public sealed class BoundedCaptureCoordinatorTests
     }
 
     [Fact]
+    public async Task ControlCommandsBeforeStart_CompleteInlineAndApplyState()
+    {
+        // First-run onboarding defers capture while the tray menu and settings stay reachable.
+        // A pause/resume or blacklist save must never wait for an acknowledgement that cannot
+        // arrive (no consumer loop is running yet), otherwise the calling UI command hangs.
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero));
+        await using var coordinator = new BoundedCaptureCoordinator(
+            [],
+            new FakeTextExtractor(),
+            new InMemoryEventRepository(),
+            new PrivacyBlacklistPolicy(),
+            clock,
+            new CapturePipelineOptions(),
+            NullLogger<BoundedCaptureCoordinator>.Instance);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+
+        await coordinator.PauseAsync("paused before capture started", timeout.Token);
+        Assert.True(coordinator.IsPaused);
+
+        await coordinator.SetBlacklistedPatternsAsync(["E2E-Before-Start"], timeout.Token);
+        Assert.Contains("E2E-Before-Start", coordinator.BlacklistedPatterns);
+
+        await coordinator.SetSessionPausedAppsAsync(["BeforeStartApp"], timeout.Token);
+        Assert.Contains("BeforeStartApp", coordinator.SessionPausedApps);
+
+        await coordinator.ResumeAsync(timeout.Token);
+        Assert.False(coordinator.IsPaused);
+    }
+
+    [Fact]
     public async Task PauseBlacklistAndDuplicateCoalescing_ObeyPrivacyAndNoBackfillRules()
     {
         var clock = new FakeClock(new DateTimeOffset(2026, 11, 20, 1, 0, 0, TimeSpan.Zero));

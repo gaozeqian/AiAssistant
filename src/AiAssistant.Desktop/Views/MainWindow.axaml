@@ -195,7 +195,10 @@
       <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="{DynamicResource SpacingMd}" Margin="12,0">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource SpacingXs}"
                     VerticalAlignment="Center">
-          <Ellipse Width="7" Height="7" Fill="{DynamicResource SuccessForegroundBrush}" />
+          <Ellipse Width="7" Height="7" Fill="{DynamicResource SuccessForegroundBrush}"
+                   IsVisible="{Binding IsCaptureRunning}" />
+          <Ellipse Width="7" Height="7" Fill="{DynamicResource MutedBrush}"
+                   IsVisible="{Binding !IsCaptureRunning}" />
           <TextBlock Text="{Binding CaptureStatus}" FontSize="{DynamicResource FontSizeCaption}"
                      VerticalAlignment="Center" Classes="liveStatus"
                      automation:AutomationProperties.Name="采集状态" />
@@ -203,8 +206,7 @@
                   Content="{Binding Capture.PauseButtonText}"
                   automation:AutomationProperties.Name="暂停或恢复采集" />
         </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                    IsVisible="{Binding !IsSidebarCollapsed}">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
           <Path Classes="icon small muted" Data="{StaticResource IconShield}" />
           <TextBlock Text="{Binding DataBoundaryStatus}" FontSize="{DynamicResource FontSizeCaption}"
                      Foreground="{DynamicResource TextPrimaryBrush}"

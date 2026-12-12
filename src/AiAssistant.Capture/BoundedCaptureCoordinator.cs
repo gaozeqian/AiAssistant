@@ -56,6 +56,7 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private Task? _consumerTask;
 
     private volatile bool _isPaused;
+    private volatile bool _started;
     private DateTimeOffset _resumeCutoffUtc = DateTimeOffset.MinValue;
 
     private long _persistedEvents;
@@ -64,7 +65,6 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     private long _droppedBySessionPause;
     private long _droppedByOverload;
     private long _controlCommandsProcessed;
-    private bool _started;
 
     public BoundedCaptureCoordinator(
         IEnumerable<ICaptureSource> sources,
@@ -172,6 +172,14 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     public async Task PauseAsync(string reason, CancellationToken ct)
     {
         _isPaused = true; // Immediate atomic gate at ingress
+        if (!_started)
+        {
+            // Capture can be deferred (first-run onboarding) while tray/settings commands stay
+            // reachable. There is no consumer to acknowledge, so the ingress gate is the whole
+            // effect; waiting for an ack would hang the UI forever.
+            return;
+        }
+
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.Pause, reason, null, tcs), ct);
         await tcs.Task.WaitAsync(ct);
@@ -179,6 +187,14 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
 
     public async Task ResumeAsync(CancellationToken ct)
     {
+        if (!_started)
+        {
+            // Mirror the pause semantics: resume before the consumer exists only flips the gate.
+            _resumeCutoffUtc = _clock.UtcNow;
+            _isPaused = false;
+            return;
+        }
+
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.Resume, null, null, tcs), ct);
         await tcs.Task.WaitAsync(ct);
@@ -187,6 +203,14 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     public async Task SetBlacklistedPatternsAsync(IReadOnlyList<string> patterns, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(patterns);
+        if (!_started)
+        {
+            // No frame can be in flight before StartAsync, so the policy update is safe inline.
+            _blacklistPolicy.UpdateCustomPatterns(patterns);
+            NotifyMetrics();
+            return;
+        }
+
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await _controlChannel.Writer.WriteAsync(new ControlCommand(ControlCommandKind.UpdateBlacklist, null, patterns, tcs), ct);
         await tcs.Task.WaitAsync(ct);
@@ -195,6 +219,13 @@ public sealed class BoundedCaptureCoordinator : ICaptureCoordinator
     public async Task SetSessionPausedAppsAsync(IReadOnlyList<string> appNames, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(appNames);
+        if (!_started)
+        {
+            _blacklistPolicy.UpdateSessionPausedApps(appNames);
+            NotifyMetrics();
+            return;
+        }
+
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await _controlChannel.Writer.WriteAsync(
             new ControlCommand(ControlCommandKind.UpdateSessionPause, null, null, tcs, appNames),

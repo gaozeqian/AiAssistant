@@ -96,8 +96,17 @@ public sealed class MeetingsViewModel : ObservableObject, IDisposable
     public bool HasSummary
     {
         get => _hasSummary;
-        private set => SetProperty(ref _hasSummary, value);
+        private set
+        {
+            if (SetProperty(ref _hasSummary, value))
+            {
+                OnPropertyChanged(nameof(SummaryButtonText));
+            }
+        }
     }
+
+    /// <summary>After a summary exists the same button regenerates rather than creating one.</summary>
+    public string SummaryButtonText => HasSummary ? "重新生成摘要" : "生成摘要";
 
     public bool IsSummaryDegraded
     {

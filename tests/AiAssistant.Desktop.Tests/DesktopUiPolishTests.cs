@@ -514,6 +514,69 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task Reports_WeeklyInsightDetailWrapsInsteadOfClipping() => RunInHeadlessSession(async () =>
+    {
+        var clock = new SystemClock();
+        var date = DateOnly.FromDateTime(DateTime.Today);
+        var (weekStart, weekEnd) = RangeReportUseCase.WeekContaining(date);
+        const string detail = "Rider → Chrome 共 7 次，是本期最大的上下文切换；可合并同类任务或延后消息处理。";
+        var insight = new WeeklyInsight("switch", "减少最大切换", detail, date, "Rider", EvidenceCount: 7);
+        var rangeReport = new RangeReport(
+            weekStart,
+            weekEnd,
+            "# 周报\n\n## 周度洞察\n- **减少最大切换**：Rider → Chrome",
+            "{}",
+            [],
+            "fake",
+            false,
+            null,
+            null,
+            [insight]);
+        var repository = new FakeWeeklyRepository();
+        await repository.AppendAsync(
+            weekStart,
+            weekEnd,
+            rangeReport.Markdown,
+            JsonSerializer.Serialize(rangeReport),
+            "fake",
+            ReportTriggerSource.Manual,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+        var range = new RangeReportUseCase(new FakeRangeReportService(), clock);
+        var weekly = new WeeklyReportUseCase(range, repository, clock);
+        using var reports = new ReportsViewModel(
+            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
+            TempArtifactDirectory.CreatePath("reports-insight-wrap"),
+            clock,
+            range: range,
+            weekly: weekly);
+        await reports.InitializeAsync();
+        reports.ShowWeeklyCommand.Execute(null);
+
+        using var shell = CreateFullShell(reports: reports);
+        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        window.Show();
+        await shell.InitializeAsync();
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(block => block.Text == detail));
+
+        var text = window.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == detail);
+        Assert.True(
+            text.DesiredSize.Width <= text.Bounds.Width + 1,
+            $"洞察正文被裁剪：需要 {text.DesiredSize.Width:F0}px，实际 {text.Bounds.Width:F0}px");
+
+        // Full-width detail row: the text must stay inside the card, not slide under the button.
+        var card = text.GetVisualAncestors().OfType<Border>().First();
+        var textRight = text.TranslatePoint(new Point(text.Bounds.Width, 0), window)!.Value.X;
+        var cardRight = card.TranslatePoint(new Point(card.Bounds.Width, 0), window)!.Value.X;
+        Assert.True(
+            textRight <= cardRight + 0.5,
+            $"洞察正文超出卡片：正文右缘 {textRight:F0}px，卡片右缘 {cardRight:F0}px");
+        window.Close();
+    });
+
+    [Fact]
     public Task Reports_CategoryOverridesParseAndPersist() => RunInHeadlessSession(async () =>
     {
         var clock = new SystemClock();

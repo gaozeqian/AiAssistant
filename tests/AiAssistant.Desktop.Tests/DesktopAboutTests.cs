@@ -44,6 +44,36 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public void About_DiagnosticsSummaryFollowsLiveRefresh()
+    {
+        var about = new AboutViewModel(
+            "v1.2.3",
+            "data",
+            "正常 · 723 条事件",
+            hasLicense: false,
+            new RelayCommand(() => { }),
+            new RelayCommand(() => { }),
+            new RelayCommand(() => { }));
+        var raised = 0;
+        about.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AboutViewModel.DiagnosticsSummary))
+            {
+                raised++;
+            }
+        };
+
+        about.UpdateDiagnosticsSummary("正常 · 625 条事件");
+
+        Assert.Equal("正常 · 625 条事件", about.DiagnosticsSummary);
+        Assert.Equal(1, raised);
+
+        // An unchanged snapshot must not churn the UI.
+        about.UpdateDiagnosticsSummary("正常 · 625 条事件");
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
     public Task AboutDialog_ShowsVersionDataDirectoryAndLicense() => RunInHeadlessSession(async () =>
     {
         var about = new AboutViewModel(

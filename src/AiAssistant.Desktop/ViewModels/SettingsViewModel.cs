@@ -48,6 +48,7 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent, connectionTester);
         ModelAdvisor = new LocalModelAdvisorViewModel(localModelAdvisor, ModelConfig);
         Projects = new ProjectSettingsViewModel(projectRepository);
+        Projects.ProjectsChanged += (_, _) => ProjectsChanged?.Invoke(this, EventArgs.Empty);
         _ = Projects.InitializeAsync();
         Calendar = new CalendarSettingsViewModel(userPreferences, calendarSync, calendarCredentials);
         _ = Calendar.InitializeAsync();
@@ -125,6 +126,9 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
 
     /// <summary>Raised when the user wants to see the first-run wizard again.</summary>
     public event EventHandler? OnboardingRequested;
+
+    /// <summary>Bubbled from the project editor so the timeline can reload its assignment options.</summary>
+    public event EventHandler? ProjectsChanged;
 
     public IRelayCommand ReopenOnboardingCommand { get; }
 

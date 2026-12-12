@@ -27,15 +27,17 @@
           <DataTemplate x:DataType="vm:WeeklyInsightItem">
             <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
                     Padding="{DynamicResource SpaceMd}" Margin="0,2">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
-                <StackPanel Spacing="{DynamicResource SpacingXs}">
-                  <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-                </StackPanel>
-                <Button Grid.Column="1" Classes="secondary" Content="查看时间线"
-                        Command="{Binding OpenCommand}" CommandParameter="{Binding}"
-                        VerticalAlignment="Center"
-                        automation:AutomationProperties.Name="查看洞察对应时间线" />
+              <!-- 标题与操作同一行，正文独占整行：同一行放正文+按钮时，长句在真实渲染里会被
+                   按钮压住尾部（只剩一行且不换行）；独占一行后任何宽度都能完整折行。 -->
+              <Grid RowDefinitions="Auto,Auto" RowSpacing="{DynamicResource SpacingXs}">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                  <TextBlock Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="secondary" Content="查看时间线"
+                          Command="{Binding OpenCommand}" CommandParameter="{Binding}"
+                          automation:AutomationProperties.Name="查看洞察对应时间线" />
+                </Grid>
+                <TextBlock Grid.Row="1" Text="{Binding Detail}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource MutedBrush}" />
               </Grid>
             </Border>
           </DataTemplate>

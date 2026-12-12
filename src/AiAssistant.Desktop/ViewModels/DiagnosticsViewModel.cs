@@ -77,7 +77,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         CopySummaryCommand = new AsyncRelayCommand(CopySummaryAsync);
-        GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync);
+        GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync, () => !IsLoading);
         ExportPreviewCommand = new AsyncRelayCommand(ExportPreviewAsync);
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
         OpenSettingsCommand = new RelayCommand(() => Navigation?.RequestSettings(SettingsCategory.Model));
@@ -373,6 +373,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isLoading, value))
             {
                 OnPropertyChanged(nameof(CanExportPreview));
+                GeneratePreviewCommand.NotifyCanExecuteChanged();
                 _progressPulse.SetBusy(value);
             }
         }
@@ -694,6 +695,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     {
         if (IsLoading)
         {
+            ExportStatusText = "正在刷新诊断，请稍后再生成预览。";
             return;
         }
 

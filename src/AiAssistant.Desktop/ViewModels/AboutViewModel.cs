@@ -32,7 +32,22 @@ public sealed class AboutViewModel : ObservableObject
 
     public bool HasDataDirectory => DataDirectory != "未接入数据目录";
 
-    public string DiagnosticsSummary { get; }
+    /// <summary>
+    /// Snapshot shown while the about box is open. Diagnostics refresh asynchronously after it
+    /// opens, so this follows the shared snapshot instead of freezing at whatever was last read.
+    /// </summary>
+    public string DiagnosticsSummary { get; private set; }
+
+    public void UpdateDiagnosticsSummary(string summary)
+    {
+        if (string.Equals(DiagnosticsSummary, summary, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        DiagnosticsSummary = summary;
+        OnPropertyChanged(nameof(DiagnosticsSummary));
+    }
 
     public bool HasLicense { get; }
 

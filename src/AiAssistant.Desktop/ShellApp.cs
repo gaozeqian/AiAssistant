@@ -432,6 +432,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         {
             _diagnosticsWindow.Show(owner);
         }
+
+        // A diagnostics window opened after a data deletion or a background job must not show the
+        // snapshot taken at startup. Refresh on every open; the label keeps the read time visible.
+        _ = _shell.Diagnostics.RefreshCommand.ExecuteAsync(null);
     }
 
     /// <summary>
@@ -522,6 +526,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         if (_aboutWindow is { } existing)
         {
             existing.Activate();
+            _ = _shell?.Diagnostics.RefreshCommand.ExecuteAsync(null);
             return;
         }
 
@@ -536,11 +541,10 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         }
 
         var licensePath = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.md");
-        var summary = shell.Diagnostics.DatabaseText;
         var about = new AboutViewModel(
             AppVersion.Display,
             shell.GeneralSettings.DataDirectory,
-            summary,
+            shell.Diagnostics.DatabaseText,
             File.Exists(licensePath),
             shell.GeneralSettings.OpenDataDirectoryCommand,
             new RelayCommand(() =>
@@ -549,13 +553,28 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 OpenDiagnostics();
             }),
             new RelayCommand(() => OpenPath(licensePath)));
+
+        void OnDiagnosticsChanged(object? _, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(DiagnosticsViewModel.DatabaseText))
+            {
+                about.UpdateDiagnosticsSummary(shell.Diagnostics.DatabaseText);
+            }
+        }
+
+        shell.Diagnostics.PropertyChanged += OnDiagnosticsChanged;
         _aboutWindow = new AboutDialogWindow
         {
             DataContext = about,
             Icon = owner.Icon,
         };
-        _aboutWindow.Closed += (_, _) => _aboutWindow = null;
+        _aboutWindow.Closed += (_, _) =>
+        {
+            shell.Diagnostics.PropertyChanged -= OnDiagnosticsChanged;
+            _aboutWindow = null;
+        };
         _ = _aboutWindow.ShowDialog(owner);
+        _ = shell.Diagnostics.RefreshCommand.ExecuteAsync(null);
     }
 
     private static void OpenPath(string path)
