@@ -791,7 +791,13 @@ public sealed partial class DesktopViewModelTests
     private sealed class FakeVoiceSession : IVoiceSession
     {
         public VoiceSessionState State { get; private set; } = VoiceSessionState.Sleeping;
-        public CapabilityState Capability => CapabilityState.Supported(CapabilityKind.WakeWord, "fake KWS");
+
+        /// <summary>Lets a test model a host without the helper, models or microphone permission.</summary>
+        public CapabilityState? CapabilityOverride { get; set; }
+
+        public CapabilityState Capability =>
+            CapabilityOverride ?? CapabilityState.Supported(CapabilityKind.WakeWord, "fake KWS");
+
         public bool IsActive { get; private set; }
         public bool RecordsCommandAudio { get; private set; }
         public event EventHandler<VoiceSessionState>? StateChanged;
@@ -800,6 +806,9 @@ public sealed partial class DesktopViewModelTests
 
         /// <summary>Mirrors a session without the encrypted media store, which refuses the opt-in.</summary>
         public bool RejectCommandAudio { get; set; }
+
+        /// <summary>Mirrors missing wake-word assets: StartAsync returns without arming.</summary>
+        public bool RefuseToArm { get; set; }
 
         public int StartCount { get; private set; }
 
@@ -817,6 +826,14 @@ public sealed partial class DesktopViewModelTests
         public Task StartAsync(CancellationToken ct)
         {
             StartCount++;
+            if (RefuseToArm)
+            {
+                // Mirrors the real controller when wake-word assets are missing: it emits a
+                // remediation interaction and stays Sleeping/off.
+                Interaction?.Invoke(this, new VoiceInteraction(State, string.Empty, string.Empty, "语音模型缺失，语音保持关闭。", DateTimeOffset.UtcNow));
+                return Task.CompletedTask;
+            }
+
             // Mirrors the real controller: enabling only arms wake-word detection and the session
             // stays Sleeping (no StateChanged) until the wake word is detected.
             IsActive = true;

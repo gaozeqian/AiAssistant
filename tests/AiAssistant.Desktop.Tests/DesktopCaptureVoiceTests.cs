@@ -135,6 +135,28 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task VoicePanel_DegradedCapabilityStaysOffAndExplainsWhy() => RunInHeadlessSession(async () =>
+    {
+        var session = new FakeVoiceSession
+        {
+            RefuseToArm = true,
+            CapabilityOverride = CapabilityState.Degraded(
+                CapabilityKind.WakeWord,
+                "语音输入不可用：测试环境缺少唤醒模型",
+                "安装唤醒词模型后重试。")
+        };
+        using var viewModel = new VoiceControlViewModel(session);
+
+        await viewModel.ToggleCommand.ExecuteAsync(null);
+
+        Assert.False(viewModel.IsEnabled);
+        Assert.False(session.IsActive);
+        Assert.Equal("语音休眠", viewModel.StatusText);
+        Assert.Contains("缺少唤醒模型", viewModel.CapabilityText, StringComparison.Ordinal);
+        Assert.Equal("安装唤醒词模型后重试。", viewModel.ErrorMessage);
+    });
+
+    [Fact]
     public Task VoicePanel_PersistsCommandAudioChimeAndEngine() => RunInHeadlessSession(async () =>
     {
         var preferences = new FakeUserPreferencesAdmin();
@@ -411,6 +433,38 @@ public sealed partial class DesktopViewModelTests
         window.Close();
     });
 
+
+    [Fact]
+    public Task FullWindow_DegradedVoiceStaysOffWithVisibleRemediation() => RunInHeadlessSession(async () =>
+    {
+        const string remediation = "安装唤醒词模型后重试。";
+        var session = new FakeVoiceSession
+        {
+            RefuseToArm = true,
+            CapabilityOverride = CapabilityState.Degraded(
+                CapabilityKind.WakeWord,
+                "语音输入不可用：测试环境缺少唤醒模型",
+                remediation)
+        };
+        using var voice = new VoiceControlViewModel(session);
+        using var shell = CreateShellWithVoice(voice);
+        await shell.InitializeAsync();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Voice);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Any(toggle => AutomationProperties.GetName(toggle) == "启用语音"));
+
+        var voiceSwitch = window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(toggle => AutomationProperties.GetName(toggle) == "启用语音");
+        voiceSwitch.Command!.Execute(voiceSwitch.CommandParameter);
+        await WaitUntilAsync(() => voice.ErrorMessage == remediation);
+
+        Assert.False(voice.IsEnabled);
+        Assert.False(voiceSwitch.IsChecked);
+        var error = window.GetVisualDescendants().OfType<TextBlock>()
+            .First(block => block.Text == remediation);
+        Assert.True(error.IsEffectivelyVisible);
+        window.Close();
+    });
 
     [Fact]
     public Task FullWindow_VoiceCommandHistoryExposesReplayButton() => RunInHeadlessSession(async () =>
