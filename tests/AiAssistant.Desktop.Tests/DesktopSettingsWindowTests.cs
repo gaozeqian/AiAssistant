@@ -86,6 +86,23 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task SettingsWindow_CaptureTogglesHaveVisibleLabels() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateFullShell();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(block => block.Text == "开机自启"));
+        var labels = window.GetVisualDescendants().OfType<TextBlock>()
+            .Select(block => block.Text)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("开机自启", labels);
+        Assert.Contains("自动隐藏敏感截图", labels);
+        Assert.Contains("会议转录", labels);
+        Assert.Contains("浏览器标签页上报", labels);
+        window.Close();
+    });
+
+    [Fact]
     public void SettingsWindow_ProjectDirtyStateTracksAndDiscardsDrafts()
     {
         var projects = new ProjectSettingsViewModel();

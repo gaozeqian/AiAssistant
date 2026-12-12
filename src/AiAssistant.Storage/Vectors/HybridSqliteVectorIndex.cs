@@ -35,7 +35,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         long count;
         await using (var countCmd = conn.CreateCommand())
         {
-            countCmd.CommandText = "SELECT count(*) FROM event_vectors;";
+            countCmd.CommandText = "SELECT count(*) FROM event_embeddings;";
             count = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
 
@@ -76,7 +76,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             await using (var countCmd = conn.CreateCommand())
             {
                 countCmd.Transaction = tx;
-                countCmd.CommandText = "SELECT count(*) FROM event_vectors;";
+                countCmd.CommandText = "SELECT count(*) FROM event_embeddings;";
                 existingCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
             }
 
@@ -160,7 +160,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             }
         }
 
-        // Encrypted SIMD scan over event_vectors guarantees identical cosine scores across all OS/RIDs
+        // Encrypted SIMD scan over event_embeddings guarantees identical cosine scores across all OS/RIDs
         // while keeping every vector page encrypted inside SQLite3MC. This is the correctness fallback
         // when vec0 is unavailable, incomplete, or fails.
         return await SearchEncryptedSimdAsync(conn, queryEmbedding, topK, filter, ct);
@@ -233,7 +233,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT (SELECT count(*) FROM vec_events), (SELECT count(*) FROM event_vectors);";
+        cmd.CommandText = "SELECT (SELECT count(*) FROM vec_events), (SELECT count(*) FROM event_embeddings);";
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? (reader.GetInt64(0), reader.GetInt64(1))
@@ -250,7 +250,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
     private static async Task<long> CountEventVectorsAsync(SqliteConnection conn, CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT count(*) FROM event_vectors;";
+        cmd.CommandText = "SELECT count(*) FROM event_embeddings;";
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
@@ -331,7 +331,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
                 readCmd.Transaction = tx;
                 readCmd.CommandText = """
                     SELECT v.event_id, v.embedding_blob, e.local_date, e.app_name
-                    FROM event_vectors v
+                    FROM event_embeddings v
                     JOIN events e ON e.id = v.event_id
                     WHERE v.event_id > $lastId
                     ORDER BY v.event_id
@@ -422,10 +422,10 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using var cmd = conn.CreateCommand();
         AddFilterClauses(cmd, clauses, filter, "e.");
         cmd.CommandText = clauses.Count == 0
-            ? "SELECT event_id, embedding_blob FROM event_vectors;"
+            ? "SELECT event_id, embedding_blob FROM event_embeddings;"
             : $"""
                 SELECT v.event_id, v.embedding_blob
-                FROM event_vectors v
+                FROM event_embeddings v
                 JOIN events e ON e.id = v.event_id
                 WHERE {string.Join(" AND ", clauses)};
                 """;
@@ -470,7 +470,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using (var clearCmd = conn.CreateCommand())
         {
             clearCmd.Transaction = tx;
-            clearCmd.CommandText = "DELETE FROM event_vectors;";
+            clearCmd.CommandText = "DELETE FROM event_embeddings;";
             await clearCmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -513,18 +513,11 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
 
-        await using (var createCmd = conn.CreateCommand())
+        await using (var clearCmd = conn.CreateCommand())
         {
-            createCmd.Transaction = tx;
-            createCmd.CommandText = """
-                CREATE TABLE IF NOT EXISTS event_vectors_staging (
-                    event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
-                    embedding_blob BLOB NOT NULL,
-                    norm REAL NOT NULL
-                );
-                DELETE FROM event_vectors_staging;
-                """;
-            await createCmd.ExecuteNonQueryAsync(ct);
+            clearCmd.Transaction = tx;
+            clearCmd.CommandText = "DELETE FROM event_embeddings_staging;";
+            await clearCmd.ExecuteNonQueryAsync(ct);
         }
 
         await UpsertModelMetaAsync(
@@ -568,7 +561,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO event_vectors_staging(event_id, embedding_blob, norm)
+                INSERT INTO event_embeddings_staging(event_id, embedding_blob, norm)
                 VALUES ($id, $blob, $norm)
                 ON CONFLICT(event_id) DO UPDATE SET
                     embedding_blob = excluded.embedding_blob,
@@ -597,10 +590,10 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
             // The live table is replaced inside this transaction, so readers see either the old
             // complete index or the new complete index, never a partially rebuilt one.
             swapCmd.CommandText = """
-                DELETE FROM event_vectors;
-                INSERT INTO event_vectors(event_id, embedding_blob, norm)
-                SELECT event_id, embedding_blob, norm FROM event_vectors_staging;
-                DELETE FROM event_vectors_staging;
+                DELETE FROM event_embeddings;
+                INSERT INTO event_embeddings(event_id, embedding_blob, norm)
+                SELECT event_id, embedding_blob, norm FROM event_embeddings_staging;
+                DELETE FROM event_embeddings_staging;
                 """;
             await swapCmd.ExecuteNonQueryAsync(ct);
         }
@@ -616,7 +609,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using (var clearMetaCmd = conn.CreateCommand())
         {
             clearMetaCmd.Transaction = tx;
-            clearMetaCmd.CommandText = "DELETE FROM vector_index_meta WHERE index_name = $name;";
+            clearMetaCmd.CommandText = "DELETE FROM embedding_index_meta WHERE index_name = $name;";
             clearMetaCmd.Parameters.AddWithValue("$name", VectorIndexNames.Staging);
             await clearMetaCmd.ExecuteNonQueryAsync(ct);
         }
@@ -624,7 +617,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         if (connectionFactory.IsNativeSqliteVecLoaded)
         {
             // vec0 rows still carry the old model's vectors and no FK. Dropping the virtual table
-            // forces a lazy backfill from the new event_vectors on the next vector query.
+            // forces a lazy backfill from the new event_embeddings on the next vector query.
             await using var dropVecCmd = conn.CreateCommand();
             dropVecCmd.Transaction = tx;
             dropVecCmd.CommandText = "DROP TABLE IF EXISTS vec_events;";
@@ -668,7 +661,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT model_id, model_version, dimensions
-            FROM vector_index_meta
+            FROM embedding_index_meta
             WHERE index_name = $name;
             """;
         cmd.Parameters.AddWithValue("$name", indexName);
@@ -706,7 +699,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO vector_index_meta(index_name, model_id, model_version, dimensions, backend, updated_at_utc)
+            INSERT INTO embedding_index_meta(index_name, model_id, model_version, dimensions, backend, updated_at_utc)
             VALUES ($name, $modelId, $version, $dims, $backend, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             ON CONFLICT(index_name) DO UPDATE SET
                 model_id = excluded.model_id,
@@ -741,7 +734,7 @@ public sealed class HybridSqliteVectorIndex(EncryptedSqliteConnectionFactory con
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO event_vectors(event_id, embedding_blob, norm)
+                INSERT INTO event_embeddings(event_id, embedding_blob, norm)
                 VALUES ($id, $blob, $norm)
                 ON CONFLICT(event_id) DO UPDATE SET
                     embedding_blob = excluded.embedding_blob,

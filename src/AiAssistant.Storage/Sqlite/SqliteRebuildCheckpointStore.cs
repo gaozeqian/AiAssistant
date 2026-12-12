@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace AiAssistant.Storage.Sqlite;
 
-/// <summary>Encrypted persistence for the vector rebuild cursor (schema v7).</summary>
+/// <summary>Encrypted persistence for the embedding rebuild cursor.</summary>
 public sealed class SqliteRebuildCheckpointStore(EncryptedSqliteConnectionFactory connectionFactory) : IRebuildCheckpointStore
 {
     public async Task<RebuildCheckpoint?> GetAsync(string indexName, CancellationToken ct)
@@ -14,7 +14,7 @@ public sealed class SqliteRebuildCheckpointStore(EncryptedSqliteConnectionFactor
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT model_id, model_version, dimensions, last_occurred_at_utc, last_event_id
-            FROM vector_rebuild_state
+            FROM embedding_rebuild_state
             WHERE index_name = $name;
             """;
         cmd.Parameters.AddWithValue("$name", indexName);
@@ -44,7 +44,7 @@ public sealed class SqliteRebuildCheckpointStore(EncryptedSqliteConnectionFactor
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO vector_rebuild_state(
+            INSERT INTO embedding_rebuild_state(
                 index_name, model_id, model_version, dimensions,
                 last_occurred_at_utc, last_event_id, updated_at_utc)
             VALUES ($name, $model, $version, $dims, $occurred, $eventId, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -75,7 +75,7 @@ public sealed class SqliteRebuildCheckpointStore(EncryptedSqliteConnectionFactor
         ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM vector_rebuild_state WHERE index_name = $name;";
+        cmd.CommandText = "DELETE FROM embedding_rebuild_state WHERE index_name = $name;";
         cmd.Parameters.AddWithValue("$name", indexName);
         await cmd.ExecuteNonQueryAsync(ct);
     }

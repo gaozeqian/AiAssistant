@@ -239,7 +239,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         {
             var builder = new System.Text.StringBuilder();
             builder.AppendLine("时光诊断摘要");
-            builder.AppendLine(CultureInfo.InvariantCulture, $"平台：{PlatformName}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"平台：{_platformName}");
             builder.AppendLine(CultureInfo.InvariantCulture, $"刷新：{LastRefreshText}");
             builder.AppendLine(CultureInfo.InvariantCulture, $"数据库：{DatabaseText}");
             builder.AppendLine(CultureInfo.InvariantCulture, $"采集管道：{PipelineText}");
@@ -272,22 +272,10 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
 
-    public string PlatformName
-    {
-        get => _platformName;
-        private set
-        {
-            if (SetProperty(ref _platformName, value))
-            {
-                OnPropertyChanged(nameof(HeaderSubtitle));
-            }
-        }
-    }
-
-    /// <summary>Platform, last refresh and copy feedback as one wrapped header subtitle.</summary>
+    /// <summary>Last refresh and copy feedback as one wrapped header subtitle.</summary>
     public string HeaderSubtitle => HasSummaryCopyStatus
-        ? $"{PlatformName}\n{LastRefreshText}\n{SummaryCopyStatusText}"
-        : $"{PlatformName}\n{LastRefreshText}";
+        ? $"{LastRefreshText}\n{SummaryCopyStatusText}"
+        : LastRefreshText;
 
     public string DatabaseText
     {
@@ -415,7 +403,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         try
         {
             var snapshot = await _diagnostics.GetSnapshotAsync();
-            PlatformName = snapshot.PlatformName;
+            _platformName = snapshot.PlatformName;
             DatabaseText = snapshot.DatabaseHealth.IsHealthy
                 ? $"正常 · {snapshot.DatabaseHealth.EventCount} 条事件 · {snapshot.DatabaseHealth.EncryptedBlobCount} 个加密媒体"
                 : "数据库健康检查未通过";

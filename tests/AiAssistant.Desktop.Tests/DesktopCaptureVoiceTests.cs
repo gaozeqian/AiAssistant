@@ -215,7 +215,6 @@ public sealed partial class DesktopViewModelTests
             "PauseCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             null));
         await viewModel.RefreshHistoryCommand.ExecuteAsync(null);
 
@@ -266,7 +265,6 @@ public sealed partial class DesktopViewModelTests
             "PauseCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             "cnt_audio_1"));
         log.Records.Add(new VoiceCommandLogRecord(
             "cmd_2",
@@ -276,7 +274,6 @@ public sealed partial class DesktopViewModelTests
             "AskQuestion",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             null));
         // Retention already erased this clip; the row must say “已清理”, not “未留存”.
         log.Records.Add(new VoiceCommandLogRecord(
@@ -287,7 +284,6 @@ public sealed partial class DesktopViewModelTests
             "ResumeCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             null,
             DateTimeOffset.UtcNow.AddMinutes(-5)));
         var player = new FakeCommandAudioPlayer();
@@ -331,7 +327,6 @@ public sealed partial class DesktopViewModelTests
             "PauseCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             "cnt_a"));
         log.Records.Add(new VoiceCommandLogRecord(
             "cmd_b",
@@ -341,7 +336,6 @@ public sealed partial class DesktopViewModelTests
             "ResumeCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             "cnt_b"));
         var player = new ControllableCommandAudioPlayer();
         using var viewModel = new VoiceControlViewModel(new FakeVoiceSession(), log, player);
@@ -430,7 +424,6 @@ public sealed partial class DesktopViewModelTests
             "PauseCapture",
             "{}",
             ModelEndpointTier.LocalOffline,
-            null,
             "cnt_audio_ui"));
         var player = new FakeCommandAudioPlayer();
         using var voice = new VoiceControlViewModel(new FakeVoiceSession(), log, player);
@@ -466,7 +459,6 @@ public sealed partial class DesktopViewModelTests
                 "PauseCapture",
                 "{}",
                 ModelEndpointTier.LocalOffline,
-                null,
                 null,
                 // The newest row was already swept by retention and must be toned as “已清理”.
                 i == 0 ? DateTimeOffset.UtcNow.AddMinutes(-5) : null));

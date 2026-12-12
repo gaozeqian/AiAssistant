@@ -29,7 +29,6 @@ internal sealed class VoiceCommandLogWriter(
                     command?.Kind.ToString() ?? VoiceCommandKind.Unknown.ToString(),
                     command?.ParamsJson ?? "{}",
                     ModelEndpointTier.LocalOffline,
-                    ResponseRef: null,
                     AudioContentId: audioContentId),
                 ct);
         }

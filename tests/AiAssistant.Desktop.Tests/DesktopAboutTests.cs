@@ -47,7 +47,7 @@ public sealed partial class DesktopViewModelTests
     public Task AboutDialog_ShowsVersionDataDirectoryAndLicense() => RunInHeadlessSession(async () =>
     {
         var about = new AboutViewModel(
-            "v0.1.13",
+            "v1.2.3",
             Path.Combine("data", "时光"),
             "Windows · 数据库健康",
             hasLicense: true,
@@ -58,7 +58,7 @@ public sealed partial class DesktopViewModelTests
         window.Show();
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
-            .Any(block => block.Text == "v0.1.13"));
+            .Any(block => block.Text == "v1.2.3"));
         Assert.True(ByAutomationName<Button>(window, "打开许可与第三方组件")!.IsEnabled);
         Assert.True(ByAutomationName<TextBox>(window, "关于窗口数据目录")!.IsReadOnly);
         window.Close();

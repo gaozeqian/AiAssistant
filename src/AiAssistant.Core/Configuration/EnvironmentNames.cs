@@ -64,19 +64,11 @@ public static class EnvironmentNames
     public const string AsrEngine = "AIASSISTANT_ASR_ENGINE";
     public const string KwsScore = "AIASSISTANT_KWS_SCORE";
     public const string KwsThreshold = "AIASSISTANT_KWS_THRESHOLD";
-    /// <summary>Positive alias for the wake chime; prefer this over the negated legacy name.</summary>
+
+    /// <summary>Positive wake-chime switch; unset keeps the chime enabled.</summary>
     public const string VoiceWakeChime = "AIASSISTANT_VOICE_WAKE_CHIME";
 
-    /// <summary>Deprecated: negated form kept for compatibility; read only when <see cref="VoiceWakeChime"/> is unset.</summary>
-    public const string VoiceDisableChime = "AIASSISTANT_VOICE_DISABLE_CHIME";
-
     public const string VoiceRecordCommandAudio = "AIASSISTANT_VOICE_RECORD_COMMAND_AUDIO";
-
-    /// <summary>
-    /// Deprecated: retention is owned by <c>retention.json</c> and the desktop 「保留与清理」 card.
-    /// The variable is still honoured as a first-launch seed but is scheduled for removal.
-    /// </summary>
-    public const string VoiceAudioRetentionDays = "AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS";
 
     // 报告
     public const string ReportTime = "AIASSISTANT_REPORT_TIME";

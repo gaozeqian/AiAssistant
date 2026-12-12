@@ -30,10 +30,13 @@
           <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentTextBrush}" />
           <TextBlock Text="唤醒词：你好时光。唤醒后 8 秒内说出固定命令，命令音频默认仅驻留内存。"
                      TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <ToggleSwitch IsChecked="{Binding IsEnabled, Mode=OneWay}"
-                        Command="{Binding ToggleCommand}"
-                        OnContent="已启用" OffContent="已关闭"
-                        automation:AutomationProperties.Name="启用语音" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="启用语音" VerticalAlignment="Center" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=OneWay}"
+                          Command="{Binding ToggleCommand}"
+                          OnContent="已启用" OffContent="已关闭" VerticalAlignment="Center"
+                          automation:AutomationProperties.Name="启用语音" />
+          </Grid>
           <CheckBox Content="唤醒提示音"
                     IsChecked="{Binding WakeChimeEnabled, Mode=OneWay}"
                     Command="{Binding ToggleWakeChimeCommand}"

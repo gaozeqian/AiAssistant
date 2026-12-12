@@ -11,7 +11,7 @@
     (package-windows-msi.ps1 -PayloadDirectory).
 
 .EXAMPLE
-    pwsh build/package/package-windows.ps1 -Version 0.1.0 -SkipModelBundle
+    pwsh build/package/package-windows.ps1 -Version 0.2.0 -SkipModelBundle
 
 .EXAMPLE
     $env:AIASSISTANT_SIGN_CERT_THUMBPRINT = "ABCDEF..."

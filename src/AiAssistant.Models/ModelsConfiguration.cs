@@ -43,52 +43,6 @@ internal sealed record ModelEndpointDocument
     public string? ThinkingLevel { get; init; }
 }
 
-/// <summary>Legacy schema 1 document, kept readable so existing installations migrate on load.</summary>
-internal sealed record ModelsFileDocumentV1
-{
-    public int SchemaVersion { get; init; } = 1;
-    public ModelPolicyDocumentV1 Policy { get; init; } = new();
-    public IReadOnlyList<ModelEndpointDocumentV1> Endpoints { get; init; } = [];
-    public EmbeddingEndpointDocumentV1? Embedding { get; init; }
-}
-
-internal sealed record EmbeddingEndpointDocumentV1
-{
-    public string Tier { get; init; } = "LocalOffline";
-    public string BaseUrl { get; init; } = string.Empty;
-    public string Model { get; init; } = string.Empty;
-    public int TimeoutSeconds { get; init; } = 120;
-    public string? ApiKeySecret { get; init; }
-    public bool AllowRemoteEndpoint { get; init; }
-}
-
-internal sealed record ModelPolicyDocumentV1
-{
-    public bool AllowIntranet { get; init; } = true;
-    public bool AllowPublicCloud { get; init; }
-    public string DefaultTier { get; init; } = "LocalOffline";
-    public bool AllowLocalFallback { get; init; } = true;
-    public bool RequirePublicCloudConsent { get; init; } = true;
-}
-
-internal sealed record ModelEndpointDocumentV1
-{
-    public string Tier { get; init; } = "LocalOffline";
-    public string BaseUrl { get; init; } = string.Empty;
-    public string ChatModel { get; init; } = string.Empty;
-    public string EmbeddingModel { get; init; } = string.Empty;
-    public int TimeoutSeconds { get; init; } = 120;
-    public string? ApiKeySecret { get; init; }
-    public string? ClientCertificatePath { get; init; }
-    public string? ClientCertificateKeyPath { get; init; }
-    public string? ClientCertificatePasswordSecret { get; init; }
-    public string? EnterpriseCaPath { get; init; }
-    public string? ProxyUrl { get; init; }
-    public bool AllowRemoteEndpoint { get; init; }
-    public bool Think { get; init; }
-    public string? ThinkingLevel { get; init; }
-}
-
 /// <summary>Where an endpoint sits relative to the machine; drives the outbound policy gates.</summary>
 public sealed record ModelPolicy(
     bool AllowIntranet,
@@ -132,6 +86,12 @@ public sealed record ModelsConfiguration(
     /// suggested configuration.
     /// </summary>
     public bool IsConfigured { get; init; } = true;
+
+    /// <summary>
+    /// Sanitized, user-safe explanation when a well-formed file cannot be applied (for example a
+    /// retired schema). Callers log it and continue with the placeholder configuration.
+    /// </summary>
+    public string? LoadWarning { get; init; }
 }
 
 public interface IModelSecretResolver
@@ -140,9 +100,9 @@ public interface IModelSecretResolver
 }
 
 /// <summary>
-/// Versioned models.json loader. Schema 3 holds the active chat and embedding endpoints only;
-/// schema 1 and 2 files are still readable and map onto the same in-memory shape (the retired
-/// <c>provider</c> field is ignored). Unknown newer schema versions fail closed.
+/// Versioned models.json loader. Only schema 3 is accepted; it holds the active chat and embedding
+/// endpoints. Retired schema 1/2 files are ignored with an actionable warning instead of being
+/// migrated, and unknown newer schema versions fail closed.
 /// </summary>
 public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolver)
 {
@@ -164,9 +124,16 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
                 $"models.json schema {schemaVersion} is newer than supported {SupportedSchemaVersion}.");
         }
 
-        return schemaVersion <= 1
-            ? await LoadLegacyAsync(path, ct)
-            : await LoadCurrentAsync(path, ct);
+        if (schemaVersion < SupportedSchemaVersion)
+        {
+            return CreateUnconfiguredOrEnvironmentFallback() with
+            {
+                LoadWarning =
+                    $"models.json schema {schemaVersion} is no longer supported; model endpoints must be reconfigured in Settings."
+            };
+        }
+
+        return await LoadCurrentAsync(path, ct);
     }
 
     private static async Task<int> ReadSchemaVersionAsync(string path, CancellationToken ct)
@@ -218,47 +185,6 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         return new ModelsConfiguration(document.SchemaVersion, BuildPolicy(chat.Tier, embedding.Tier), chat, embedding);
     }
 
-    private async Task<ModelsConfiguration> LoadLegacyAsync(string path, CancellationToken ct)
-    {
-        ModelsFileDocumentV1? document;
-        try
-        {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            document = await JsonSerializer.DeserializeAsync<ModelsFileDocumentV1>(stream, JsonOptions, ct);
-        }
-        catch (JsonException ex)
-        {
-            throw new ModelConfigurationException("models.json is not valid JSON.", ex);
-        }
-
-        if (document is null)
-        {
-            throw new ModelConfigurationException("models.json is empty.");
-        }
-
-        if (document.Endpoints.Count == 0)
-        {
-            throw new ModelConfigurationException("models.json must define at least one endpoint.");
-        }
-
-        if (document.Endpoints.Select(item => item.Tier).Distinct().Count() != document.Endpoints.Count)
-        {
-            throw new ModelConfigurationException("models.json may contain only one endpoint per tier.");
-        }
-
-        var chatDocument = document.Endpoints.FirstOrDefault(item =>
-                               string.Equals(item.Tier, document.Policy.DefaultTier, StringComparison.OrdinalIgnoreCase))
-                           ?? document.Endpoints[0];
-        var chat = await ParseLegacyEndpointAsync(chatDocument, ct);
-        var embedding = document.Embedding is null
-            ? chat with { ChatModel = string.Empty }
-            : await ParseLegacyEmbeddingAsync(document.Embedding, ct);
-
-        // Schema 1 policy is honoured on read: a locked-down file must not silently unlock cloud access.
-        var policy = ParseLegacyPolicy(document.Policy, chat.Tier, embedding.Tier);
-        return new ModelsConfiguration(1, policy, chat, embedding);
-    }
-
     /// <summary>
     /// Schema 3 without an embedding document: same endpoint, no model. Naming a default embedding
     /// model here made the app point at a model the user had never installed.
@@ -279,101 +205,6 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
         var intranet = chatTier == ModelEndpointTier.CorporateIntranet || embeddingTier == ModelEndpointTier.CorporateIntranet;
         var publicCloud = chatTier == ModelEndpointTier.PublicCloud || embeddingTier == ModelEndpointTier.PublicCloud;
         return new ModelPolicy(intranet, publicCloud, chatTier, AllowLocalFallback: false, RequirePublicCloudConsent: publicCloud);
-    }
-
-    private static ModelPolicy ParseLegacyPolicy(
-        ModelPolicyDocumentV1 document,
-        ModelEndpointTier chatTier,
-        ModelEndpointTier embeddingTier)
-    {
-        if (!Enum.TryParse<ModelEndpointTier>(document.DefaultTier, ignoreCase: true, out _))
-        {
-            throw new ModelConfigurationException($"Unknown defaultTier '{document.DefaultTier}'.");
-        }
-
-        var intranet = document.AllowIntranet ||
-                       chatTier == ModelEndpointTier.CorporateIntranet ||
-                       embeddingTier == ModelEndpointTier.CorporateIntranet;
-        // An endpoint that is already configured is an explicit choice; keep it usable instead of
-        // failing the whole file because the old policy block still says allowPublicCloud=false.
-        var publicCloud = document.AllowPublicCloud ||
-                          chatTier == ModelEndpointTier.PublicCloud ||
-                          embeddingTier == ModelEndpointTier.PublicCloud;
-
-        return new ModelPolicy(
-            intranet,
-            publicCloud,
-            chatTier,
-            document.AllowLocalFallback,
-            publicCloud || document.RequirePublicCloudConsent);
-    }
-
-    private async Task<ModelEndpointSettings> ParseLegacyEmbeddingAsync(EmbeddingEndpointDocumentV1 document, CancellationToken ct)
-    {
-        var tier = ParseTier(document.Tier, "embedding");
-        var baseAddress = ParseBaseAddress(document.BaseUrl, tier, "embedding");
-        if (string.IsNullOrWhiteSpace(document.Model))
-        {
-            throw new ModelConfigurationException($"Embedding tier {tier} is missing model.");
-        }
-
-        var apiKey = await ResolveSecretAsync(document.ApiKeySecret, ct);
-        return new ModelEndpointSettings(
-            tier,
-            baseAddress,
-            string.Empty,
-            document.Model,
-            TimeSpan.FromSeconds(document.TimeoutSeconds),
-            apiKey,
-            null,
-            null,
-            null,
-            null,
-            null,
-            document.AllowRemoteEndpoint)
-        {
-            ApiKeySecret = document.ApiKeySecret
-        };
-    }
-
-    private async Task<ModelEndpointSettings> ParseLegacyEndpointAsync(ModelEndpointDocumentV1 document, CancellationToken ct)
-    {
-        var tier = ParseTier(document.Tier, "chat");
-        var baseAddress = ParseBaseAddress(document.BaseUrl, tier, "chat");
-        if (string.IsNullOrWhiteSpace(document.ChatModel))
-        {
-            throw new ModelConfigurationException($"Tier {tier} is missing chatModel.");
-        }
-
-        if (document.TimeoutSeconds is < 1 or > 600)
-        {
-            throw new ModelConfigurationException($"Tier {tier} timeoutSeconds must be within 1-600.");
-        }
-
-        var proxy = ParseProxy(document.ProxyUrl, tier);
-        ValidateFiles(document, tier);
-
-        var apiKey = await ResolveSecretAsync(document.ApiKeySecret, ct);
-        var certificatePassword = await ResolveSecretAsync(document.ClientCertificatePasswordSecret, ct);
-        return new ModelEndpointSettings(
-            tier,
-            baseAddress,
-            document.ChatModel,
-            document.EmbeddingModel,
-            TimeSpan.FromSeconds(document.TimeoutSeconds),
-            apiKey,
-            document.ClientCertificatePath,
-            document.ClientCertificateKeyPath,
-            certificatePassword,
-            document.EnterpriseCaPath,
-            proxy,
-            document.AllowRemoteEndpoint,
-            document.Think,
-            NormalizeThinkingLevel(document.ThinkingLevel))
-        {
-            ApiKeySecret = document.ApiKeySecret,
-            ClientCertificatePasswordSecret = document.ClientCertificatePasswordSecret
-        };
     }
 
     private async Task<ModelEndpointSettings> ParseEndpointAsync(
@@ -462,24 +293,6 @@ public sealed class ModelsConfigurationLoader(IModelSecretResolver secretResolve
     }
 
     private static void ValidateFiles(ModelEndpointDocument document, ModelEndpointTier tier)
-    {
-        if (!string.IsNullOrWhiteSpace(document.ClientCertificatePath) && !File.Exists(document.ClientCertificatePath))
-        {
-            throw new ModelConfigurationException($"Tier {tier} client certificate file was not found.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(document.ClientCertificateKeyPath) && !File.Exists(document.ClientCertificateKeyPath))
-        {
-            throw new ModelConfigurationException($"Tier {tier} client certificate key file was not found.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(document.EnterpriseCaPath) && !File.Exists(document.EnterpriseCaPath))
-        {
-            throw new ModelConfigurationException($"Tier {tier} enterprise CA file was not found.");
-        }
-    }
-
-    private static void ValidateFiles(ModelEndpointDocumentV1 document, ModelEndpointTier tier)
     {
         if (!string.IsNullOrWhiteSpace(document.ClientCertificatePath) && !File.Exists(document.ClientCertificatePath))
         {

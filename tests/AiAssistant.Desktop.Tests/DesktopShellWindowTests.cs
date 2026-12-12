@@ -49,6 +49,19 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
+    public Task MainWindow_ShowsDataBoundaryOnceInStatusBar() => RunInHeadlessSession(() =>
+    {
+        var window = new MainWindow();
+        window.Show();
+
+        var blocks = window.GetVisualDescendants().OfType<TextBlock>().ToList();
+        Assert.DoesNotContain(blocks, block => block.Text == "数据仅保存在本机");
+        Assert.Single(blocks, block => AutomationProperties.GetName(block) == "数据边界状态");
+        window.Close();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task MainWindow_CloseWithTrayHidesAndKeepsRunning() => RunInHeadlessSession(() =>
     {
         using var shell = CreateShell();

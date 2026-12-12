@@ -141,8 +141,6 @@
               <TextBlock Text="帮助与诊断" VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </StackPanel>
           </Button>
-          <TextBlock Text="数据仅保存在本机" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                     IsVisible="{Binding !IsSidebarCollapsed}" Margin="6,4,0,0" />
         </StackPanel>
       </Grid>
     </Border>
@@ -237,7 +235,7 @@
       快捷键帮助（F1）。盖住整个窗口而不是只盖内容区：否则顶栏仍可点击，视觉上像是"没有模态"。
       关闭方式：F1、Esc、右上角按钮。
     -->
-    <Border Grid.RowSpan="2" IsVisible="{Binding IsShortcutHelpVisible}"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="2" IsVisible="{Binding IsShortcutHelpVisible}"
             views:OverlayFocus.IsOpen="{Binding IsShortcutHelpVisible}"
             Background="{DynamicResource PreviewOverlayBrush}" Padding="{DynamicResource SpaceXl}"
             automation:AutomationProperties.Name="键盘快捷键帮助">
@@ -284,7 +282,7 @@
     </Border>
 
     <!-- 首启向导覆盖整个窗口（含顶栏），完成/跳过后隐藏。 -->
-    <Grid Grid.RowSpan="2" IsVisible="{Binding IsOnboardingVisible}"
+    <Grid Grid.RowSpan="2" Grid.ColumnSpan="2" IsVisible="{Binding IsOnboardingVisible}"
           views:OverlayFocus.IsOpen="{Binding IsOnboardingVisible}"
           automation:AutomationProperties.Name="首启设置向导">
       <views:OnboardingView DataContext="{Binding Onboarding}" />

@@ -92,10 +92,10 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
                 {
                     if (blob is not null)
                     {
-                        await AesGcmMediaStore.UpsertContentRefAsync(conn, tx, blob, ct);
+                        await AesGcmMediaStore.UpsertMediaBlobAsync(conn, tx, blob, ct);
                     }
 
-                    await InsertEventRowAsync(conn, tx, ev, ct);
+                    await InsertEventRowAsync(conn, tx, ev, mediaUpserted: blob is not null, ct);
                 }
 
                 _connectionFactory.Options.FaultBeforeEventTransactionCommit?.Invoke();
@@ -222,10 +222,10 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = $"""
             SELECT
                 e.id, e.occurred_at_utc, e.ended_at_utc, e.local_date, e.time_zone_id, e.utc_offset_minutes,
-                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.phash, e.privacy, e.metadata_json,
-                c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
+                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.privacy, e.metadata_json,
+                c.id, c.kind, c.sha256_hex, c.byte_length, c.created_at_utc, c.expires_at_utc, c.perceptual_hash
             FROM events e
-            LEFT JOIN content_refs c ON e.content_id = c.content_id
+            LEFT JOIN media_blobs c ON e.media_id = c.id
             {whereSql}
             ORDER BY e.occurred_at_utc {direction}, e.id {direction}
             LIMIT $limit;
@@ -282,7 +282,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         {
             appCmd.CommandText = """
                 SELECT e.app_name, COUNT(*),
-                       SUM(CASE WHEN e.content_id IS NOT NULL THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN e.media_id IS NOT NULL THEN 1 ELSE 0 END),
                        MAX(e.occurred_at_utc)
                 FROM events e
                 WHERE e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
@@ -313,7 +313,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         {
             sourceCmd.CommandText = """
                 SELECT e.source, COUNT(*),
-                       SUM(CASE WHEN e.content_id IS NOT NULL THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN e.media_id IS NOT NULL THEN 1 ELSE 0 END),
                        MAX(e.occurred_at_utc)
                 FROM events e
                 WHERE e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
@@ -352,11 +352,11 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             SELECT
                 e.id, e.occurred_at_utc, e.ended_at_utc, e.local_date, e.time_zone_id, e.utc_offset_minutes,
-                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.phash, e.privacy, e.metadata_json,
-                c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
+                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.privacy, e.metadata_json,
+                c.id, c.kind, c.sha256_hex, c.byte_length, c.created_at_utc, c.expires_at_utc, c.perceptual_hash
             FROM events e
-            LEFT JOIN event_vectors v ON v.event_id = e.id
-            LEFT JOIN content_refs c ON e.content_id = c.content_id
+            LEFT JOIN event_embeddings v ON v.event_id = e.id
+            LEFT JOIN media_blobs c ON e.media_id = c.id
             WHERE v.event_id IS NULL AND e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL
             ORDER BY e.occurred_at_utc DESC, e.id DESC
             LIMIT $limit;
@@ -377,10 +377,10 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.CommandText = """
             SELECT
                 e.id, e.occurred_at_utc, e.ended_at_utc, e.local_date, e.time_zone_id, e.utc_offset_minutes,
-                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.phash, e.privacy, e.metadata_json,
-                c.content_id, c.kind, c.sha256_hex, c.plaintext_length, c.created_at_utc, c.expires_at_utc, c.phash
+                e.source, e.app_name, e.window_title, e.extracted_text, e.summary, e.privacy, e.metadata_json,
+                c.id, c.kind, c.sha256_hex, c.byte_length, c.created_at_utc, c.expires_at_utc, c.perceptual_hash
             FROM events e
-            LEFT JOIN content_refs c ON e.content_id = c.content_id
+            LEFT JOIN media_blobs c ON e.media_id = c.id
             WHERE e.id = $id AND e.deleted_at_utc IS NULL AND e.merged_into_event_id IS NULL;
             """;
         cmd.Parameters.AddWithValue("$id", eventId);
@@ -512,7 +512,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
                 }
             }
 
-            await InsertEventRowAsync(conn, tx, mergedEvent, ct);
+            await InsertEventRowAsync(conn, tx, mergedEvent, mediaUpserted: false, ct);
 
             int hidden;
             await using (var hideCmd = conn.CreateCommand())
@@ -715,7 +715,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         await using (var findCmd = conn.CreateCommand())
         {
             findCmd.Transaction = tx;
-            findCmd.CommandText = "SELECT content_id FROM events WHERE local_date = $date AND content_id IS NOT NULL;";
+            findCmd.CommandText = "SELECT media_id FROM events WHERE local_date = $date AND media_id IS NOT NULL;";
             findCmd.Parameters.AddWithValue("$date", dateStr);
             await using var reader = await findCmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
@@ -770,7 +770,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
 
     /// <summary>
     /// Removes derived vector rows inside the caller's transaction. The vec0 table is virtual
-    /// and may not exist (SQLite without the extension, or v1 databases), so it is checked and
+    /// and may not exist (SQLite without the extension), so it is checked and
     /// any failure falls back to the encrypted SIMD index.
     /// </summary>
     private static async Task DeleteDerivedVectorRowsAsync(
@@ -788,7 +788,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         await using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = $"DELETE FROM event_vectors WHERE event_id IN ({placeholders});";
+            cmd.CommandText = $"DELETE FROM event_embeddings WHERE event_id IN ({placeholders});";
             AddIdParameters(cmd, eventIds);
             await cmd.ExecuteNonQueryAsync(ct);
         }
@@ -818,22 +818,83 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         }
     }
 
-    private static async Task InsertEventRowAsync(
+    private async Task InsertEventRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         ActivityEvent ev,
+        bool mediaUpserted,
         CancellationToken ct)
     {
+        string? existingMediaId = null;
+        string? existingApp = null;
+        string? existingTitle = null;
+        string? existingText = null;
+        string? existingSummary = null;
+
+        await using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = """
+                SELECT media_id, app_name, window_title, extracted_text, summary
+                FROM events
+                WHERE id = $id;
+                """;
+            read.Parameters.AddWithValue("$id", ev.Id);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
+            {
+                existingMediaId = reader.IsDBNull(0) ? null : reader.GetString(0);
+                existingApp = reader.GetString(1);
+                existingTitle = reader.GetString(2);
+                existingText = reader.IsDBNull(3) ? null : reader.GetString(3);
+                existingSummary = reader.IsDBNull(4) ? null : reader.GetString(4);
+            }
+        }
+
+        // The media upsert above incremented the new blob. An idempotent re-insert of the same
+        // event must not inflate the count, and replacing or clearing media must release the old blob.
+        // A caller that reuses an existing MediaRef without raw bytes did not increment anything,
+        // so that reference is left untouched.
+        if (existingMediaId is not null && (mediaUpserted || ev.MediaRef is null))
+        {
+            _ = await _mediaStore.DecrementRefInTransactionAsync(conn, tx, existingMediaId, ct);
+        }
+
+        var contentChanged = existingApp is not null &&
+                             (!string.Equals(existingApp, ev.AppName, StringComparison.Ordinal) ||
+                              !string.Equals(existingTitle, ev.WindowTitle, StringComparison.Ordinal) ||
+                              !string.Equals(existingText, ev.ExtractedText, StringComparison.Ordinal) ||
+                              !string.Equals(existingSummary, ev.Summary, StringComparison.Ordinal));
+        if (contentChanged)
+        {
+            // The encrypted fallback and the derived vec0 index must be rebuilt from the new text.
+            await DeleteDerivedVectorRowsAsync(conn, tx, [ev.Id], ct);
+        }
+
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT OR REPLACE INTO events (
+            INSERT INTO events (
                 id, occurred_at_utc, ended_at_utc, local_date, time_zone_id, utc_offset_minutes,
-                source, app_name, window_title, extracted_text, summary, content_id, phash, privacy, metadata_json
+                source, app_name, window_title, extracted_text, summary, media_id, privacy, metadata_json
             ) VALUES (
                 $id, $utc, $endedUtc, $localDate, $tzId, $offsetMin,
-                $source, $app, $title, $text, $summary, $contentId, $phash, $privacy, $meta
-            );
+                $source, $app, $title, $text, $summary, $mediaId, $privacy, $meta
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                occurred_at_utc = excluded.occurred_at_utc,
+                ended_at_utc = excluded.ended_at_utc,
+                local_date = excluded.local_date,
+                time_zone_id = excluded.time_zone_id,
+                utc_offset_minutes = excluded.utc_offset_minutes,
+                source = excluded.source,
+                app_name = excluded.app_name,
+                window_title = excluded.window_title,
+                extracted_text = excluded.extracted_text,
+                summary = excluded.summary,
+                media_id = excluded.media_id,
+                privacy = excluded.privacy,
+                metadata_json = excluded.metadata_json;
             """;
         cmd.Parameters.AddWithValue("$id", ev.Id);
         cmd.Parameters.AddWithValue("$utc", ev.Timestamp.OccurredAtUtc.ToString("O"));
@@ -846,10 +907,7 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         cmd.Parameters.AddWithValue("$title", ev.WindowTitle);
         cmd.Parameters.AddWithValue("$text", (object?)ev.ExtractedText ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$summary", (object?)ev.Summary ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$contentId", (object?)ev.MediaRef?.ContentId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$phash", ev.PerceptualHash.HasValue
-            ? ev.PerceptualHash.Value.ToString("x16", CultureInfo.InvariantCulture)
-            : DBNull.Value);
+        cmd.Parameters.AddWithValue("$mediaId", (object?)ev.MediaRef?.ContentId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$privacy", (int)ev.Privacy);
         cmd.Parameters.AddWithValue("$meta", JsonSerializer.Serialize(ev.Metadata));
 
@@ -874,27 +932,28 @@ public sealed class SqliteEventRepository : IEventRepository, IEmbeddingBacklog
         var windowTitle = reader.GetString(8);
         var extractedText = reader.IsDBNull(9) ? null : reader.GetString(9);
         var summary = reader.IsDBNull(10) ? null : reader.GetString(10);
-        var phash = reader.IsDBNull(11) ? (ulong?)null : ulong.Parse(reader.GetString(11), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-        var privacy = (PrivacyLevel)reader.GetInt32(12);
-        var metadata = JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString(13))
+        var privacy = (PrivacyLevel)reader.GetInt32(11);
+        var metadata = JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString(12))
             ?? new Dictionary<string, string>(StringComparer.Ordinal);
 
         ContentRef? contentRef = null;
-        if (!reader.IsDBNull(14))
+        ulong? phash = null;
+        if (!reader.IsDBNull(13))
         {
-            var cId = reader.GetString(14);
-            var cKind = (ContentKind)reader.GetInt32(15);
-            var cSha = reader.GetString(16);
-            var cLen = reader.GetInt64(17);
-            var cCreated = DateTimeOffset.Parse(reader.GetString(18), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-            var cExpires = reader.IsDBNull(19)
+            var cId = reader.GetString(13);
+            var cKind = (ContentKind)reader.GetInt32(14);
+            var cSha = reader.GetString(15);
+            var cLen = reader.GetInt64(16);
+            var cCreated = DateTimeOffset.Parse(reader.GetString(17), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            var cExpires = reader.IsDBNull(18)
                 ? (DateTimeOffset?)null
-                : DateTimeOffset.Parse(reader.GetString(19), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-            var cPhash = reader.IsDBNull(20)
+                : DateTimeOffset.Parse(reader.GetString(18), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            var cPhash = reader.IsDBNull(19)
                 ? (ulong?)null
-                : ulong.Parse(reader.GetString(20), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                : ulong.Parse(reader.GetString(19), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
             contentRef = new ContentRef(cId, cKind, cSha, cLen, cCreated, cExpires, cPhash);
+            phash = cPhash;
         }
 
         return new ActivityEvent(

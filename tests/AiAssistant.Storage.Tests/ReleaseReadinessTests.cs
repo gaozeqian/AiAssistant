@@ -12,7 +12,7 @@ using AiAssistant.Testing.Common;
 
 namespace AiAssistant.Storage.Tests;
 
-/// <summary>S9 release gates: forward migration, user-initiated deletion and key-loss fault injection.</summary>
+/// <summary>Release gates: baseline schema, legacy-database refusal, user-initiated deletion and key-loss fault injection.</summary>
 [Trait("Category", "Unit")]
 public sealed class ReleaseReadinessTests : IDisposable
 {
@@ -40,65 +40,23 @@ public sealed class ReleaseReadinessTests : IDisposable
     }
 
     [Fact]
-    public async Task SchemaUpgrade_FromV1ToCurrent_PreservesEventsAndVoiceCommands()
+    public async Task LegacyDatabaseWithoutSchemaInfo_IsRefused_WithoutCreatingABaseline()
     {
-        var storage = await CreateStorageAsync("upgrade");
-        var timestamp = OccurredTimestamp.FromInstant(new DateTimeOffset(2026, 11, 20, 1, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc);
-        await storage.Repository.AppendBatchAsync(
-        [
-            new ActivityEvent("e-upgrade", timestamp, SourceKind.WindowActivity, "Code", "升级前的事件")
-        ], CancellationToken.None);
-
-        // Rewind the schema to v1 exactly as an older build would have left it.
+        var storage = await CreateStorageAsync("legacy");
         await using (var connection = await storage.Factory.OpenConnectionAsync(CancellationToken.None))
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = """
-                INSERT INTO voice_commands (
-                    id, occurred_at_utc, wake_word, transcript, intent, params_json, endpoint_tier, response_ref, audio_content_id, audio_cleared_at_utc
-                ) VALUES ('v1-row', '2026-11-20T01:00:00.0000000+00:00', '你好时光', '暂停采集', 'PauseCapture', '{}', 0, NULL, NULL, NULL);
-                ALTER TABLE voice_commands DROP COLUMN audio_content_id;
-                ALTER TABLE voice_commands DROP COLUMN audio_cleared_at_utc;
-                -- v4/v5/v8 也要回退，否则重放迁移会撞上已存在的列/表。
-                DROP TABLE IF EXISTS event_vectors_staging;
-                DROP TABLE IF EXISTS range_reports;
-                DROP TABLE IF EXISTS weekly_reports;
-                ALTER TABLE report_jobs DROP COLUMN kind;
-                DROP INDEX IF EXISTS ix_events_merged_into_event_id;
-                ALTER TABLE events DROP COLUMN merged_into_event_id;
-                DROP INDEX IF EXISTS ix_events_deleted_at_utc;
-                ALTER TABLE events DROP COLUMN deleted_at_utc;
-                -- v12 也要回退，否则重放迁移会撞上已存在的审阅列。真实 v1 库不会有这些列。
-                ALTER TABLE daily_reports DROP COLUMN review_state;
-                ALTER TABLE daily_reports DROP COLUMN confirmed_at_utc;
-                ALTER TABLE daily_reports DROP COLUMN review_note;
-                DROP TABLE IF EXISTS event_project_attributions;
-                DROP TABLE IF EXISTS project_rules;
-                DROP TABLE IF EXISTS projects;
-                DROP TABLE IF EXISTS calendar_events;
-                DELETE FROM schema_migrations WHERE version >= 2;
-                """;
+            // A 0.1.x database has user tables but no schema_info marker.
+            command.CommandText = "DROP TABLE schema_info;";
             await command.ExecuteNonQueryAsync(CancellationToken.None);
         }
 
-        // The Host runs the migration service at startup, not on every connection open.
-        await new SqliteDatabaseMaintenanceService(storage.Factory).InitializeAsync(CancellationToken.None);
-        await using var upgraded = await storage.Factory.OpenConnectionAsync(CancellationToken.None);
-        var version = await SchemaMigrator.GetCurrentVersionAsync(upgraded, CancellationToken.None);
-        Assert.Equal(SchemaVersion.Current.Number, version.Number);
+        await Assert.ThrowsAsync<LegacyStorageException>(() =>
+            new SqliteDatabaseMaintenanceService(storage.Factory).InitializeAsync(CancellationToken.None));
 
-        await using (var check = upgraded.CreateCommand())
-        {
-            check.CommandText = "SELECT audio_content_id, audio_cleared_at_utc FROM voice_commands WHERE id = 'v1-row';";
-            await using var reader = await check.ExecuteReaderAsync(CancellationToken.None);
-            Assert.True(await reader.ReadAsync(CancellationToken.None));
-            Assert.True(reader.IsDBNull(0));
-            Assert.True(reader.IsDBNull(1));
-        }
-
-        var restored = await storage.Repository.GetByIdAsync("e-upgrade", CancellationToken.None);
-        Assert.NotNull(restored);
-        Assert.Equal("升级前的事件", restored.WindowTitle);
+        Assert.Equal(0, await ScalarAsync(
+            storage.Factory,
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_info';"));
     }
 
     [Fact]
@@ -188,7 +146,7 @@ public sealed class ReleaseReadinessTests : IDisposable
         await AppendReportAsync(reports, today, "# 日报");
         await jobs.EnqueueAsync(new ReportJobRequest(today, ReportTriggerSource.Manual), CancellationToken.None);
         await voiceLog.AppendAsync(
-            new VoiceCommandLogRecord("voice-1", DateTimeOffset.UtcNow, "你好时光", "暂停采集", "PauseCapture", "{}", ModelEndpointTier.LocalOffline, null, null),
+            new VoiceCommandLogRecord("voice-1", DateTimeOffset.UtcNow, "你好时光", "暂停采集", "PauseCapture", "{}", ModelEndpointTier.LocalOffline, null),
             CancellationToken.None);
         Assert.NotEmpty(Directory.EnumerateFiles(storage.Factory.Options.MediaDirectory, "*.enc", SearchOption.AllDirectories));
 
@@ -198,9 +156,9 @@ public sealed class ReleaseReadinessTests : IDisposable
         Assert.Empty(await storage.Repository.ListActiveDatesAsync(CancellationToken.None));
         Assert.Empty(Directory.EnumerateFiles(storage.Factory.Options.MediaDirectory, "*.enc", SearchOption.AllDirectories));
         Assert.Empty(await jobs.ListRecentJobsAsync(50, CancellationToken.None));
-        Assert.Equal(0, await ScalarAsync(storage.Factory, "SELECT COUNT(*) FROM daily_reports;"));
+        Assert.Equal(0, await ScalarAsync(storage.Factory, "SELECT COUNT(*) FROM reports;"));
         Assert.Equal(0, await ScalarAsync(storage.Factory, "SELECT COUNT(*) FROM voice_commands;"));
-        Assert.Equal(0, await ScalarAsync(storage.Factory, "SELECT COUNT(*) FROM content_refs;"));
+        Assert.Equal(0, await ScalarAsync(storage.Factory, "SELECT COUNT(*) FROM media_blobs;"));
 
         // The database must remain fully usable after a purge.
         var timestamp = OccurredTimestamp.FromInstant(DateTimeOffset.UtcNow, TimeZoneInfo.Utc);

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>SQLite3MC encrypted storage, AES-GCM media store, vector index, migrations, and backups.</Description>
+    <Description>SQLite3MC encrypted storage, AES-GCM media store, single schema baseline, vector index, backups, and logs.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AiAssistant.Application\AiAssistant.Application.csproj" />

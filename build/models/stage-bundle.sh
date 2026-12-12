@@ -28,7 +28,6 @@ KWS、Paraformer、MeloTTS、Silero VAD 与 RapidOCR 均为必需资产，缺失
 
 选项:
   --with-whisper    额外打包 Whisper ggml-small（高质量批处理 ASR）
-  --with-rapidocr   已废弃：RapidOCR 现在始终随包，保留该参数仅为兼容旧脚本
   --dry-run         只检查源资产与目标布局，不写入任何文件
   -h, --help        显示本帮助
 
@@ -47,10 +46,6 @@ DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --with-rapidocr)
-      log "提示：--with-rapidocr 已废弃，RapidOCR 现在始终随包。"
-      shift
-      ;;
     --with-whisper) WITH_WHISPER=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;

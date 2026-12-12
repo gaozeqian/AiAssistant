@@ -1,3 +1,4 @@
+using AiAssistant.Core.Exceptions;
 using AiAssistant.Models;
 
 namespace AiAssistant.Host.Commands;
@@ -39,6 +40,11 @@ internal static class CliCommandRouter
             }
 
             return await command.ExecuteAsync(new CliCommandContext(runtime, args), ct);
+        }
+        catch (LegacyStorageException ex)
+        {
+            Console.Error.WriteLine($"AiAssistant: {ex.Message}");
+            return CliResult.Done(2);
         }
         catch (ArgumentException ex)
         {

@@ -436,6 +436,13 @@ public sealed class AppRuntime : IAsyncDisposable
             storedPreferences.McpPort);
         var provider = services.BuildServiceProvider();
         SuppressedExceptionLog.Configure(provider.GetRequiredService<ILoggerFactory>());
+        if (modelsConfiguration.LoadWarning is { } modelWarning)
+        {
+            provider.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("AiAssistant.Models")
+                .LogWarning("{ModelConfigurationWarning}", modelWarning);
+        }
+
         WireConsentHistoryPersistence(provider);
         var onboardingState = storedPreferences.OnboardingState
                               ?? (storedPreferences.TrayNoticeSeen == true ? OnboardingState.Done : OnboardingState.NotStarted);

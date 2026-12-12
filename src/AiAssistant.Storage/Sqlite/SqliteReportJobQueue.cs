@@ -37,6 +37,7 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
 
         var now = clock.UtcNow;
         var jobId = StableId.NewJobId(now);
+        int inserted;
         await using (var insCmd = conn.CreateCommand())
         {
             insCmd.Transaction = tx;
@@ -45,7 +46,8 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
                     id, target_date, trigger_source, force_overwrite, status, attempts, last_error, created_at_utc, next_attempt_at_utc, finished_at_utc, kind
                 ) VALUES (
                     $id, $date, $source, $force, 0, 0, NULL, $now, $now, NULL, $kind
-                );
+                )
+                ON CONFLICT DO NOTHING;
                 """;
             insCmd.Parameters.AddWithValue("$id", jobId);
             insCmd.Parameters.AddWithValue("$date", dateStr);
@@ -53,7 +55,25 @@ public sealed class SqliteReportJobQueue(EncryptedSqliteConnectionFactory connec
             insCmd.Parameters.AddWithValue("$force", request.ForceOverwrite ? 1 : 0);
             insCmd.Parameters.AddWithValue("$now", now.ToUniversalTime().ToString("O"));
             insCmd.Parameters.AddWithValue("$kind", (int)request.Kind);
-            await insCmd.ExecuteNonQueryAsync(ct);
+            inserted = await insCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        if (inserted == 0)
+        {
+            // A concurrent enqueue won the partial unique index; return that active job.
+            await using var existingCmd = conn.CreateCommand();
+            existingCmd.Transaction = tx;
+            existingCmd.CommandText = """
+                SELECT id FROM report_jobs
+                WHERE target_date = $date AND kind = $kind AND status IN (0, 1)
+                ORDER BY created_at_utc ASC
+                LIMIT 1;
+                """;
+            existingCmd.Parameters.AddWithValue("$date", dateStr);
+            existingCmd.Parameters.AddWithValue("$kind", (int)request.Kind);
+            var existingId = await existingCmd.ExecuteScalarAsync(ct) as string ?? jobId;
+            await tx.CommitAsync(ct);
+            return new EnqueueResult(existingId, DeduplicatedExistingPendingJob: true);
         }
 
         await tx.CommitAsync(ct);

@@ -1,6 +1,6 @@
 # 架构总览
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
 
 本文件合并原 `design.md` 与 `implementation.md`，是架构层唯一事实源；具体决策依据见 [ADR 索引](../adr/README.md)。
 
@@ -38,7 +38,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | `AiAssistant.Application` | 用例与端口；只依赖 Core |
 | `AiAssistant.Capture` | 有界采集调度、背压、去重、暂停语义 |
 | `AiAssistant.Processing` | 预处理流水线、OCR、ASR、脱敏、说话人分离 |
-| `AiAssistant.Storage` | SQLite3MC、迁移、媒体 AES-GCM、FTS5/vec0 检索索引、保留与日志 |
+| `AiAssistant.Storage` | SQLite3MC、0.2 基线 schema、媒体 AES-GCM、FTS5/vec0 检索索引、保留与日志 |
 | `AiAssistant.Models` | M.E.AI 网关、三档策略、密钥库、能力探测 |
 | `AiAssistant.Summarization` | 活动分段、检索、证据问答、日报生成 |
 | `AiAssistant.Scheduler` | 持久任务队列、补偿与单消费者 Worker |
@@ -73,6 +73,8 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | 本地 MCP | 仅 127.0.0.1；Host/Origin 白名单；Bearer 固定时间比较；协议版本校验；限流；六个只读工具。浏览器标签页写入走同一监听器的独立路由 `/ingest/browser-tab`，扩展 Origin 白名单 + 令牌 + URL 脱敏 |
 | 日志 | 结构化脱敏；禁止正文、密钥与完整路径；空 `catch` 必须走 `SuppressedExceptionLog` |
 | 模型 | 三档策略与公网显式同意；loopback 端点绕过系统代理；密钥值只写不读 |
+
+0.2.0 起存储使用单一基线 `schema_info`（v20），表分组为事件/媒体、报告、任务、项目、日历与向量索引；没有历史增量迁移，0.1.x 数据库会被拒绝而不是原地升级。基线 DDL 由 `StorageSchema` 持有，未来 schema 变化从 v21 追加。
 
 详见 [ADR-0003](../adr/0003-sqlite3mc-keystore-and-aesgcm-media.md)、[ADR-0005](../adr/0005-macos-swift-helper-ipc.md) 与 [安全与隐私](../release/security-and-privacy.md)。
 

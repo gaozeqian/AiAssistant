@@ -1,6 +1,6 @@
 # 发布与部署
 
-> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
+> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：交付矩阵、签名、安装/升级/回滚流程或 CI 发布作业变化时
 
 本文件合并原 `release/delivery-matrix.md`、`release/release-checklist.md`、`release/upgrade-and-uninstall.md` 与 `release/rollback.md`。
 
@@ -68,7 +68,7 @@
 **Windows**
 
 ```powershell
-msiexec /i AiAssistant-0.1.13-windows-x64.msi
+msiexec /i AiAssistant-0.2.0-windows-x64.msi
 # 或解压 portable zip 后直接运行 AiAssistant.exe
 ```
 
@@ -77,7 +77,7 @@ MSI 为 perMachine，需管理员；数据目录 `%LOCALAPPDATA%\AiAssistant` �
 **macOS**
 
 ```bash
-sudo installer -pkg AiAssistant-0.1.13-macos-arm64.pkg -target /
+sudo installer -pkg AiAssistant-0.2.0-macos-arm64.pkg -target /
 # 或解压 .app.zip 后拖入 /Applications
 ```
 
@@ -86,10 +86,10 @@ sudo installer -pkg AiAssistant-0.1.13-macos-arm64.pkg -target /
 **Linux**
 
 ```bash
-sudo apt install ./aiassistant_0.1.13_amd64.deb
+sudo apt install ./aiassistant_0.2.0_amd64.deb
 # 或
-tar -xzf aiassistant-0.1.13-linux-x64.tar.gz
-cd aiassistant-0.1.13-linux-x64 && ./aiassistant
+tar -xzf aiassistant-0.2.0-linux-x64.tar.gz
+cd aiassistant-0.2.0-linux-x64 && ./aiassistant
 ```
 
 便携包含顶层目录，不会向当前目录散落文件；启动器/二进制使用相对路径寻址。
@@ -102,7 +102,15 @@ cd aiassistant-0.1.13-linux-x64 && ./aiassistant
 | macOS | 新 pkg/app 替换 | 恢复旧 app 或 pkg | 删除 `/Applications/AiAssistant.app` |
 | Linux | 新 deb/tar 覆盖 | 重装旧 deb 或解压旧 tar | `apt remove aiassistant`；数据目录保留 |
 
-升级前执行 `--backup` 或复制数据目录。若已升级 Schema，回滚后需用对应版本备份恢复。卸载不会自动删除用户数据；需要彻底清除时先执行 `--purge-data --confirm-purge`。
+### 0.2.0 断代升级
+
+0.2.0 重新设计了存储 schema，**不读取也不迁移 0.1.x 的加密数据库、媒体或可移植备份**。升级步骤：
+
+1. 在 0.1.13 上用 `--backup` 导出需要保留的数据，或直接复制整个数据目录。
+2. 把旧数据目录移走或重命名（例如 `AiAssistant-0.1.13-backup`），不要在 0.2.0 首次启动时保留在同一路径。
+3. 安装并启动 0.2.0；应用会创建全新的基线数据库。
+
+0.1.x 备份只能由 0.1.13 恢复；0.2.0 的 `--purge-data` 也无法打开 0.1.x 数据库，彻底清除旧数据需手动删除旧目录。回滚到 0.1.13 时，必须同时恢复该版本的数据目录或备份，0.2.0 的新数据库对 0.1.13 不可读。
 
 ## 7. 发布校验清单
 
@@ -113,7 +121,7 @@ cd aiassistant-0.1.13-linux-x64 && ./aiassistant
 - [ ] macOS Helper 位于 `.app/Contents/MacOS/`；签名/公证/装订通过。
 - [ ] Linux tar 顶层目录正确；deb 版本/架构/依赖正确。
 - [ ] `AiAssistant-<ver>-SHA256SUMS.txt` 覆盖全部分发包；SBOM 校验通过。
-- [ ] 安装、升级、回滚、卸载在干净环境各验证一次。
+- [ ] 安装、升级、回滚、卸载在干净环境各验证一次；其中升级必须覆盖 `0.1.13 备份 → 移走数据目录 → 0.2.0 新库启动`。
 
 ## 8. 发布 P0 人工验收
 
@@ -150,7 +158,7 @@ dpkg -s aiassistant | grep -E 'Version|Architecture'
 sudo apt remove aiassistant
 ```
 
-验收记录至少包含：平台/版本、安装包 SHA-256、签名校验结果、首启完成、首份日报、暂停/恢复、删除撤销、通知点击（Windows/Linux）、升级/回滚/卸载、数据目录保留情况。任何一项失败即阻断发布。
+验收记录至少包含：平台/版本、安装包 SHA-256、签名校验结果、首启完成、首份日报、暂停/恢复、删除撤销、通知点击（Windows/Linux）、升级/回滚/卸载、数据目录保留情况；0.2.0 另加 0.1.13 备份、移走目录与新库启动。任何一项失败即阻断发布。
 
 ## 9. 已知限制
 

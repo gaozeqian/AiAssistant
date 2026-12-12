@@ -123,21 +123,15 @@
 
       <Border Grid.Column="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}">
         <Grid RowDefinitions="Auto,*">
-          <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-            <StackPanel DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" IsVisible="{Binding $parent[Grid].DataContext.HasSelectedEvent}">
-              <TextBlock Text="{Binding AppName}" FontSize="{DynamicResource FontSizeLabel}" Foreground="{DynamicResource AccentTextBrush}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,4" />
-              <TextBlock Text="{Binding CapturedTimeText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Text="{Binding DurationText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
-                         IsVisible="{Binding HasDuration}" />
-              <TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
-                         IsVisible="{Binding HasDisplayText}" />
-            </StackPanel>
-            <Border Grid.Column="1" Classes="accentBadge" VerticalAlignment="Top">
-              <TextBlock Text="仅本机" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource BadgeForegroundBrush}"
-                       automation:AutomationProperties.Name="数据仅保存在本机" />
-            </Border>
-          </Grid>
+          <StackPanel Grid.Row="0" DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" IsVisible="{Binding $parent[Grid].DataContext.HasSelectedEvent}">
+            <TextBlock Text="{Binding AppName}" FontSize="{DynamicResource FontSizeLabel}" Foreground="{DynamicResource AccentTextBrush}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,4" />
+            <TextBlock Text="{Binding CapturedTimeText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Text="{Binding DurationText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding HasDuration}" />
+            <TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding HasDisplayText}" />
+          </StackPanel>
 
           <ScrollViewer x:Name="DetailScroll" Grid.Row="1" Margin="0,20,0,0" Focusable="True">
             <StackPanel Spacing="{DynamicResource SpacingLg}">

@@ -41,7 +41,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
-            await UpsertContentRefAsync(conn, tx, staged, ct);
+            await UpsertMediaBlobAsync(conn, tx, staged, ct);
             await tx.CommitAsync(ct);
             return staged.Reference;
         }
@@ -63,8 +63,8 @@ public sealed class AesGcmMediaStore : IMediaStore
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT relative_path, kind
-                FROM content_refs
-                WHERE content_id = $id AND ref_count > 0;
+                FROM media_blobs
+                WHERE id = $id AND ref_count > 0;
                 """;
             cmd.Parameters.AddWithValue("$id", contentId);
             await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -119,9 +119,9 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            UPDATE content_refs
+            UPDATE media_blobs
             SET ref_count = ref_count + 1
-            WHERE content_id = $id
+            WHERE id = $id
             RETURNING ref_count;
             """;
         cmd.Parameters.AddWithValue("$id", contentId);
@@ -148,8 +148,8 @@ public sealed class AesGcmMediaStore : IMediaStore
         {
             selectCmd.Transaction = tx;
             selectCmd.CommandText = """
-                SELECT content_id, relative_path
-                FROM content_refs
+                SELECT id, relative_path
+                FROM media_blobs
                 WHERE (expires_at_utc IS NOT NULL AND expires_at_utc <= $nowUtc)
                    OR ref_count <= 0;
                 """;
@@ -163,7 +163,7 @@ public sealed class AesGcmMediaStore : IMediaStore
 
         foreach (var item in expired)
         {
-            await UnlinkContentRefAsync(conn, tx, item.ContentId, ct);
+            await UnlinkMediaAsync(conn, tx, item.ContentId, ct);
         }
 
         await tx.CommitAsync(ct);
@@ -207,8 +207,8 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using (var selectCmd = conn.CreateCommand())
         {
             selectCmd.CommandText = """
-                SELECT content_id, relative_path
-                FROM content_refs
+                SELECT id, relative_path
+                FROM media_blobs
                 WHERE ref_count > 0
                 ORDER BY created_at_utc ASC;
                 """;
@@ -243,7 +243,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
         foreach (var victim in victims)
         {
-            await UnlinkContentRefAsync(conn, tx, victim.ContentId, ct);
+            await UnlinkMediaAsync(conn, tx, victim.ContentId, ct);
         }
 
         await tx.CommitAsync(ct);
@@ -256,21 +256,13 @@ public sealed class AesGcmMediaStore : IMediaStore
         return victims.Count;
     }
 
-    /// <summary>Clears every reference to a blob and removes its content_refs row inside the transaction.</summary>
-    private static async Task UnlinkContentRefAsync(
+    /// <summary>Clears every reference to a blob and removes its media_blobs row inside the transaction.</summary>
+    private static async Task UnlinkMediaAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string contentId,
         CancellationToken ct)
     {
-        await using (var unlinkCmd = conn.CreateCommand())
-        {
-            unlinkCmd.Transaction = tx;
-            unlinkCmd.CommandText = "UPDATE events SET content_id = NULL WHERE content_id = $id;";
-            unlinkCmd.Parameters.AddWithValue("$id", contentId);
-            await unlinkCmd.ExecuteNonQueryAsync(ct);
-        }
-
         await using (var unlinkVoiceAudioCmd = conn.CreateCommand())
         {
             unlinkVoiceAudioCmd.Transaction = tx;
@@ -278,9 +270,9 @@ public sealed class AesGcmMediaStore : IMediaStore
             // then erased by retention" after the reference itself is gone.
             unlinkVoiceAudioCmd.CommandText = """
                 UPDATE voice_commands
-                SET audio_content_id = NULL,
+                SET audio_media_id = NULL,
                     audio_cleared_at_utc = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                WHERE audio_content_id = $id;
+                WHERE audio_media_id = $id;
                 """;
             unlinkVoiceAudioCmd.Parameters.AddWithValue("$id", contentId);
             await unlinkVoiceAudioCmd.ExecuteNonQueryAsync(ct);
@@ -289,7 +281,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using (var delCmd = conn.CreateCommand())
         {
             delCmd.Transaction = tx;
-            delCmd.CommandText = "DELETE FROM content_refs WHERE content_id = $id;";
+            delCmd.CommandText = "DELETE FROM media_blobs WHERE id = $id;";
             delCmd.Parameters.AddWithValue("$id", contentId);
             await delCmd.ExecuteNonQueryAsync(ct);
         }
@@ -382,7 +374,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         return new StagedEncryptedBlob(contentRef, relativePath, fullPath);
     }
 
-    internal static async Task UpsertContentRefAsync(
+    internal static async Task UpsertMediaBlobAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         StagedEncryptedBlob staged,
@@ -391,12 +383,12 @@ public sealed class AesGcmMediaStore : IMediaStore
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO content_refs (
-                content_id, kind, sha256_hex, plaintext_length, relative_path, ref_count, phash, created_at_utc, expires_at_utc
+            INSERT INTO media_blobs (
+                id, kind, sha256_hex, byte_length, relative_path, ref_count, perceptual_hash, created_at_utc, expires_at_utc
             ) VALUES (
                 $id, $kind, $sha, $len, $relPath, 1, $phash, $createdAt, $expiresAt
             )
-            ON CONFLICT(content_id) DO UPDATE SET ref_count = ref_count + 1;
+            ON CONFLICT(id) DO UPDATE SET ref_count = ref_count + 1;
             """;
         cmd.Parameters.AddWithValue("$id", staged.Reference.ContentId);
         cmd.Parameters.AddWithValue("$kind", (int)staged.Reference.Kind);
@@ -421,7 +413,7 @@ public sealed class AesGcmMediaStore : IMediaStore
     {
         await using var selectCmd = conn.CreateCommand();
         selectCmd.Transaction = tx;
-        selectCmd.CommandText = "SELECT ref_count, relative_path FROM content_refs WHERE content_id = $id;";
+        selectCmd.CommandText = "SELECT ref_count, relative_path FROM media_blobs WHERE id = $id;";
         selectCmd.Parameters.AddWithValue("$id", contentId);
 
         int currentCount;
@@ -442,7 +434,7 @@ public sealed class AesGcmMediaStore : IMediaStore
         {
             await using var delCmd = conn.CreateCommand();
             delCmd.Transaction = tx;
-            delCmd.CommandText = "DELETE FROM content_refs WHERE content_id = $id;";
+            delCmd.CommandText = "DELETE FROM media_blobs WHERE id = $id;";
             delCmd.Parameters.AddWithValue("$id", contentId);
             await delCmd.ExecuteNonQueryAsync(ct);
             var fullPath = Path.Combine(_connectionFactory.Options.MediaDirectory, relativePath);
@@ -452,7 +444,7 @@ public sealed class AesGcmMediaStore : IMediaStore
 
         await using var updCmd = conn.CreateCommand();
         updCmd.Transaction = tx;
-        updCmd.CommandText = "UPDATE content_refs SET ref_count = $next WHERE content_id = $id;";
+        updCmd.CommandText = "UPDATE media_blobs SET ref_count = $next WHERE id = $id;";
         updCmd.Parameters.AddWithValue("$next", nextCount);
         updCmd.Parameters.AddWithValue("$id", contentId);
         await updCmd.ExecuteNonQueryAsync(ct);

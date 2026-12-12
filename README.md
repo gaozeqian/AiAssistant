@@ -47,7 +47,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --smoke-che
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-range --from 2026-11-16 --to 2026-11-22
 ```
 
-前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。安装后不带默认模型：首次运行先走三步向导（权限 → 模型 → 隐私默认值），模型也可稍后在「设置 → 模型配置」选定（或写 `models.json`、设置 `AIASSISTANT_CHAT_MODEL` 等环境变量）。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
+前置：.NET SDK 10.0.x（`global.json` 锁定，允许向 11+ 前滚）。安装后不带默认模型：首次运行先走四步向导（权限 → 模型 → 隐私默认值 → 完成），模型也可稍后在「设置 → 模型与端点」选定（或写 `models.json`、设置 `AIASSISTANT_CHAT_MODEL` 等环境变量）。完整环境与构建见 [开发文档](docs/development/setup-and-build.md)。
 
 ## 目录导览
 
@@ -81,7 +81,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 
 ## 当前状态
 
-版本 `0.1.13`。三平台构建、测试、打包与文档体系已收口；当前测试 475 例（470 通过 / 5 跳过）、0 失败。剩余项（正式证书、macOS CI 真机、Intel 包等）见 [路线图](docs/release/roadmap.md)。
+版本 `0.2.0`。**0.2.0 为断代升级**：存储 schema 重新设计，0.1.x 数据目录需先用 0.1.13 备份并移走；升级说明见 [发布与部署](docs/release/release-and-deployment.md)。构建、测试与文档体系继续收口，当前测试与验收基线见 [路线图](docs/release/roadmap.md)。
 
 ## 隐私与许可
 

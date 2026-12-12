@@ -24,7 +24,7 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
         await using (var delete = conn.CreateCommand())
         {
             delete.Transaction = tx;
-            delete.CommandText = "DELETE FROM calendar_events;";
+            delete.CommandText = "DELETE FROM calendar_occurrences;";
             await delete.ExecuteNonQueryAsync(ct);
         }
 
@@ -33,9 +33,9 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
             await using var insert = conn.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText = """
-                INSERT OR REPLACE INTO calendar_events (
-                    event_key, uid, source, start_utc, end_utc, local_date, time_zone_id,
-                    summary, location, all_day, recurrence_id, last_synced_at_utc)
+                INSERT OR REPLACE INTO calendar_occurrences (
+                    id, uid, source, starts_at_utc, ends_at_utc, local_date, time_zone_id,
+                    summary, location, all_day, recurrence_id, synced_at_utc)
                 VALUES (
                     $key, $uid, $source, $start, $end, $date, $zone,
                     $summary, $location, $allDay, $recurrence, $synced);
@@ -71,11 +71,11 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT uid, source, start_utc, end_utc, local_date, time_zone_id,
-                   summary, location, all_day, recurrence_id, last_synced_at_utc
-            FROM calendar_events
+            SELECT uid, source, starts_at_utc, ends_at_utc, local_date, time_zone_id,
+                   summary, location, all_day, recurrence_id, synced_at_utc
+            FROM calendar_occurrences
             WHERE local_date >= $from AND local_date <= $to
-            ORDER BY start_utc, summary COLLATE NOCASE;
+            ORDER BY starts_at_utc, summary COLLATE NOCASE;
             """;
         cmd.Parameters.AddWithValue("$from", fromDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$to", toDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -93,7 +93,7 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM calendar_events;";
+        cmd.CommandText = "SELECT COUNT(*) FROM calendar_occurrences;";
         var result = await cmd.ExecuteScalarAsync(ct);
         return result is null or DBNull ? 0 : Convert.ToInt32(result, CultureInfo.InvariantCulture);
     }
@@ -102,7 +102,7 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT MAX(last_synced_at_utc) FROM calendar_events;";
+        cmd.CommandText = "SELECT MAX(synced_at_utc) FROM calendar_occurrences;";
         var result = await cmd.ExecuteScalarAsync(ct);
         return result is string text &&
                DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
@@ -114,7 +114,7 @@ public sealed class SqliteCalendarRepository(EncryptedSqliteConnectionFactory co
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM calendar_events;";
+        cmd.CommandText = "DELETE FROM calendar_occurrences;";
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

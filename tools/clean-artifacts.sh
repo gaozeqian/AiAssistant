@@ -16,7 +16,7 @@ usage() {
 按生命周期分层清理产物目录。默认 dry-run，不删除任何文件。
 
 保留策略:
-  bin/ obj/ publish/ staging/ test/ tmp/ build/ evidence/  可重建或旧布局，默认全部可删
+  bin/ obj/ publish/ staging/ test/ tmp/  可重建或临时工作区，默认全部可删
   dist/<version>/                    最终分发目录，保留最新 1 个版本
   cache/models/                      外部模型缓存；仅在 --models 时清理，_retired 永不清理
   test-results/e2e/                  UI 截图与报告，保留最近 5 轮
@@ -67,8 +67,8 @@ log "产物根：$ROOT"
 PLAN=()
 add_path() { PLAN+=("$1|$2|$3"); }
 
-for dir in bin obj publish staging test tmp build evidence; do
-  [[ -d "$ROOT/$dir" ]] && add_path "可重建" "$ROOT/$dir" "构建/暂存/临时或旧布局"
+for dir in bin obj publish staging test tmp; do
+  [[ -d "$ROOT/$dir" ]] && add_path "可重建" "$ROOT/$dir" "构建/暂存/临时工作区"
 done
 
 # dist：保留版本号最大的一个目录，删除其余。

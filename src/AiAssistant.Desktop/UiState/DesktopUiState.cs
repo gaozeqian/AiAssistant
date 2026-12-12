@@ -14,4 +14,10 @@ public sealed record DesktopUiState(
     WindowPlacement? SettingsWindow = null,
     WindowPlacement? DiagnosticsWindow = null,
     int? LastSettingsCategory = null,
-    int LastDiagnosticsTab = 0);
+    int LastDiagnosticsTab = 0)
+{
+    public const int CurrentVersion = 2;
+
+    /// <summary>File format version. 0.1.x files had no version and are discarded as a whole.</summary>
+    public int Version { get; init; } = CurrentVersion;
+}

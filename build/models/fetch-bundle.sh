@@ -26,7 +26,6 @@ usage() {
 
 选项:
   --with-whisper    透传给 stage-bundle.sh：额外打包 Whisper ggml-small
-  --with-rapidocr   已废弃：RapidOCR 现在始终随包，保留该参数仅为兼容旧脚本
   --dry-run         只列出将下载的资产，不联网、不写入
   -h, --help        显示本帮助
 
@@ -42,10 +41,6 @@ DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --with-whisper) PASSTHROUGH+=("$1"); shift ;;
-    --with-rapidocr)
-      log "提示：--with-rapidocr 已废弃，RapidOCR 现在始终随包。"
-      shift
-      ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;

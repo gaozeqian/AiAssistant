@@ -44,6 +44,9 @@ public sealed partial class DesktopViewModelTests
         Assert.Contains("安全擦除过期或超限媒体 3 个", viewModel.RetentionText);
         Assert.Single(viewModel.RecentLogs);
         Assert.False(viewModel.HasExportPreview);
+        Assert.StartsWith("最后刷新：", viewModel.HeaderSubtitle, StringComparison.Ordinal);
+        Assert.DoesNotContain("Headless test platform", viewModel.HeaderSubtitle, StringComparison.Ordinal);
+        Assert.Contains("平台：Headless test platform", viewModel.SummaryText, StringComparison.Ordinal);
 
         await viewModel.GeneratePreviewCommand.ExecuteAsync(null);
         Assert.True(viewModel.HasExportPreview);
@@ -806,6 +809,9 @@ public sealed partial class DesktopViewModelTests
         Assert.True(shell.IsOnboardingVisible);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
             .Any(block => block.Text == "开始使用时光"));
+        var overlay = window.GetVisualDescendants().OfType<Grid>()
+            .Single(grid => AutomationProperties.GetName(grid) == "首启设置向导");
+        Assert.Equal(2, Grid.GetColumnSpan(overlay));
 
         await onboarding.SkipCommand.ExecuteAsync(null);
         Dispatcher.UIThread.RunJobs();

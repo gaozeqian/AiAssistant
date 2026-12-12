@@ -1,7 +1,9 @@
 using System.Reflection;
 using System.Text;
 using AiAssistant.Application.Diagnostics;
+using AiAssistant.Application.Ports;
 using AiAssistant.Core.Configuration;
+using AiAssistant.Core.Exceptions;
 using AiAssistant.Desktop.UiState;
 using AiAssistant.Host.Commands;
 using Avalonia;
@@ -108,6 +110,25 @@ public static class Program
                     SuppressedExceptionLog.Trace("Host.Program.Main", ex);
                 }
             }
+        }
+        catch (LegacyStorageException ex)
+        {
+            Console.Error.WriteLine($"AiAssistant: {ex.Message}");
+            try
+            {
+                var notification = new Desktop.DesktopNotificationService();
+                notification
+                    .NotifyAsync(new DesktopNotification("时光 0.2.0 需要新的数据目录", ex.Message))
+                    .WaitAsync(TimeSpan.FromSeconds(3))
+                    .GetAwaiter()
+                    .GetResult();
+            }
+            catch (Exception notifyEx)
+            {
+                SuppressedExceptionLog.Trace("Host.Program.Main.LegacyStorageNotice", notifyEx);
+            }
+
+            return 2;
         }
         catch (ArgumentException ex)
         {

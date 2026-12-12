@@ -9,7 +9,7 @@
       <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="诊断导出（脱敏）" Classes="cardTitle" />
-          <TextBlock Text="先生成预览，确认后再保存为 Markdown / SVG / PNG / PDF / JSON。导出内容只有平台、数据库健康、采集管道、能力状态、最近任务与脱敏日志等元数据，不含活动正文、密钥或完整文件路径。"
+          <TextBlock Text="先生成预览，确认后再保存为 Markdown / SVG / PNG / PDF / JSON。"
                      TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
           <WrapPanel>
             <Button Classes="secondary" Content="生成预览" Command="{Binding GeneratePreviewCommand}" Margin="0,0,8,0"
@@ -24,7 +24,6 @@
                      TextWrapping="Wrap" IsVisible="{Binding HasExportStatus}" />
         </StackPanel>
       </Border>
-      <TextBlock Text="{Binding LastRefreshText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,12" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>

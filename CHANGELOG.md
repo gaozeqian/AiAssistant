@@ -2,9 +2,13 @@
 
 本文件记录 AiAssistant 的用户可见变更。格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer 2.0.0](https://semver.org/lang/zh-CN/)。
 
-版本号以仓库根 `Directory.Build.props` 的 `VersionPrefix` 为准，本文件首条必须与之一致。
+版本号以仓库根 `Directory.Build.props` 的 `VersionPrefix` 为准；本文件最新已发布版本必须与之一致。
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-12
+
+**断代升级。** 0.2.0 重新设计存储 schema，不再读取或迁移 0.1.x 的加密数据库、媒体与可移植备份。升级前请用 0.1.13 的 `--backup` 导出或复制整个数据目录，再移走旧目录后启动 0.2.0；回滚同样需要 0.1.13 与旧数据目录。详细步骤见 [发布与部署](docs/release/release-and-deployment.md) §6。
 
 ### Added
 
@@ -45,7 +49,9 @@
 
 ### Changed
 
+- 存储 schema 重新设计为单一基线 `schema_info`（v20）：`content_refs` → `media_blobs`，daily/weekly/range 合并为 `reports`，`event_vectors` → `event_embeddings`，项目归属与日历表统一命名；启用 `STRICT`/`CHECK`、外键级联与 partial index。0.1.x 数据库没有 `schema_info`，启动时拒绝打开而不是原地迁移。
 - 主导航改为 4 个工作区（时间线 / 检索与问答 / 日报与周报 / 会议）＋左侧栏与底部状态栏；设置改为独立窗口，诊断改为帮助菜单下的独立窗口。设置窗口按常规与外观、采集与隐私、语音、日报与模板、模型与端点、项目与归因、日历、本地 MCP、数据与存储九类组织，支持分类搜索、未保存修改的保存/放弃提示与「立即重启/稍后」；诊断窗口拆分为概览、能力、任务、日志、导出五个标签。
+- 精简界面文案：移除侧栏底部与状态栏重复的数据边界说明、时间线详情重复的「仅本机」徽标、诊断页重复的平台与刷新信息，并压缩诊断页长说明。
 - 四个工作区统一页头、空态与主从布局：时间线日期/刷新移到页头，列表与详情之间可拖动分隔条并按工作区记忆宽度；窄窗口自动收起侧栏；时间线支持方向键选择、Enter 进入详情。
 - 破坏性操作统一走确认对话框：时间线删除/合并/排除不再使用行内二次点击；数据页删除日期使用确认框，清空全部必须输入「删除全部」；备份密钥与恢复密钥改为模态输入/确认流程，恢复完成后提示立即重启或稍后。
 - 检索回答支持复制与折叠；日报、周报、区间报告与会议列表的空态都给出下一步操作。
@@ -67,22 +73,30 @@
 - 顶栏新增数据边界徽标：已暂停 / 仅本机 / 企业内网 / 公网已授权 / 公网未授权。
 - 自定义采集黑名单写入 `preferences.json`，重启后继续生效；此前只存在于内存。
 - 后台事件索引 worker 在公网 embedding 档位下等待运行时授权，授权后自动开始，撤销后停止。
-
-### Changed
-
 - 选择公网档位不再等同于同意：任一端点为 `PublicCloud` 时 `RequirePublicCloudConsent` 为真，实际外发需单独授权。
 - 暂停期间语音命令仍会执行（包括「恢复采集」），但不持久化命令音频与命令记录。
 - 检索索引升级：新增 FTS5 `event_fts`（trigram）全文索引；向量查询首选 `vec_events` 的 `vec0` KNN（cosine + `local_date/app_name` 元数据过滤），索引缺失/不完整/查询失败时回退加密表 SIMD。问答的历史日期范围不再“先取全局 TopK 再过滤”。
 - 新增后台事件索引 worker：按 newest-first 回填未索引事件；本机/内网 embedding 自动运行，公网 embedding 在授权后自动运行。
 - `IndexDateAsync`/`RebuildAllAsync` 改为 keyset 分页加载，去掉 10,000 条上限；重建按 newest-first。
-- 向量重建支持 checkpoint 续跑：同一模型/维度下按批 upsert 并持久化 `vector_rebuild_state` 游标；中断后再次 `--rebuild-vectors` 从游标继续。模型/维度变化仍走单事务原子重建。
-- 升级后首次检索会在需要时从 `event_vectors` 惰性回填 `vec_events`；回填完成前结果正确但延迟较高。
+- 向量重建支持 checkpoint 续跑：同一模型/维度下按批 upsert 并持久化 `embedding_rebuild_state` 游标；中断后再次 `--rebuild-vectors` 从游标继续。模型/维度变化仍走单事务原子重建。
+- 升级后首次检索会在需要时从 `event_embeddings` 惰性回填 `vec_events`；回填完成前结果正确但延迟较高。
 - 界面默认字号统一跟随正文令牌（12px）：此前未单独标注字号的文字使用控件库默认的 14px，同一个次要按钮在隐私页与报告页大小不一；设置、本地诊断等页面的正文与按钮因此小一号，布局与功能不变。
 - 快捷键帮助或首启向导打开期间，Ctrl+数字、Ctrl+F、F5 不再作用于遮罩背后的页面；关闭后恢复。
 - 报告正文的 Markdown 排版接入应用字号：正文 12px，标题 24 / 20 / 18 / 15 / 13px，代码块使用应用的等宽字体；此前为控件库默认的正文 14px、一级标题 44.8px。
 
+### Removed
+
+- `AIASSISTANT_VOICE_DISABLE_CHIME`：改用正向的 `AIASSISTANT_VOICE_WAKE_CHIME`。
+- `AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS`：命令音频保留天数只由「数据与存储 → 保留与清理」（`retention.json`）管理。
+- `models.json` schema 1/2 读取：只接受 schema 3；旧文件按「未配置模型」启动，保存后覆盖为 schema 3。
+- 0.1.x `ui-state.json` 页面序号兼容：文件缺少 `version` 或版本不是 2 时整体重置为默认桌面状态。
+- `restore-pending.zip`（≤0.1.6）遗留恢复标记处理。
+- `build/models/*.sh` 的 `--with-rapidocr` 兼容参数；RapidOCR 始终随包。
+
 ### Fixed
 
+- 首启向导与快捷键帮助覆盖层补齐跨列：此前只覆盖根 Grid 的第 0 列，显示期间会把侧栏列撑到约 700px、主内容挤到右侧，时间线详情出现逐字竖排；现在两者都覆盖整个窗口并保留背景遮罩。
+- 设置页的采集、证据通道、MCP 与语音开关补上可见设置名称：此前 ToggleSwitch 只显示「已开启/已关闭」，用户无法判断开关控制什么；自动化名称保持不变。
 - macOS Helper 监督循环把心跳写入期间的 `Broken pipe` 视为普通断连并进入重启退避，退出时后台监督任务的异常也不再从 `DisposeAsync` 抛出；修复 Linux CI 上 `TccRevocationDegradesOnlyAffectedCapabilities_AndCrashRestartsWithFreshToken` 的间歇失败。
 - NuGet 审计：`Microsoft.Extensions.*` 升级到 11.0.1，传递依赖 `System.Text.Json` 随之升到 11.0.1，消除 GHSA-jhxf-6qff-p2jg 高危告警；`--warnaserror` 构建不再需要关闭 `NuGetAudit`。
 - 只读 MCP 的 `activity_stats` 改为仓储层 GROUP BY 聚合，不再在 10,000 条事件处静默截断；区间统计现在覆盖完整事件集。

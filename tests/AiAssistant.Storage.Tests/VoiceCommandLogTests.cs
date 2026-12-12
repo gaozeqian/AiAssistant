@@ -53,14 +53,13 @@ public sealed class VoiceCommandLogTests : IDisposable
                 "GenerateReport",
                 "{}",
                 ModelEndpointTier.LocalOffline,
-                null,
                 null),
             CancellationToken.None);
 
         await using (var conn = await factory.OpenConnectionAsync(CancellationToken.None))
         await using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT transcript, audio_content_id FROM voice_commands WHERE id = 'cmd_1';";
+            cmd.CommandText = "SELECT transcript, audio_media_id FROM voice_commands WHERE id = 'cmd_1';";
             await using var reader = await cmd.ExecuteReaderAsync();
             Assert.True(await reader.ReadAsync());
             Assert.Equal(transcript, reader.GetString(0));
@@ -87,9 +86,17 @@ public sealed class VoiceCommandLogTests : IDisposable
         var factory = new EncryptedSqliteConnectionFactory(options, keyStore);
         var maintenance = new SqliteDatabaseMaintenanceService(factory);
         var log = new SqliteVoiceCommandLog(factory);
+        var media = new AesGcmMediaStore(factory, keyStore);
         await maintenance.InitializeAsync(CancellationToken.None);
 
         var start = new DateTimeOffset(2026, 11, 20, 9, 0, 0, TimeSpan.Zero);
+        await media.PutAsync(
+            new ContentWriteRequest(
+                "cnt_audio_2",
+                ContentKind.AudioPcm16Wav,
+                new byte[] { 0x52, 0x49, 0x46, 0x46 },
+                start),
+            CancellationToken.None);
         for (var i = 0; i < 3; i++)
         {
             await log.AppendAsync(
@@ -101,7 +108,6 @@ public sealed class VoiceCommandLogTests : IDisposable
                     i == 2 ? "AskQuestion" : "PauseCapture",
                     "{}",
                     ModelEndpointTier.LocalOffline,
-                    null,
                     i == 2 ? "cnt_audio_2" : null),
                 CancellationToken.None);
         }
@@ -147,7 +153,6 @@ public sealed class VoiceCommandLogTests : IDisposable
                 "PauseCapture",
                 "{}",
                 ModelEndpointTier.LocalOffline,
-                null,
                 reference.ContentId),
             CancellationToken.None);
 
@@ -160,7 +165,7 @@ public sealed class VoiceCommandLogTests : IDisposable
 
         await using var conn = await factory.OpenConnectionAsync(CancellationToken.None);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT transcript, audio_content_id, audio_cleared_at_utc FROM voice_commands WHERE id = 'cmd_audio';";
+        cmd.CommandText = "SELECT transcript, audio_media_id, audio_cleared_at_utc FROM voice_commands WHERE id = 'cmd_audio';";
         await using var reader = await cmd.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.Equal("暂停采集", reader.GetString(0));

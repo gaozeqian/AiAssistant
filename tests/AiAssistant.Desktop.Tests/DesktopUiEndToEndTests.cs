@@ -201,6 +201,7 @@ public sealed partial class DesktopViewModelTests
         var searchBox = TextBoxByName(window, "搜索应用、标题或正文");
         searchBox.Focus();
         var help = Assert.IsType<Border>(ByAutomationName<Control>(window, "键盘快捷键帮助"));
+        Assert.Equal(2, Grid.GetColumnSpan(help));
 
         window.KeyPress(Key.F1, RawInputModifiers.None, PhysicalKey.F1, "F1");
         await WaitUntilAsync(() => shell.IsShortcutHelpVisible && FocusIsInside(window, help));
@@ -936,7 +937,7 @@ public sealed partial class DesktopViewModelTests
         var voiceLog = new FakeVoiceCommandLog();
         voiceLog.Records.Add(new VoiceCommandLogRecord(
             "e2e-cmd", DateTimeOffset.UtcNow, "你好时光，帮我生成一下今天的日报", "生成日报", "GenerateReport", "{}",
-            ModelEndpointTier.LocalOffline, null, null));
+            ModelEndpointTier.LocalOffline, null));
 
         return new ShellViewModel(
             new TimelineViewModel(new TimelineUseCase(options.Repository, new FakeMediaStore(), clock)),

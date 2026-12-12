@@ -285,12 +285,12 @@ public sealed class DependencyRuleTests
         [
             "ReportMarkdownBuilder", "PromptMinimizer", "ResidualSensitiveDataDetector",
             "X11WindowActivitySource", "LocalModelGateway", "TimeoutModelGateway",
-            "SlidingWindowRateLimiter", "SchemaMigrator", "VoiceCommandParser",
+            "SlidingWindowRateLimiter", "StorageSchema", "VoiceCommandParser",
             "CommandAudioWavEncoder", "RapidOcrCtcDecoder", "RapidOcrDetPostProcessor",
             "RapidOcrImage", "EnergyTurnDiarizationEngine",
-            "DailyReportStats", "ModelsFileDocument", "ModelsFileDocumentV1",
-            "ModelPolicyDocumentV1", "ModelEndpointDocument", "ModelEndpointDocumentV1",
-            "EmbeddingEndpointDocumentV1", "PendingAction"
+            "DailyReportStats", "ModelsFileDocument",
+            "ModelEndpointDocument",
+            "PendingAction"
         ];
 
         foreach (var name in internalOnly)

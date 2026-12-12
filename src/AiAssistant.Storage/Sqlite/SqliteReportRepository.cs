@@ -1,12 +1,11 @@
 using System.Globalization;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
-using AiAssistant.Core.ValueObjects;
 using Microsoft.Data.Sqlite;
 
 namespace AiAssistant.Storage.Sqlite;
 
-/// <summary>Versioned encrypted daily report repository; each append atomically allocates the next version.</summary>
+/// <summary>Versioned encrypted daily report repository backed by the unified reports table.</summary>
 public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory connectionFactory) : IReportRepository
 {
     public async Task<DailyReport?> GetLatestAsync(DateOnly localDate, CancellationToken ct)
@@ -14,15 +13,16 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
-            SELECT {Columns}
-            FROM daily_reports
-            WHERE local_date = $date
+            SELECT {SqliteReportStore.Columns}
+            FROM reports
+            WHERE kind = {SqliteReportStore.DailyKind}
+              AND period_start = $date AND period_end = $date
             ORDER BY version DESC
             LIMIT 1;
             """;
-        cmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$date", SqliteReportStore.Format(localDate));
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? Read(reader) : null;
+        return await reader.ReadAsync(ct) ? SqliteReportStore.ReadDaily(reader) : null;
     }
 
     public async Task<IReadOnlyList<DailyReport>> ListVersionsAsync(DateOnly localDate, CancellationToken ct)
@@ -31,17 +31,18 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
-            SELECT {Columns}
-            FROM daily_reports
-            WHERE local_date = $date
+            SELECT {SqliteReportStore.Columns}
+            FROM reports
+            WHERE kind = {SqliteReportStore.DailyKind}
+              AND period_start = $date AND period_end = $date
             ORDER BY version DESC
             LIMIT 100;
             """;
-        cmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$date", SqliteReportStore.Format(localDate));
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            reports.Add(Read(reader));
+            reports.Add(SqliteReportStore.ReadDaily(reader));
         }
 
         return reports;
@@ -64,50 +65,27 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
 
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
-
-        int nextVersion;
-        await using (var versionCmd = conn.CreateCommand())
-        {
-            versionCmd.Transaction = tx;
-            versionCmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM daily_reports WHERE local_date = $date;";
-            versionCmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            nextVersion = Convert.ToInt32(await versionCmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) + 1;
-        }
-
-        var id = StableId.NewReportId(generatedAtUtc);
-        await using (var insertCmd = conn.CreateCommand())
-        {
-            insertCmd.Transaction = tx;
-            insertCmd.CommandText = """
-                INSERT INTO daily_reports (
-                    id, local_date, version, markdown, stats_json, model_id,
-                    endpoint_tier, redaction_applied, trigger_source, generated_at_utc,
-                    review_state, confirmed_at_utc, review_note
-                ) VALUES (
-                    $id, $date, $version, $markdown, $stats, $model,
-                    $tier, $redaction, $trigger, $generatedAt,
-                    $reviewState, NULL, NULL
-                );
-                """;
-            insertCmd.Parameters.AddWithValue("$id", id);
-            insertCmd.Parameters.AddWithValue("$date", localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            insertCmd.Parameters.AddWithValue("$version", nextVersion);
-            insertCmd.Parameters.AddWithValue("$markdown", markdown);
-            insertCmd.Parameters.AddWithValue("$stats", statsJson);
-            insertCmd.Parameters.AddWithValue("$model", modelId);
-            insertCmd.Parameters.AddWithValue("$tier", (int)endpointTier);
-            insertCmd.Parameters.AddWithValue("$redaction", redactionApplied ? 1 : 0);
-            insertCmd.Parameters.AddWithValue("$trigger", (int)triggerSource);
-            insertCmd.Parameters.AddWithValue("$generatedAt", generatedAtUtc.ToUniversalTime().ToString("O"));
-            insertCmd.Parameters.AddWithValue("$reviewState", (int)ReportReviewState.Draft);
-            await insertCmd.ExecuteNonQueryAsync(ct);
-        }
-
+        var (id, version) = await SqliteReportStore.InsertAsync(
+            conn,
+            tx,
+            SqliteReportStore.DailyKind,
+            localDate,
+            localDate,
+            markdown,
+            statsJson,
+            modelId,
+            (int)endpointTier,
+            redactionApplied,
+            triggerSource,
+            generatedAtUtc,
+            ReportReviewState.Draft,
+            ct);
         await tx.CommitAsync(ct);
+
         return new DailyReport(
             id,
             localDate,
-            nextVersion,
+            version,
             markdown,
             statsJson,
             modelId,
@@ -131,11 +109,11 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            UPDATE daily_reports
+            UPDATE reports
             SET review_state = $state,
                 confirmed_at_utc = $confirmedAt,
                 review_note = $note
-            WHERE id = $id;
+            WHERE id = $id AND kind = 0;
             """;
         cmd.Parameters.AddWithValue("$state", (int)state);
         cmd.Parameters.AddWithValue("$confirmedAt", (object?)confirmedAtUtc?.ToUniversalTime().ToString("O") ?? DBNull.Value);
@@ -149,7 +127,7 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
         ArgumentException.ThrowIfNullOrWhiteSpace(reportId);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "UPDATE daily_reports SET review_note = $note WHERE id = $id;";
+        cmd.CommandText = "UPDATE reports SET review_note = $note WHERE id = $id AND kind = 0;";
         cmd.Parameters.AddWithValue("$note", (object?)note ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", reportId);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
@@ -159,36 +137,10 @@ public sealed class SqliteReportRepository(EncryptedSqliteConnectionFactory conn
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT MIN(generated_at_utc) FROM daily_reports;";
+        cmd.CommandText = "SELECT MIN(generated_at_utc) FROM reports WHERE kind = 0;";
         var value = await cmd.ExecuteScalarAsync(ct);
         return value is string text && !string.IsNullOrWhiteSpace(text)
             ? DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
             : null;
     }
-
-    private const string Columns = """
-        id, local_date, version, markdown, stats_json, model_id,
-        endpoint_tier, redaction_applied, trigger_source, generated_at_utc,
-        review_state, confirmed_at_utc, review_note
-        """;
-
-    private static DailyReport Read(SqliteDataReader reader) =>
-        new(
-            reader.GetString(0),
-            DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture),
-            reader.GetInt32(2),
-            reader.GetString(3),
-            reader.GetString(4),
-            reader.GetString(5),
-            (ModelEndpointTier)reader.GetInt32(6),
-            reader.GetInt32(7) != 0,
-            (ReportTriggerSource)reader.GetInt32(8),
-            DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind))
-        {
-            ReviewState = reader.IsDBNull(10) ? null : (ReportReviewState)reader.GetInt32(10),
-            ConfirmedAtUtc = reader.IsDBNull(11)
-                ? null
-                : DateTimeOffset.Parse(reader.GetString(11), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-            ReviewNote = reader.IsDBNull(12) ? null : reader.GetString(12)
-        };
 }

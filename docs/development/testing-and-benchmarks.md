@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -102,7 +102,7 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 
 会议验收 manifest 含 `meetings`（id/date/app/title/transcripts）与 `nonMeetings`（id/date/events）；会议转录可用 AMI Meeting Corpus（CC BY 4.0）等公开真实会议语料，窗口包装为受控证据。报告写入 `artifacts/test-results/meeting-acceptance/`，会议摘要需未降级且 3–5 条结论、每条有证据，非会议不得检出片段；≥8/10 摘要且 ≤1/10 误报时退出码 0。
 
-`--ui-e2e` 只在 Debug 构建启用：它把 `AIASSISTANT_DATA_DIRECTORY` 指向 `artifacts/tmp/ui-e2e/<id>`，写入隔离的本机模型配置并种入时间线、N5 合并/删除、N7 周报、N8 区间与 N9 会议数据，然后驱动真实 Avalonia 窗口跑 N1–N10、设置九分类、诊断五标签、关于窗口、确认对话框与回归路径。每一步截图与 `report.md` 写入 `artifacts/test-results/e2e/`。本机模型不可用时模型相关步骤会失败，不会伪造结果。Windows 11 基线：27 步、0 失败、1 跳过（语音资产缺失），截图/报告见 `artifacts/test-results/e2e/ui-20261212-091305/`。
+`--ui-e2e` 只在 Debug 构建启用：它把 `AIASSISTANT_DATA_DIRECTORY` 指向 `artifacts/tmp/ui-e2e/<id>`，写入隔离的本机模型配置并种入时间线、N5 合并/删除、N7 周报、N8 区间与 N9 会议数据，然后驱动真实 Avalonia 窗口跑 N1–N10、设置九分类、诊断五标签、关于窗口、确认对话框与回归路径。每一步截图与 `report.md` 写入 `artifacts/test-results/e2e/`。本机模型不可用时模型相关步骤会失败，不会伪造结果。2026-12-12 在 Windows 11 实测 39 步、0 失败、1 跳过（语音资产缺失），覆盖首启四步、时间线筛选/删除/合并/会议标记、检索问答与复制、日报审阅/版本对比/五种导出、周报/区间/会议、项目规则、日历导入、MCP 令牌轮换、九类设置、五个诊断标签、加密备份与删除确认；报告与截图见 `artifacts/test-results/e2e/ui-20261212-125850/`。
 
 检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取、软删除/合并与暂存重建；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker`、checkpoint 续跑、模型/维度变化的 staging 重建与启动续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖，10 万事件 LIKE 成本由 `--benchmark-search-100k` 覆盖。
 
