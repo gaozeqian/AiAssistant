@@ -30,6 +30,6 @@ bash tools/clean-artifacts.sh --apply    # 真正删除（按子目录确认）
 # 基准（报告写入 artifacts/test-results/benchmarks）
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --benchmark-retrieval
 
-# 真实窗口自驱动（截图与报告写入 artifacts/test-results/e2e）
-dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
+# 真实窗口自驱动（截图与报告写入 artifacts/test-results/e2e；钩子只在 Debug/CI 构建启用）
+dotnet run --project tools/AiAssistant.Diagnostics.Host -c Debug -- --ui-e2e
 ```

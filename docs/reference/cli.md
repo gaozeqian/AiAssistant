@@ -65,7 +65,8 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --benchmar
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --benchmark-asr --samples <dir>
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --benchmark-kws --samples <dir>
 dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --benchmark-ocr --samples <dir>
-dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
+# --ui-e2e 的自驱动钩子只在 Debug/CI 构建启用，发布构建会忽略该参数
+dotnet run --project tools/AiAssistant.Diagnostics.Host -c Debug -- --ui-e2e
 ```
 
 ## 7. 退出码
