@@ -11,7 +11,7 @@
     No second dotnet publish is performed.
 
 .EXAMPLE
-    pwsh build/package/package-windows-msi.ps1 -Version 0.1.0
+    pwsh build/package/package-windows-msi.ps1 -Version 0.2.0
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(

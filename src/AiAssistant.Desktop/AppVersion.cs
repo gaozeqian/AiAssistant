@@ -8,7 +8,7 @@ namespace AiAssistant.Desktop;
 /// </summary>
 internal static class AppVersion
 {
-    /// <summary>e.g. <c>v0.1.13</c>; never empty so the header always has something to show.</summary>
+    /// <summary>e.g. <c>v0.2.0</c>; never empty so the header always has something to show.</summary>
     public static string Display { get; } = Resolve();
 
     private static string Resolve()
