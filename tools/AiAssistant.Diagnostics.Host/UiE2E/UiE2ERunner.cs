@@ -299,7 +299,11 @@ public static class UiE2ERunner
             // On Wayland the first capture opens the desktop portal's "share your screen" dialog.
             // An unattended E2E host cannot answer it, and the portal holds the request open until
             // it times out. Do not fail the product for an environment permission we cannot grant.
-            if (await Task.WhenAny(snapshot, Task.Delay(TimeSpan.FromSeconds(12))) != snapshot)
+            try
+            {
+                await snapshot.WaitAsync(TimeSpan.FromSeconds(12));
+            }
+            catch (TimeoutException)
             {
                 if (OperatingSystem.IsLinux())
                 {
@@ -309,8 +313,6 @@ public static class UiE2ERunner
 
                 throw new InvalidOperationException("立即快照未在 12 秒内完成");
             }
-
-            await WaitAsync(snapshot, TimeSpan.FromSeconds(20));
             if (shell.Capture.CaptureStatusMessage.Contains("失败", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(shell.Capture.CaptureStatusMessage);
