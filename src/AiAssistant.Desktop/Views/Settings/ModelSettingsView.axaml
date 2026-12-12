@@ -1,0 +1,243 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Settings.ModelSettingsView"
+             x:DataType="vm:SettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard" IsVisible="{Binding ModelConfig.HasModelConfiguration}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="模型配置" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="对话模型必填，向量模型可选；可先测试连接再保存。保存后如提示重启，选择「立即重启」即可生效。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+
+          <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                  Padding="{DynamicResource SpaceMd}">
+            <StackPanel Spacing="{DynamicResource SpacingXs}">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="本机运行时检测" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="secondary" Content="检测"
+                        Command="{Binding ModelAdvisor.DetectRuntimeCommand}"
+                        IsEnabled="{Binding !ModelAdvisor.IsDetecting}"
+                        automation:AutomationProperties.Name="检测本机模型运行时" />
+              </Grid>
+              <TextBlock Text="{Binding ModelAdvisor.HardwareText}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                         IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+              <TextBlock Text="{Binding ModelAdvisor.AdviceText}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                         IsVisible="{Binding ModelAdvisor.HasAdvice}" />
+              <ItemsControl ItemsSource="{Binding ModelAdvisor.Runtimes}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:LocalRuntimeRow">
+                    <StackPanel Spacing="2" Margin="0,2">
+                      <TextBlock Text="{Binding Name}" FontSize="{DynamicResource FontSizeBody}" />
+                      <TextBlock Text="{Binding ModelSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                                 Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Classes="secondary" Content="{Binding ModelAdvisor.RecommendedButtonText}"
+                      Command="{Binding ModelAdvisor.UseRecommendedCommand}"
+                      IsEnabled="{Binding ModelAdvisor.CanUseRecommended}" HorizontalAlignment="Left"
+                      automation:AutomationProperties.Name="用推荐的本机模型填入表单" />
+              <TextBlock Text="{Binding ModelAdvisor.StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+            </StackPanel>
+          </Border>
+
+          <TextBlock Text="对话模型" FontWeight="SemiBold" />
+          <!-- 预设只填来源与常用地址，模型名始终为空：安装后不带任何默认模型。 -->
+          <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}">
+            <TextBlock Text="快速预设" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.PresetOptions}"
+                      SelectedItem="{Binding ModelConfig.SelectedPreset}"
+                      HorizontalAlignment="Stretch"
+                      automation:AutomationProperties.Name="模型快速预设">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </Grid>
+          <!-- 标签列固定 96：之前用 *,* 时标签与输入之间空出 400px，扫读时对不上。 -->
+          <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="模型来源" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.TierOptions}" SelectedItem="{Binding ModelConfig.ChatTier}"
+                      HorizontalAlignment="Stretch" automation:AutomationProperties.Name="对话模型来源">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Grid.Row="1" Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.ChatModel}"
+                     PlaceholderText="{Binding ModelConfig.ChatModelPlaceholder}"
+                     automation:AutomationProperties.Name="对话模型名" />
+            <TextBlock Grid.Row="2" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.ChatBaseUrl}"
+                     PlaceholderText="{Binding ModelConfig.ChatBaseUrlPlaceholder}"
+                     automation:AutomationProperties.Name="对话模型接口地址" />
+            <TextBlock Grid.Row="3" Text="允许思考" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding ModelConfig.ChatThink}" Content="启用推理（thinking）"
+                      automation:AutomationProperties.Name="允许思考" />
+            <TextBlock Grid.Row="4" Text="思考强度" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding ModelConfig.ThinkingLevelOptions}"
+                      SelectedItem="{Binding ModelConfig.ChatThinkingLevel}" IsEnabled="{Binding ModelConfig.ChatThink}"
+                      HorizontalAlignment="Stretch"
+                      automation:AutomationProperties.Name="思考强度">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Grid.Row="5" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+            <TextBox Grid.Row="5" Grid.Column="1" Text="{Binding ModelConfig.ChatApiKey}" PasswordChar="●"
+                     PlaceholderText="留空表示不修改"
+                     automation:AutomationProperties.Name="对话模型接口密钥" />
+            <StackPanel Grid.Row="6" Grid.Column="1" Spacing="{DynamicResource SpacingXs}">
+              <TextBlock Text="{Binding ModelConfig.ChatApiKeyHint}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <CheckBox Content="清除已保存密钥" IsChecked="{Binding ModelConfig.ClearChatApiKey}"
+                        automation:AutomationProperties.Name="清除对话模型密钥" />
+            </StackPanel>
+          </Grid>
+
+          <TextBlock Text="向量模型（Embedding，可选）" FontWeight="SemiBold" />
+          <CheckBox Content="启用向量检索（语义搜索与问答）" IsChecked="{Binding ModelConfig.EmbeddingEnabled}"
+                    automation:AutomationProperties.Name="启用向量检索" />
+          <TextBlock Text="关闭时检索改用关键词；日报与问答仍可正常使用。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     IsVisible="{Binding !ModelConfig.EmbeddingEnabled}" />
+          <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding ModelConfig.EmbeddingEnabled}">
+            <CheckBox Content="使用对话端点的地址与密钥" IsChecked="{Binding ModelConfig.UseChatEndpointForEmbedding}"
+                      automation:AutomationProperties.Name="向量模型使用对话端点" />
+            <TextBlock Text="{Binding ModelConfig.EmbeddingEndpointSummary}"
+                       FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="96,*" ColumnSpacing="{DynamicResource SpacingMd}">
+              <TextBlock Text="模型名" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+              <TextBox Grid.Column="1" Text="{Binding ModelConfig.EmbeddingModel}"
+                       PlaceholderText="例如 embeddinggemma-2:740m 或 text-embedding-3-small"
+                       automation:AutomationProperties.Name="向量模型名" />
+            </Grid>
+            <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto"
+                  ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingSm}"
+                  IsVisible="{Binding ModelConfig.IsEmbeddingEndpointEditable}">
+              <TextBlock Text="模型来源" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding ModelConfig.TierOptions}" SelectedItem="{Binding ModelConfig.EmbeddingTier}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="向量模型来源">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <TextBlock Grid.Row="1" Text="接口地址" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingBaseUrl}"
+                       PlaceholderText="例如 http://127.0.0.1:11434 或 https://api.example.com"
+                       automation:AutomationProperties.Name="向量模型接口地址" />
+              <TextBlock Grid.Row="2" Text="接口密钥" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+              <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ModelConfig.EmbeddingApiKey}" PasswordChar="●"
+                       PlaceholderText="留空表示不修改"
+                       automation:AutomationProperties.Name="向量模型接口密钥" />
+              <StackPanel Grid.Row="3" Grid.Column="1" Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="{Binding ModelConfig.EmbeddingApiKeyHint}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                <CheckBox Content="清除已保存密钥" IsChecked="{Binding ModelConfig.ClearEmbeddingApiKey}"
+                          automation:AutomationProperties.Name="清除向量模型密钥" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+
+          <TextBlock Text="企业 CA、客户端证书、代理与超时仅支持 models.json；见 docs/guides/models.md 第 5 节。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+
+          <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+            <Button Classes="primary" Content="保存" Command="{Binding ModelConfig.SaveModelConfigurationCommand}"
+                    automation:AutomationProperties.Name="保存模型配置" />
+            <Button Classes="secondary" Content="测试连接" Command="{Binding ModelConfig.TestConnectionCommand}"
+                    IsEnabled="{Binding ModelConfig.CanTestConnection}"
+                    automation:AutomationProperties.Name="测试模型连接" />
+          </StackPanel>
+          <TextBlock Text="{Binding ModelConfig.ModelConfigStatus}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          <TextBlock Text="{Binding ModelConfig.ConnectionTestStatus}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          <TextBlock Text="{Binding VectorRebuildStatus}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasVectorRebuildStatus}" />
+        </StackPanel>
+      </Border>
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="本机数据地图" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="下列内容默认只在本机产生与保存；只有模型请求和本地 MCP 会离开当前进程边界。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+            <TextBlock Text="活动事件（应用、窗口标题、提取文本）" TextWrapping="Wrap" />
+            <TextBlock Grid.Column="1" Text="加密 SQLite · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="1" Text="截图与会议音频" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="AES-GCM 加密媒体 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="2" Text="日报、周报与导出文件" />
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="本地文件 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="3" Text="日历日程与 CalDAV 凭据" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="加密 SQLite / AES-GCM · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Row="4" Text="模型请求（日报、问答、向量索引）" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ModelConfig.DataMapModelDestinationText}"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="5" Text="本地 MCP 与浏览器标签写入" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="5" Grid.Column="1" Text="127.0.0.1 · 仅本机" Foreground="{DynamicResource MutedBrush}" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard" IsVisible="{Binding ModelConfig.HasPublicCloudConsentSurface}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="公网模型授权" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="公网端点会把窗口标题、采集文本与报告请求发送到所配置的地址。授权只对本次运行有效；撤销或重启后立即停止。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <CheckBox Content="我了解上述数据会离开本机，并确认使用所配置的公网端点"
+                    IsChecked="{Binding ModelConfig.PublicCloudConsentAcknowledged}"
+                    automation:AutomationProperties.Name="确认公网模型数据边界" />
+          <WrapPanel>
+            <Button Classes="primary" Content="授予本次运行"
+                    Command="{Binding ModelConfig.GrantPublicCloudConsentCommand}"
+                    IsEnabled="{Binding ModelConfig.CanGrantPublicCloudConsent}"
+                    automation:AutomationProperties.Name="授予公网模型访问" />
+            <Button Classes="secondary" Content="撤销授权"
+                    Command="{Binding ModelConfig.RevokePublicCloudConsentCommand}"
+                    IsEnabled="{Binding ModelConfig.CanRevokePublicCloudConsent}"
+                    automation:AutomationProperties.Name="撤销公网模型访问" />
+          </WrapPanel>
+          <TextBlock Text="{Binding ModelConfig.PublicCloudConsentStatus}"
+                     FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding ModelConfig.HasConsentHistory}">
+            <TextBlock Text="授权历史（仅本机保存时间与操作，不含发送内容）" FontWeight="SemiBold"
+                       FontSize="{DynamicResource FontSizeBody}" />
+            <ItemsControl ItemsSource="{Binding ModelConfig.ConsentHistory}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ConsentHistoryItem">
+                  <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,2">
+                    <TextBlock Text="{Binding TimeText}" Foreground="{DynamicResource MutedBrush}"
+                               FontSize="{DynamicResource FontSizeCaption}" />
+                    <TextBlock Grid.Column="1" Text="{Binding ActionText}" FontWeight="SemiBold"
+                               FontSize="{DynamicResource FontSizeCaption}" />
+                    <TextBlock Grid.Column="2" Text="{Binding Detail}" TextWrapping="Wrap"
+                               FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

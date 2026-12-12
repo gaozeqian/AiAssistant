@@ -1,3 +1,4 @@
+using AiAssistant.Desktop.UiState;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 
@@ -14,4 +15,5 @@ public sealed record DesktopLaunchContext(
     bool TrayAvailable,
     Func<MainWindow, ShellViewModel, Task<Exception?>, Action<int>, string, Task<int>>? UiE2ERunner = null,
     bool ShowWindowOnStart = false,
-    bool ShowReportsOnStart = false);
+    bool ShowReportsOnStart = false,
+    DesktopUiStateStore? UiStateStore = null);

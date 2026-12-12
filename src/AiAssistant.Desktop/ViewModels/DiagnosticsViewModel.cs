@@ -5,6 +5,7 @@ using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using AiAssistant.Desktop.Services;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -44,6 +45,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private string _modelEndpointsText = "尚未探测端点能力";
     private string _exportPreviewJson = string.Empty;
     private string _lastRefreshText = "尚未刷新";
+    private string _summaryCopyStatus = string.Empty;
     private string _errorMessage = string.Empty;
     private string _exportStatusText = string.Empty;
     private string _recentJobsSummary = "尚未刷新";
@@ -55,23 +57,30 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     private bool _hasOnboardingFunnel;
     private bool _isLoading;
 
+    /// <summary>Set by the shell after construction so deep links use one shared hub.</summary>
+    public ShellNavigationHub? Navigation { get; set; }
+
     public DiagnosticsViewModel(
         DiagnosticsUseCase diagnostics,
         string? exportDirectory = null,
         IClock? clock = null,
         RuntimeDiagnosticsSummary? runtimeStatus = null,
-        IRuntimeResourceProbe? resourceProbe = null)
+        IRuntimeResourceProbe? resourceProbe = null,
+        ShellNavigationHub? navigation = null)
     {
         _resourceProbe = resourceProbe;
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        Navigation = navigation;
         _clock = clock ?? new SystemClock();
         _exportDirectory = exportDirectory;
         RuntimeStatus = runtimeStatus;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        CopySummaryCommand = new AsyncRelayCommand(CopySummaryAsync);
         GeneratePreviewCommand = new AsyncRelayCommand(GenerateExportPreviewAsync);
         ExportPreviewCommand = new AsyncRelayCommand(ExportPreviewAsync);
         ExecuteCapabilityCommand = new RelayCommand<CapabilityAction?>(ExecuteCapabilityAction);
+        OpenSettingsCommand = new RelayCommand(() => Navigation?.RequestSettings(SettingsCategory.Model));
         Capabilities.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasCapabilities));
         RecentJobs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasFailedJobs));
         if (_resourceProbe is not null && _resourceCts is { } resourceCts)
@@ -212,8 +221,53 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
 
     public IRelayCommand<CapabilityAction?> ExecuteCapabilityCommand { get; }
 
+    /// <summary>Opens the settings window on the model category from the diagnostics header.</summary>
+    public IRelayCommand OpenSettingsCommand { get; }
+
     /// <summary>Raised when a capability hint asks the user to continue on the voice page.</summary>
     public event EventHandler? VoicePageRequested;
+
+    /// <summary>Clipboard sink wired by the shell; null keeps copy unavailable instead of throwing.</summary>
+    public Func<string, Task>? ClipboardWriter { get; set; }
+
+    public IAsyncRelayCommand CopySummaryCommand { get; }
+
+    /// <summary>Plain-text sanitized summary for support tickets; no activity text, keys or full paths.</summary>
+    public string SummaryText
+    {
+        get
+        {
+            var builder = new System.Text.StringBuilder();
+            builder.AppendLine("时光诊断摘要");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"平台：{PlatformName}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"刷新：{LastRefreshText}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"数据库：{DatabaseText}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"采集管道：{PipelineText}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"保留清理：{RetentionText}");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"后台任务：{RecentJobsSummary}");
+            if (HasRuntimeResource)
+            {
+                builder.AppendLine(CultureInfo.InvariantCulture, $"资源占用：{RuntimeResourceText}");
+            }
+
+            return builder.ToString().TrimEnd();
+        }
+    }
+
+    public string SummaryCopyStatusText
+    {
+        get => _summaryCopyStatus;
+        private set
+        {
+            if (SetProperty(ref _summaryCopyStatus, value))
+            {
+                OnPropertyChanged(nameof(HasSummaryCopyStatus));
+                OnPropertyChanged(nameof(HeaderSubtitle));
+            }
+        }
+    }
+
+    public bool HasSummaryCopyStatus => SummaryCopyStatusText.Length > 0;
 
     /// <summary>Save-file dialog, wired by the shell after the window exists; null falls back to the export directory.</summary>
     public ISaveFilePicker? SaveFilePicker { get; set; }
@@ -221,8 +275,19 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     public string PlatformName
     {
         get => _platformName;
-        private set => SetProperty(ref _platformName, value);
+        private set
+        {
+            if (SetProperty(ref _platformName, value))
+            {
+                OnPropertyChanged(nameof(HeaderSubtitle));
+            }
+        }
     }
+
+    /// <summary>Platform, last refresh and copy feedback as one wrapped header subtitle.</summary>
+    public string HeaderSubtitle => HasSummaryCopyStatus
+        ? $"{PlatformName}\n{LastRefreshText}\n{SummaryCopyStatusText}"
+        : $"{PlatformName}\n{LastRefreshText}";
 
     public string DatabaseText
     {
@@ -275,7 +340,13 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
     public string LastRefreshText
     {
         get => _lastRefreshText;
-        private set => SetProperty(ref _lastRefreshText, value);
+        private set
+        {
+            if (SetProperty(ref _lastRefreshText, value))
+            {
+                OnPropertyChanged(nameof(HeaderSubtitle));
+            }
+        }
     }
 
     public string ErrorMessage
@@ -606,6 +677,28 @@ public sealed class DiagnosticsViewModel : ObservableObject, IDisposable
         finally
         {
             IsLoading = false;
+        }
+    }
+
+    private async Task CopySummaryAsync()
+    {
+        if (ClipboardWriter is null)
+        {
+            SummaryCopyStatusText = "当前环境无法访问剪贴板；请改用导出标签。";
+            return;
+        }
+
+        try
+        {
+            await ClipboardWriter(SummaryText);
+            SummaryCopyStatusText = "诊断摘要已复制（仅平台、健康与资源元数据）。";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.DiagnosticsViewModel.CopySummary",
+                ex);
+            SummaryCopyStatusText = "复制失败；请改用导出标签。";
         }
     }
 

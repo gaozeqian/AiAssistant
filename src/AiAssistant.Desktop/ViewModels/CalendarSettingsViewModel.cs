@@ -57,6 +57,7 @@ public sealed class CalendarSettingsViewModel(
             {
                 OnPropertyChanged(nameof(IsIcsSource));
                 OnPropertyChanged(nameof(IsCalDavSource));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -70,20 +71,42 @@ public sealed class CalendarSettingsViewModel(
     public string IcsPath
     {
         get => _icsPath;
-        set => SetProperty(ref _icsPath, value);
+        set
+        {
+            if (SetProperty(ref _icsPath, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string CalDavUrl
     {
         get => _calDavUrl;
-        set => SetProperty(ref _calDavUrl, value);
+        set
+        {
+            if (SetProperty(ref _calDavUrl, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string CalDavUserName
     {
         get => _calDavUserName;
-        set => SetProperty(ref _calDavUserName, value);
+        set
+        {
+            if (SetProperty(ref _calDavUserName, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
+
+    /// <summary>True when the selected source or its identity fields differ from the saved values.</summary>
+    public bool HasUnsavedChanges =>
+        SelectedSource.Kind != _savedSourceKind || CalendarIdentityChanged(SelectedSource.Kind);
 
     /// <summary>Write-only: the saved password is never populated back into this field.</summary>
     public string CalDavPassword { get; set; } = string.Empty;
@@ -377,6 +400,20 @@ public sealed class CalendarSettingsViewModel(
         _savedIcsPath = icsPath.Trim();
         _savedCalDavUrl = calDavUrl.Trim();
         _savedCalDavUserName = calDavUserName.Trim();
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    /// <summary>Restores the persisted calendar identity, dropping unsaved edits.</summary>
+    public void DiscardChanges()
+    {
+        SelectedSource = SourceOptions.FirstOrDefault(option => option.Kind == _savedSourceKind)
+                         ?? SourceOptions[0];
+        IcsPath = _savedIcsPath;
+        CalDavUrl = _savedCalDavUrl;
+        CalDavUserName = _savedCalDavUserName;
+        CalDavPassword = string.Empty;
+        StatusMessage = "已放弃未保存的修改";
+        OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 
     private async Task RefreshStatusAsync()

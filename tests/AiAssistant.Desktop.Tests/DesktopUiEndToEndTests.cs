@@ -4,6 +4,7 @@ using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
+using AiAssistant.Desktop.Views.Settings;
 using AiAssistant.Testing.Common;
 using Avalonia;
 using Avalonia.Automation;
@@ -30,13 +31,21 @@ public sealed partial class DesktopViewModelTests
 {
     private static readonly string[] AllSectionHeaders =
     [
-        "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断", "会议",
+        "时间线", "检索与问答", "日报与周报", "会议",
+    ];
+
+    private static readonly Type[] WorkspaceViews =
+    [
+        typeof(Views.Workspaces.TimelineView),
+        typeof(Views.Workspaces.SearchView),
+        typeof(Views.Workspaces.ReportsView),
+        typeof(Views.Workspaces.MeetingsView),
     ];
 
     // ---------------------------------------------------------------- layout
 
     [Fact]
-    public Task E2E_EveryTabFitsTheWindowAtMinimumAndDefaultSize() => RunInHeadlessSession(async () =>
+    public Task E2E_EveryWorkspaceFitsTheWindowAtMinimumAndDefaultSize() => RunInHeadlessSession(async () =>
     {
         foreach (var (width, height) in new[] { (860, 660), (1240, 800) })
         {
@@ -45,81 +54,84 @@ public sealed partial class DesktopViewModelTests
             window.Show();
             await shell.InitializeAsync();
 
-            foreach (var header in AllSectionHeaders)
+            for (var index = 0; index < WorkspaceViews.Length; index++)
             {
-                ClickTab(window, header);
-                var section = Array.IndexOf(AllSectionHeaders, header);
-                await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabControl>().Single().SelectedIndex == section);
+                var header = AllSectionHeaders[index];
+                shell.SelectedWorkspaceIndex = index;
+                await WaitUntilAsync(() => window.GetVisualDescendants().Any(
+                    visual => visual.GetType() == WorkspaceViews[index]));
                 Dispatcher.UIThread.RunJobs();
 
-                var client = window.ClientSize;
-                foreach (var control in VisibleControls(window))
-                {
-                    if (control is ScrollBar or ScrollViewer or Border or Panel or Popup or DatePickerPresenter or Avalonia.Controls.Shapes.Path or Viewbox
-                        || control.GetVisualAncestors().OfType<Viewbox>().Any())
-                    {
-                        continue;
-                    }
-
-                    var origin = control.TranslatePoint(new Point(0, 0), window);
-                    Assert.True(origin is not null, $"{width}px 「{header}」: {control.GetType().Name} 无法定位");
-                    var right = origin!.Value.X + control.Bounds.Width;
-                    Assert.True(
-                        right <= client.Width + 0.5 && origin.Value.X >= -0.5,
-                        $"{width}px 「{header}」: {Describe(control)} 横向超出窗口（x={origin.Value.X:F0}..{right:F0}，窗口 {client.Width:F0}）");
-                }
-
-                foreach (var text in VisibleControls(window).OfType<TextBlock>())
-                {
-                    if (string.IsNullOrWhiteSpace(text.Text) || text.TextWrapping != TextWrapping.NoWrap || text.TextTrimming != TextTrimming.None)
-                    {
-                        continue;
-                    }
-
-                    var wanted = text.DesiredSize.Width - text.Margin.Left - text.Margin.Right;
-                    Assert.True(
-                        wanted <= text.Bounds.Width + 1,
-                        $"{width}px 「{header}」: 文字「{text.Text}」被裁剪（需要 {wanted:F0}px，实际 {text.Bounds.Width:F0}px）");
-                }
+                AssertNoHorizontalOverflow(window, $"{width}px 「{header}」");
             }
 
             window.Close();
         }
     });
 
-    [Fact]
-    public Task E2E_HeaderKeepsEveryChipReachableWhenAllOfThemShow() => RunInHeadlessSession(async () =>
+    private static void AssertNoHorizontalOverflow(Window window, string label)
     {
-        // Fresh install (no model) + a failed scheduled job + voice status + armed exit is the widest
-        // the header ever gets, at the smallest window the shell allows.
+        var client = window.ClientSize;
+        foreach (var control in VisibleControls(window))
+        {
+            if (control is ScrollBar or ScrollViewer or Border or Panel or Popup or DatePickerPresenter or Avalonia.Controls.Shapes.Path or Viewbox
+                || control.GetVisualAncestors().OfType<Viewbox>().Any())
+            {
+                continue;
+            }
+
+            var origin = control.TranslatePoint(new Point(0, 0), window);
+            Assert.True(origin is not null, $"{label}: {control.GetType().Name} 无法定位");
+            var right = origin!.Value.X + control.Bounds.Width;
+            Assert.True(
+                right <= client.Width + 0.5 && origin.Value.X >= -0.5,
+                $"{label}: {Describe(control)} 横向超出窗口（x={origin.Value.X:F0}..{right:F0}，窗口 {client.Width:F0}）");
+        }
+
+        foreach (var text in VisibleControls(window).OfType<TextBlock>())
+        {
+            if (string.IsNullOrWhiteSpace(text.Text) || text.TextWrapping != TextWrapping.NoWrap || text.TextTrimming != TextTrimming.None)
+            {
+                continue;
+            }
+
+            var wanted = text.DesiredSize.Width - text.Margin.Left - text.Margin.Right;
+            Assert.True(
+                wanted <= text.Bounds.Width + 1,
+                $"{label}: 文字「{text.Text}」被裁剪（需要 {wanted:F0}px，实际 {text.Bounds.Width:F0}px）");
+        }
+    }
+
+    [Fact]
+    public Task E2E_StatusBarKeepsEveryAmbientStatusReachableAtMinimumSize() => RunInHeadlessSession(async () =>
+    {
+        // Fresh install (no model) + a failed scheduled job is the widest the status bar ever gets,
+        // at the smallest window the shell allows.
         using var shell = CreateFullShell(modelConfiguration: new UnconfiguredModelConfigurationAdmin(), jobQueue: new FailedReportJobQueue());
         var window = new MainWindow { DataContext = shell, Width = 860, Height = 660 };
         window.Show();
         await shell.InitializeAsync();
         await WaitUntilAsync(() => shell.HasFailedJobs && shell.NeedsModelSetup);
-        shell.RequestExitCommand.Execute(null);
         Dispatcher.UIThread.RunJobs();
 
-        var exit = ButtonByText(window, "确认退出");
         var failedJobs = window.GetVisualDescendants().OfType<Button>()
-            .Single(button => AutomationProperties.GetName(button) == "有后台任务失败，前往本地诊断");
+            .Single(button => AutomationProperties.GetName(button) == "有后台任务失败，前往诊断");
+        var modelSetup = window.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == "未配置模型，前往设置");
         Assert.True(failedJobs.IsEffectivelyVisible);
-        Assert.True(ButtonByText(window, "未配置模型").IsEffectivelyVisible);
+        Assert.True(modelSetup.IsEffectivelyVisible);
 
         var client = window.ClientSize;
-        foreach (var button in new[] { exit, failedJobs })
+        foreach (var button in new[] { failedJobs, modelSetup })
         {
             var right = button.TranslatePoint(new Point(button.Bounds.Width, 0), window)!.Value.X;
             Assert.True(right <= client.Width, $"「{button.Content}」被挤出窗口（右缘 {right:F0}，窗口 {client.Width:F0}）");
         }
 
-        // The brand tagline yields instead of painting underneath the first chip.
-        var tagline = window.GetVisualDescendants().OfType<TextBlock>()
-            .Single(block => block.Text == "个人活动追踪 · 默认仅在本机处理");
-        var taglineRight = tagline.TranslatePoint(new Point(tagline.Bounds.Width, 0), window)!.Value.X;
-        var firstChipLeft = failedJobs.TranslatePoint(new Point(0, 0), window)!.Value.X;
-        Assert.True(taglineRight <= firstChipLeft + 0.5, $"副标题右缘 {taglineRight:F0} 与首个芯片左缘 {firstChipLeft:F0} 重叠");
-        Assert.True(tagline.TextLayout.TextLines[0].HasCollapsed, "空间不足时副标题应以省略号收尾");
+        // Settings and diagnostics moved to the sidebar; both remain reachable at 860px.
+        Assert.True(ByAutomationName<Button>(window, "打开设置")!.IsEffectivelyVisible);
+        Assert.True(ByAutomationName<Button>(window, "打开本地诊断")!.IsEffectivelyVisible);
+        Assert.True(ByAutomationName<Button>(window, "暂停或恢复采集")!.IsEffectivelyVisible);
         window.Close();
     });
 
@@ -133,11 +145,12 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        foreach (var header in AllSectionHeaders)
+        for (var index = 0; index < WorkspaceViews.Length; index++)
         {
-            ClickTab(window, header);
-            var section = Array.IndexOf(AllSectionHeaders, header);
-            await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabControl>().Single().SelectedIndex == section);
+            var header = AllSectionHeaders[index];
+            shell.SelectedWorkspaceIndex = index;
+            await WaitUntilAsync(() => window.GetVisualDescendants().Any(
+                visual => visual.GetType() == WorkspaceViews[index]));
             Dispatcher.UIThread.RunJobs();
 
             foreach (var control in VisibleControls(window))
@@ -156,9 +169,9 @@ public sealed partial class DesktopViewModelTests
         }
 
         // Named here because they are announced out of any page context.
-        ClickTab(window, "隐私与控制");
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<NumericUpDown>().Any(spinner => spinner.IsEffectivelyVisible));
-        var spinners = window.GetVisualDescendants().OfType<NumericUpDown>().Where(spinner => spinner.IsEffectivelyVisible).ToArray();
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<NumericUpDown>().Any(spinner => spinner.IsEffectivelyVisible));
+        var spinners = settings.GetVisualDescendants().OfType<NumericUpDown>().Where(spinner => spinner.IsEffectivelyVisible).ToArray();
         Assert.Equal(2, spinners.Length);
         foreach (var spinner in spinners)
         {
@@ -168,8 +181,9 @@ public sealed partial class DesktopViewModelTests
             Assert.Contains(spinner.GetVisualDescendants().OfType<RepeatButton>(), button => ControlAutomationPeer.CreatePeerForElement(button)?.GetName() == "增加");
             Assert.Contains(spinner.GetVisualDescendants().OfType<RepeatButton>(), button => ControlAutomationPeer.CreatePeerForElement(button)?.GetName() == "减少");
         }
+        settings.Close();
 
-        ClickTab(window, "时间线");
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ListBox>().Any(list => AutomationProperties.GetName(list) == "活动记录列表"));
         window.Close();
     });
@@ -214,19 +228,12 @@ public sealed partial class DesktopViewModelTests
     [Fact]
     public Task E2E_WindowShortcutsDoNotReachThePagesBehindAModalLayer() => RunInHeadlessSession(async () =>
     {
-        var queue = new CountingReportJobQueue();
-        using var shell = CreateFullShell(jobQueue: queue);
+        using var shell = CreateFullShell();
         var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
         window.Show();
         await shell.InitializeAsync();
         window.Activate();
-
-        // Diagnostics is the page F5 refreshes; count the refreshes the queue actually receives.
-        ClickTab(window, "本地诊断");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Diagnostics);
-        await WaitUntilAsync(() => !shell.Diagnostics.IsLoading);
-        Dispatcher.UIThread.RunJobs();
-        var refreshes = queue.ListCalls;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
 
         window.KeyPress(Key.F1, RawInputModifiers.None, PhysicalKey.F1, "F1");
         await WaitUntilAsync(() => shell.IsShortcutHelpVisible);
@@ -239,8 +246,7 @@ public sealed partial class DesktopViewModelTests
         await Task.Delay(150);
         Dispatcher.UIThread.RunJobs();
 
-        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
-        Assert.Equal(refreshes, queue.ListCalls);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.True(shell.IsShortcutHelpVisible);
 
         // F1 still closes the sheet, and the shortcuts work again straight away.
@@ -248,10 +254,8 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => !shell.IsShortcutHelpVisible);
         Assert.False(shell.IsWindowModalOpen);
         Assert.True(shell.RefreshCurrentCommand.CanExecute(null));
-        window.KeyPress(Key.D8, RawInputModifiers.Control, PhysicalKey.Digit8, "8");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Diagnostics);
-        window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, "F5");
-        await WaitUntilAsync(() => queue.ListCalls > refreshes);
+        window.KeyPress(Key.D2, RawInputModifiers.Control, PhysicalKey.Digit2, "2");
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search);
         window.Close();
     });
 
@@ -284,7 +288,7 @@ public sealed partial class DesktopViewModelTests
         await Task.Delay(150);
         Dispatcher.UIThread.RunJobs();
 
-        Assert.Equal(ShellSection.Timeline, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.False(shell.IsShortcutHelpVisible);
         Assert.True(shell.IsOnboardingVisible);
 
@@ -313,11 +317,12 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        foreach (var header in AllSectionHeaders)
+        for (var index = 0; index < WorkspaceViews.Length; index++)
         {
-            ClickTab(window, header);
-            var section = Array.IndexOf(AllSectionHeaders, header);
-            await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabControl>().Single().SelectedIndex == section);
+            var header = AllSectionHeaders[index];
+            shell.SelectedWorkspaceIndex = index;
+            await WaitUntilAsync(() => window.GetVisualDescendants().Any(
+                visual => visual.GetType() == WorkspaceViews[index]));
             Dispatcher.UIThread.RunJobs();
 
             foreach (var text in VisibleControls(window).OfType<TextBlock>())
@@ -333,6 +338,12 @@ public sealed partial class DesktopViewModelTests
 
             foreach (var button in VisibleControls(window).OfType<Button>())
             {
+                // Status-bar items intentionally use the caption size; page/toolbar buttons stay on body.
+                if (button.Classes.Contains("statusItem"))
+                {
+                    continue;
+                }
+
                 Assert.True(
                     Math.Abs(button.FontSize - DesignTokens.FontSize.Body) < 0.01,
                     $"「{header}」: 按钮「{button.Content}」字号 {button.FontSize} 与其他按钮不一致");
@@ -340,11 +351,26 @@ public sealed partial class DesktopViewModelTests
         }
 
         // A forgotten size used to be invisible: the control fell back to the theme default.
-        ClickTab(window, "本地诊断");
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "诊断导出（脱敏）"));
-        var cardTitles = window.GetVisualDescendants().OfType<TextBlock>().Where(block => block.Classes.Contains("cardTitle")).ToArray();
-        Assert.Equal(11, cardTitles.Length);
-        Assert.All(cardTitles, title => Assert.True(Math.Abs(title.FontSize - DesignTokens.FontSize.Title) < 0.01, title.Text));
+        var diagnostics = CreateDiagnosticsWindow(shell);
+        await WaitUntilAsync(() => diagnostics.GetVisualDescendants()
+            .OfType<Views.Diagnostics.DiagnosticsView>().Any());
+        var tabs = diagnostics.GetVisualDescendants().OfType<Views.Diagnostics.DiagnosticsView>().Single();
+        var cardTitles = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
+        for (var index = 0; index < 5; index++)
+        {
+            tabs.SelectTab(index);
+            Dispatcher.UIThread.RunJobs();
+            foreach (var title in diagnostics.GetVisualDescendants().OfType<TextBlock>()
+                         .Where(block => block.Classes.Contains("cardTitle")))
+            {
+                cardTitles[title.Text ?? string.Empty] = title;
+            }
+        }
+
+        Assert.Equal(11, cardTitles.Count);
+        Assert.All(cardTitles.Values, title =>
+            Assert.True(Math.Abs(title.FontSize - DesignTokens.FontSize.Title) < 0.01, title.Text));
+        diagnostics.Close();
         window.Close();
     });
 
@@ -369,7 +395,7 @@ public sealed partial class DesktopViewModelTests
 
         // Ctrl+F switches the page and leaves the caret in the query box, so typing works at once.
         window.KeyPress(Key.F, RawInputModifiers.Control, PhysicalKey.F, "f");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Search && HasTextBox(window, "检索关键词或问题"));
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search && HasTextBox(window, "检索关键词或问题"));
         var queryBox = TextBoxByName(window, "检索关键词或问题");
         Assert.Same(queryBox, window.FocusManager?.GetFocusedElement());
 
@@ -380,76 +406,70 @@ public sealed partial class DesktopViewModelTests
         window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
         await WaitUntilAsync(() => shell.Search!.Evidence.Count == 1);
         await WaitUntilAsync(() => HasButton(window, "定位"));
-        Assert.True(ByText(window, "暂无证据。先输入关键词检索，或放宽日期范围。") is { IsEffectivelyVisible: false });
+        Assert.True(ByAutomationName<AiAssistant.Desktop.Controls.EmptyState>(window, "证据空态") is { IsEffectivelyVisible: false });
 
         Click(window, "定位");
         await WaitUntilAsync(() => shell.Timeline.SelectedEvent?.Event.Id == "cited");
-        Assert.Equal(ShellSection.Timeline, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.Contains("已定位", shell.Timeline.StatusMessage, StringComparison.Ordinal);
         window.Close();
     });
 
     [Fact]
-    public Task E2E_SwitchingTabsWithUnsavedEditsIsInterceptedTwice() => RunInHeadlessSession(async () =>
+    public Task E2E_SettingsWindowKeepsEditsWhenSwitchingCategories() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();
-        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
-        window.Show();
+        var main = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        main.Show();
         await shell.InitializeAsync();
 
-        ClickTab(window, "隐私与控制");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Capture && HasTextBox(window, "应用与窗口黑名单关键字"));
-        var blacklist = TextBoxByName(window, "应用与窗口黑名单关键字");
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<TextBox>()
+            .Any(box => AutomationProperties.GetName(box) == "应用与窗口黑名单关键字"));
+        var blacklist = settings.GetVisualDescendants().OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "应用与窗口黑名单关键字");
         blacklist.Focus();
-        window.KeyTextInput("私人银行网银");
-        // The editor commits when it loses focus, so leave it the way a user would.
-        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, "\t");
+        settings.KeyTextInput("私人银行网银");
+        settings.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, "\t");
         await WaitUntilAsync(() => shell.Capture.HasUnsavedChanges);
 
-        ClickTab(window, "时间线");
-        await WaitUntilAsync(() => shell.IsSectionSwitchWarningVisible);
-        Assert.Equal(ShellSection.Capture, shell.SelectedSectionIndex);
+        // Switching categories is a view-model operation; the edits stay in the shared capture VM.
+        var voiceIndex = shell.SettingsWindow!.Categories
+            .Select((category, index) => (category, index))
+            .Single(item => item.category.Key == SettingsCategory.Voice).index;
+        shell.SettingsWindow.SelectedCategoryIndex = voiceIndex;
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.VoiceSettingsView>().Any());
+        Assert.True(shell.Capture.HasUnsavedChanges);
 
-        // The strip must bounce back too: it used to stay on the rejected tab, which made the
-        // promised second click a no-op (no change event) and left every later click blocked.
-        var tabControl = window.GetVisualDescendants().OfType<TabControl>().Single();
-        Assert.Equal(ShellSection.Capture, tabControl.SelectedIndex);
-        Assert.True(window.GetVisualDescendants().OfType<AiAssistant.Desktop.Views.Tabs.PrivacyCaptureTabView>().Single().IsEffectivelyVisible);
-
-        var warning = ByAutomationName<Border>(window, "未保存修改提示")!;
-        Assert.True(warning.IsEffectivelyVisible);
-        var liveText = warning.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Classes.Contains("liveError"));
-        Assert.Contains("未保存", liveText.Text, StringComparison.Ordinal);
-        Assert.Equal(AutomationLiveSetting.Assertive, AutomationProperties.GetLiveSetting(liveText));
-
-        // The same destination a second time discards the edits.
-        ClickTab(window, "时间线");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Timeline);
-        Assert.False(shell.IsSectionSwitchWarningVisible);
-        window.Close();
+        var captureIndex = shell.SettingsWindow.Categories
+            .Select((category, index) => (category, index))
+            .Single(item => item.category.Key == SettingsCategory.Capture).index;
+        shell.SettingsWindow.SelectedCategoryIndex = captureIndex;
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+        Assert.Contains("私人银行网银", shell.Capture.BlacklistText, StringComparison.Ordinal);
+        settings.Close();
+        main.Close();
     });
 
     [Fact]
-    public Task E2E_ExitNeedsASecondClick() => RunInHeadlessSession(async () =>
+    public Task E2E_QuitUsesAConfirmationDialog() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();
+        var dialogs = new FakeDialogService(confirm: true);
+        shell.DialogService = dialogs;
         var exited = false;
         shell.ExitRequested += (_, _) => exited = true;
         var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
         window.Show();
         await shell.InitializeAsync();
 
-        var exit = ButtonByText(window, "退出");
-        Click(window, "退出");
-        await WaitUntilAsync(() => shell.IsExitArmed);
-        Assert.False(exited);
-        Assert.Equal("确认退出", exit.Content);
-        Assert.Contains("armed", exit.Classes);
-
-        Click(window, "确认退出");
+        await shell.RequestQuitCommand.ExecuteAsync(null);
         await WaitUntilAsync(() => exited);
+
+        Assert.Equal(1, dialogs.ConfirmCount);
+        Assert.True(dialogs.LastRequest?.Destructive);
+        Assert.False(dialogs.LastRequest?.DefaultConfirm);
         Assert.True(shell.IsExitRequested);
-        Assert.False(shell.IsExitArmed);
         window.Close();
     });
 
@@ -493,7 +513,7 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task E2E_DeepLinksLandOnTheirSections() => RunInHeadlessSession(async () =>
+    public Task E2E_DeepLinksLandOnTheirWindowsAndCategories() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell(
             repository: new InMemoryEventRepository(),
@@ -504,35 +524,32 @@ public sealed partial class DesktopViewModelTests
         await shell.InitializeAsync();
         await WaitUntilAsync(() => shell.NeedsModelSetup && shell.HasFailedJobs);
 
-        // Empty timeline: the only way out of "no data" is configuring a model.
-        ClickControl(window, "配置模型端点");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings);
+        SettingsCategory? requestedSettings = null;
+        var diagnosticsRequested = 0;
+        shell.SettingsRequested += category => requestedSettings = category;
+        shell.DiagnosticsRequested += () => diagnosticsRequested++;
 
-        // Header chips announce a problem and lead to the page that solves it.
-        ClickControl(window, "有后台任务失败，前往本地诊断");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Diagnostics);
+        // The status bar announces both problems and leads to the surface that solves them.
+        ClickControl(window, "未配置模型，前往设置");
+        await WaitUntilAsync(() => requestedSettings == SettingsCategory.Model);
+        Assert.Equal(SettingsCategory.Model, shell.SettingsWindow!.SelectedCategory?.Key);
 
-        ClickControl(window, "前往设置配置模型");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings);
+        ClickControl(window, "有后台任务失败，前往诊断");
+        await WaitUntilAsync(() => diagnosticsRequested == 1);
 
-        ClickControl(window, "未配置模型，前往本地诊断配置");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings);
+        // Diagnostics' own model link opens the same settings category.
+        var diagnostics = CreateDiagnosticsWindow(shell);
+        await WaitUntilAsync(() => diagnostics.GetVisualDescendants().OfType<Button>()
+            .Any(button => AutomationProperties.GetName(button) == "前往设置配置模型"));
+        ClickControl(diagnostics, "前往设置配置模型");
+        await WaitUntilAsync(() => requestedSettings == SettingsCategory.Model);
+        diagnostics.Close();
 
-        // The settings page's own shortcuts each open the section they name.
-        foreach (var (name, section) in new[]
+        // Every settings category is reachable programmatically (the rail drives the same setter).
+        foreach (var category in shell.SettingsWindow.Categories.Select(item => item.Key))
         {
-            ("打开采集与隐私设置", ShellSection.Capture),
-            ("打开语音设置", ShellSection.Voice),
-            ("打开数据与导出设置", ShellSection.Data),
-            ("打开日报与模板设置", ShellSection.Reports),
-            ("打开本地诊断", ShellSection.Diagnostics),
-            ("打开会议页", ShellSection.Meetings),
-        })
-        {
-            ClickTab(window, "设置");
-            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings);
-            ClickControl(window, name);
-            await WaitUntilAsync(() => shell.SelectedSectionIndex == section);
+            shell.ShowSettings(category);
+            Assert.Equal(category, shell.SettingsWindow.SelectedCategory?.Key);
         }
 
         window.Close();
@@ -554,16 +571,15 @@ public sealed partial class DesktopViewModelTests
 
         try
         {
-            Click(window, "深色模式");
+            shell.ToggleThemeCommand.Execute(null);
             await WaitUntilAsync(() => app.RequestedThemeVariant == ThemeVariant.Dark);
 
             Assert.Equal("浅色模式", shell.ThemeToggleText);
-            Assert.Equal("浅色模式", ButtonByText(window, "浅色模式").Content);
-            var dark = Assert.IsAssignableFrom<ISolidColorBrush>(ShellTheme.BuildThemeDictionary(isDark: true)["HeaderBadgeForegroundBrush"]).Color;
+            var dark = Assert.IsAssignableFrom<ISolidColorBrush>(ShellTheme.BuildThemeDictionary(isDark: true)["TextPrimaryBrush"]).Color;
             Assert.Equal(dark, Assert.IsAssignableFrom<ISolidColorBrush>(badge.Foreground).Color);
             Assert.NotEqual(before, dark);
 
-            Click(window, "浅色模式");
+            shell.ToggleThemeCommand.Execute(null);
             await WaitUntilAsync(() => app.RequestedThemeVariant == ThemeVariant.Light);
             Assert.Equal(before, Assert.IsAssignableFrom<ISolidColorBrush>(badge.Foreground).Color);
         }
@@ -583,46 +599,54 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        ClickTab(window, "设置");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings && HasButton(window, "显示令牌"));
-        await ScrollIntoViewAndClick(window, "显示令牌");
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Mcp);
+        await WaitUntilAsync(() => HasButton(settings, "显示令牌"));
+        await ScrollIntoViewAndClick(settings, "显示令牌");
         await WaitUntilAsync(() => shell.Settings.HasError);
 
         // The reason sits on the page with the button that produced it; the diagnostics page is not
         // involved any more (it used to be the only place this message was displayed).
-        var banner = ByAutomationName<Border>(window, "设置操作失败")!;
+        var banner = ByAutomationName<Border>(settings, "设置操作失败")!;
         Assert.True(banner.IsEffectivelyVisible);
         var message = banner.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Classes.Contains("liveError"));
         Assert.Contains("无法读取本地 MCP 令牌", message.Text, StringComparison.Ordinal);
         Assert.Equal(AutomationLiveSetting.Assertive, AutomationProperties.GetLiveSetting(message));
         Assert.False(shell.Diagnostics.HasError);
+        settings.Close();
         window.Close();
     });
 
     [Fact]
-    public Task E2E_UnsavedModelEditsAreGuardedWhenLeavingTheSettingsPage() => RunInHeadlessSession(async () =>
+    public Task E2E_UnsavedModelEditsStayInTheSettingsCategory() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();
-        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
-        window.Show();
+        var main = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        main.Show();
         await shell.InitializeAsync();
 
-        ClickTab(window, "设置");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings && HasTextBox(window, "对话模型名"));
-        var modelName = TextBoxByName(window, "对话模型名");
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Model);
+        await WaitUntilAsync(() => HasTextBox(settings, "对话模型名"));
+        var modelName = TextBoxByName(settings, "对话模型名");
         modelName.Focus();
-        window.KeyTextInput("-edited");
-        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, "\t");
+        settings.KeyTextInput("-edited");
+        settings.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, "\t");
         await WaitUntilAsync(() => shell.Settings.HasUnsavedChanges);
 
-        ClickTab(window, "时间线");
-        await WaitUntilAsync(() => shell.IsSectionSwitchWarningVisible);
-        Assert.Equal(ShellSection.Settings, shell.SelectedSectionIndex);
-        Assert.Contains("「设置」有未保存的修改", shell.SectionSwitchWarning, StringComparison.Ordinal);
+        var captureIndex = shell.SettingsWindow!.Categories
+            .Select((category, index) => (category, index))
+            .Single(item => item.category.Key == SettingsCategory.Capture).index;
+        shell.SettingsWindow.SelectedCategoryIndex = captureIndex;
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+        Assert.True(shell.Settings.HasUnsavedChanges);
 
-        ClickTab(window, "时间线");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Timeline);
-        window.Close();
+        var modelIndex = shell.SettingsWindow.Categories
+            .Select((category, index) => (category, index))
+            .Single(item => item.category.Key == SettingsCategory.Model).index;
+        shell.SettingsWindow.SelectedCategoryIndex = modelIndex;
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.ModelSettingsView>().Any());
+        Assert.Contains("-edited", shell.Settings.ModelConfig.ChatModel, StringComparison.Ordinal);
+        settings.Close();
+        main.Close();
     });
 
     [Fact]
@@ -645,8 +669,8 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        ClickTab(window, "日报/周报");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Reports && HasButton(window, "区间"));
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+        await WaitUntilAsync(() => HasButton(window, "区间"));
         Click(window, "区间");
         await WaitUntilAsync(() => reports.IsRangeView);
         reports.RangeFromDate = new DateTimeOffset(DateTime.Today.AddDays(-6));
@@ -654,8 +678,10 @@ public sealed partial class DesktopViewModelTests
         Click(window, "生成");
         await WaitUntilAsync(() => reports.IsRangeReportDegraded);
 
+        SettingsCategory? requested = null;
+        shell.SettingsRequested += category => requested = category;
         await ScrollIntoViewAndClickNamed(window, "配置模型以生成叙述总结");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Settings);
+        await WaitUntilAsync(() => requested == SettingsCategory.Model);
         window.Close();
     });
 
@@ -683,9 +709,8 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
         window.Show();
         await shell.InitializeAsync();
-        ClickTab(window, "日报/周报");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Reports
-            && window.GetVisualDescendants().OfType<Control>().Any(control => control.Classes.Contains("Heading1")));
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Control>().Any(control => control.Classes.Contains("Heading1")));
 
         double SizeOf(string className) => window.GetVisualDescendants().OfType<Control>()
             .Where(control => control.GetType().Name == "CTextBlock" && control.Classes.Contains(className))
@@ -770,7 +795,7 @@ public sealed partial class DesktopViewModelTests
         Assert.True(ButtonByText(window, "检索证据").IsEnabled);
 
         // 3) A failed search leaves the evidence area in its empty state rather than stale cards.
-        Assert.True(ByText(window, "暂无证据。先输入关键词检索，或放宽日期范围。")!.IsEffectivelyVisible);
+        Assert.True(ByAutomationName<AiAssistant.Desktop.Controls.EmptyState>(window, "证据空态")!.IsEffectivelyVisible);
         window.Close();
     });
 
@@ -819,15 +844,6 @@ public sealed partial class DesktopViewModelTests
             TextBlock text when !string.IsNullOrEmpty(text.Text) => $"文字「{text.Text}」",
             _ => $"{control.GetType().Name}「{AutomationProperties.GetName(control)}」",
         };
-
-    private static void ClickTab(Window window, string header)
-    {
-        var tab = window.GetVisualDescendants().OfType<TabItem>().Single(item => Equals(item.Header, header));
-        var point = tab.TranslatePoint(new Point(tab.Bounds.Width / 2, tab.Bounds.Height / 2), window);
-        Assert.NotNull(point);
-        window.MouseDown(point!.Value, MouseButton.Left);
-        window.MouseUp(point!.Value, MouseButton.Left);
-    }
 
     /// <summary>Scrolls the button into the viewport the way a user would before clicking it.</summary>
     private static async Task ScrollIntoViewAndClick(Window window, string buttonText)

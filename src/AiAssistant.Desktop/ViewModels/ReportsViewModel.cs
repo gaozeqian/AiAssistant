@@ -6,6 +6,7 @@ using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
+using AiAssistant.Desktop.Services;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -14,6 +15,8 @@ namespace AiAssistant.Desktop.ViewModels;
 
 public sealed class ReportsViewModel : ObservableObject, IDisposable
 {
+    /// <summary>Set by the shell after construction so deep links use one shared hub.</summary>
+    public ShellNavigationHub? Navigation { get; set; }
     private static readonly (DayOfWeek Day, string Label)[] WeekdayOrder =
     [
         (DayOfWeek.Monday, "周一"),
@@ -86,6 +89,11 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private WeekdayOption _weeklyScheduleDay = WeekdayOption.All[6];
     private TimeSpan? _weeklyScheduleTime;
     private string _weeklyScheduleStatus = string.Empty;
+    private TimeSpan? _savedScheduleTime;
+    private bool _savedScheduleEnabled = true;
+    private bool _savedWeeklyScheduleEnabled;
+    private DayOfWeek _savedWeeklyScheduleDay = DayOfWeek.Sunday;
+    private TimeSpan? _savedWeeklyScheduleTime;
     private double _progressPulseValue;
     private bool _isGenerating;
     private string _reviewNote = string.Empty;
@@ -101,8 +109,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         WeeklyReportUseCase? weekly = null,
         IReportProgressSource? progressSource = null,
         IDesktopNotificationService? notifications = null,
-        IUserPreferencesAdmin? preferences = null)
+        IUserPreferencesAdmin? preferences = null,
+        ShellNavigationHub? navigation = null)
     {
+        Navigation = navigation;
         _reports = reports ?? throw new ArgumentNullException(nameof(reports));
         _range = range;
         _weekly = weekly;
@@ -133,6 +143,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             _progressSource.ProgressChanged += OnReportProgress;
         }
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        ConfigureModelCommand = new RelayCommand(() => Navigation?.RequestSettings(SettingsCategory.Model));
         GenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: false));
         RegenerateCommand = new AsyncRelayCommand(() => GenerateAsync(forceOverwrite: true));
         ExportCommand = new AsyncRelayCommand(ExportAsync);
@@ -276,6 +287,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool ShowWeeklyStatus => IsWeeklyView && (HasWeeklyVersions || IsGenerating);
 
     public IAsyncRelayCommand RefreshCommand { get; }
+
+    /// <summary>Opens the settings window on the model category when a report is running in stats-only mode.</summary>
+    public IRelayCommand ConfigureModelCommand { get; }
     public IAsyncRelayCommand GenerateCommand { get; }
     public IAsyncRelayCommand RegenerateCommand { get; }
     public IAsyncRelayCommand ExportCommand { get; }
@@ -694,6 +708,15 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _isWeeklyScheduleExpanded, value);
     }
 
+    /// <summary>True when the auto-report schedule differs from what is persisted.</summary>
+    public bool HasUnsavedChanges =>
+        _scheduleSettings is not null &&
+        (_savedScheduleTime != ScheduleTime ||
+         _savedScheduleEnabled != ScheduleEnabled ||
+         _savedWeeklyScheduleEnabled != WeeklyScheduleEnabled ||
+         _savedWeeklyScheduleDay != WeeklyScheduleDay.Day ||
+         _savedWeeklyScheduleTime != WeeklyScheduleTime);
+
     public bool WeeklyScheduleEnabled
     {
         get => _weeklyScheduleEnabled;
@@ -702,6 +725,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _weeklyScheduleEnabled, value))
             {
                 OnPropertyChanged(nameof(WeeklyScheduleSummary));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -714,6 +738,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _weeklyScheduleDay, value))
             {
                 OnPropertyChanged(nameof(WeeklyScheduleSummary));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -726,6 +751,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _weeklyScheduleTime, value))
             {
                 OnPropertyChanged(nameof(WeeklyScheduleSummary));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -759,6 +785,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _scheduleTime, value))
             {
                 OnPropertyChanged(nameof(ScheduleSummary));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -771,6 +798,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _scheduleEnabled, value))
             {
                 OnPropertyChanged(nameof(ScheduleSummary));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
@@ -998,6 +1026,16 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         await RefreshWeeklyAsync();
     }
 
+    /// <summary>Restores the persisted auto-report schedule, dropping unsaved edits.</summary>
+    public void DiscardChanges()
+    {
+        LoadScheduleSettings();
+        LoadWeeklyScheduleSettings();
+        ScheduleStatusMessage = string.Empty;
+        WeeklyScheduleStatus = string.Empty;
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
     private void LoadScheduleSettings()
     {
         if (_scheduleSettings is null)
@@ -1010,6 +1048,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             var settings = _scheduleSettings.Get();
             ScheduleTime = settings.DailyLocalTime.ToTimeSpan();
             ScheduleEnabled = settings.Enabled;
+            _savedScheduleTime = ScheduleTime;
+            _savedScheduleEnabled = ScheduleEnabled;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1035,6 +1076,9 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             var time = TimeOnly.FromTimeSpan(ScheduleTime.Value);
             await _scheduleSettings.SaveAsync(time, ScheduleEnabled);
+            _savedScheduleTime = ScheduleTime;
+            _savedScheduleEnabled = ScheduleEnabled;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             ScheduleStatusMessage = "已保存";
             IsDailyScheduleExpanded = false;
         }
@@ -1905,6 +1949,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             WeeklyScheduleEnabled = settings.WeeklyEnabled;
             WeeklyScheduleDay = WeekdayOption.From(settings.WeeklyDay);
             WeeklyScheduleTime = settings.WeeklyLocalTime.ToTimeSpan();
+            _savedWeeklyScheduleEnabled = WeeklyScheduleEnabled;
+            _savedWeeklyScheduleDay = WeeklyScheduleDay.Day;
+            _savedWeeklyScheduleTime = WeeklyScheduleTime;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1930,6 +1978,10 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         {
             var time = TimeOnly.FromTimeSpan(WeeklyScheduleTime.Value);
             await _scheduleSettings.SaveWeeklyAsync(WeeklyScheduleEnabled, WeeklyScheduleDay.Day, time);
+            _savedWeeklyScheduleEnabled = WeeklyScheduleEnabled;
+            _savedWeeklyScheduleDay = WeeklyScheduleDay.Day;
+            _savedWeeklyScheduleTime = WeeklyScheduleTime;
+            OnPropertyChanged(nameof(HasUnsavedChanges));
             WeeklyScheduleStatus = "已保存";
             IsWeeklyScheduleExpanded = false;
         }

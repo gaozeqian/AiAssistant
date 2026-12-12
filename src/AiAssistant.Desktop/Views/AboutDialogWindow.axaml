@@ -1,0 +1,64 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+        xmlns:automation="using:Avalonia.Automation"
+        x:Class="AiAssistant.Desktop.Views.AboutDialogWindow"
+        x:DataType="vm:AboutViewModel"
+        Title="关于时光"
+        Width="540"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource CardBackgroundBrush}"
+        automation:AutomationProperties.Name="关于时光">
+  <StackPanel Margin="{DynamicResource SpaceXl}" Spacing="{DynamicResource SpacingLg}">
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingMd}">
+      <Border Width="48" Height="48" CornerRadius="{DynamicResource RadiusMd}"
+              Background="{DynamicResource AccentBrush}" VerticalAlignment="Top">
+        <TextBlock Text="时" Foreground="{DynamicResource OnAccentBrush}" FontSize="{DynamicResource FontSizePage}"
+                   FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+      </Border>
+      <StackPanel Grid.Column="1" Spacing="{DynamicResource SpacingXs}">
+        <TextBlock Text="{Binding ProductName}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
+        <TextBlock Text="{Binding Version}" Foreground="{DynamicResource MutedBrush}"
+                   automation:AutomationProperties.Name="产品版本" />
+        <TextBlock Text="本地优先的活动追踪与日报助手。数据、模型推理与导出默认不离开本机；公网端点必须显式授权。"
+                   FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                   TextWrapping="Wrap" />
+      </StackPanel>
+    </Grid>
+
+    <StackPanel Spacing="{DynamicResource SpacingXs}">
+      <TextBlock Text="数据目录" FontWeight="SemiBold" />
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+        <TextBox Text="{Binding DataDirectory}" IsReadOnly="True"
+                 automation:AutomationProperties.Name="关于窗口数据目录" />
+        <Button Grid.Column="1" Classes="secondary" Content="打开"
+                Command="{Binding OpenDataDirectoryCommand}" IsEnabled="{Binding HasDataDirectory}"
+                automation:AutomationProperties.Name="打开关于窗口数据目录" />
+      </Grid>
+    </StackPanel>
+
+    <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+            Padding="{DynamicResource SpaceMd}">
+      <StackPanel Spacing="{DynamicResource SpacingXs}">
+        <TextBlock Text="诊断摘要" FontWeight="SemiBold" />
+        <TextBlock Text="{Binding DiagnosticsSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                   Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                   automation:AutomationProperties.Name="关于窗口诊断摘要" />
+        <Button Classes="secondary" Content="打开本地诊断" HorizontalAlignment="Left"
+                Command="{Binding OpenDiagnosticsCommand}"
+                automation:AutomationProperties.Name="关于窗口打开诊断" />
+      </StackPanel>
+    </Border>
+
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource SpacingSm}">
+      <Button Classes="secondary" Content="许可与第三方组件"
+              Command="{Binding OpenLicenseCommand}" IsEnabled="{Binding HasLicense}"
+              automation:AutomationProperties.Name="打开许可与第三方组件" />
+      <Button Classes="primary" Content="关闭" IsDefault="True" IsCancel="True" Click="OnClose"
+              automation:AutomationProperties.Name="关闭关于窗口" />
+    </StackPanel>
+  </StackPanel>
+</Window>

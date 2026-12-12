@@ -98,16 +98,11 @@ NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnori
 Thread.sleep(forTimeInterval: 1)
 print("窗口就绪，开始完整流程（\(Int(r.width))x\(Int(r.height))）")
 
-// ── 1. 语音模型就绪 ──
-_ = tap("语音", exact: true, in: r); Thread.sleep(forTimeInterval: 1)
-let voice = ocrAll(r)
-check("唤醒词 KWS 模型已加载", voice.contains { $0.contains("Wake word ready") })
-check("命令 ASR 模型已加载", !voice.contains { $0.contains("command ASR model missing") })
-print("  [语音状态] " + voice.first { $0.contains("Wake word") || $0.contains("not installed") }!)
+// 语音/设置已迁入独立设置窗口，本脚本只覆盖主工作区；语音模型由 headless/设置窗口用例覆盖。
 
 // ── 2. 检索与问答：ollama embed + chat ──
 _ = tap("检索与问答", exact: true, in: r); Thread.sleep(forTimeInterval: 1)
-check("检索页就绪", waitText(win, "证据检索与问答", 5))
+check("检索页就绪", waitText(win, "证据与回答", 5))
 // 输入框在「输入关键词或问题」占位处，OCR 定位占位文本附近点击
 if let input = locate("输入关键词或问题", in: r) { click(input) } else if let p = locate("检索与问答", exact: true, in: r) { click(CGPoint(x: p.x + 250, y: p.y + 120)) }
 typeText("今天用过哪些应用")
@@ -120,10 +115,10 @@ let answerMeta = descendants(win, kAXStaticTextRole).map(text).first { $0.contai
 print("  [回答元信息] \(answerMeta ?? "(AX 未读到)")")
 
 // ── 3. 日报：生成 ──
-_ = tap("日报", exact: true, in: r); Thread.sleep(forTimeInterval: 1)
-check("日报页就绪", waitText(win, "日报与站会", 5))
-_ = tap("生成日报", exact: true, in: r)
-check("日报生成完成", waitText(win, "日报正文", 60) || waitText(win, "版本", 60))
+_ = tap("日报与周报", exact: true, in: r); Thread.sleep(forTimeInterval: 1)
+check("日报页就绪", waitText(win, "日报与周报", 5))
+_ = tap("生成", exact: true, in: r)
+check("日报生成完成", waitText(win, "今日日报", 60) || waitText(win, "版本", 60))
 
 func ocrHasAny(_ tokens: [String], _ rr: CGRect) -> Bool {
     let all = ocrAll(rr)

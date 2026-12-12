@@ -1,0 +1,94 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Diagnostics.DiagnosticsOverviewView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+              IsVisible="{Binding HasError}" Classes.appear="{Binding HasError}">
+        <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
+                   Classes="liveError" />
+      </Border>
+      <Grid ColumnDefinitions="*,*,*">
+        <Border Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceLg}" Margin="0,0,6,0">
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="加密数据库" Classes="cardTitle" />
+            <TextBlock Text="{Binding DatabaseText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="1" Classes="pageCard" Padding="{DynamicResource SpaceLg}" Margin="6,0,6,0">
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="采集管道" Classes="cardTitle" />
+            <TextBlock Text="{Binding PipelineText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="2" Classes="pageCard" Padding="{DynamicResource SpaceLg}" Margin="6,0,0,0">
+          <StackPanel Spacing="{DynamicResource SpacingSm}">
+            <TextBlock Text="媒体保留清理" Classes="cardTitle" />
+            <!-- 静态说明用弱化色：本页的规则是强调色只留给可交互元素，蓝色长段会被读成链接。 -->
+            <TextBlock Text="按「设置 → 数据与存储 → 保留与清理」中的当前设置擦除过期或超限媒体；已写入的媒体沿用写入时的保留期。"
+                       TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Text="{Binding RetentionText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasRuntimeStatus}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="运行环境（只读）" Classes="cardTitle" />
+          <TextBlock Text="以下状态由部署配置或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto"
+                ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="采集节奏" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding RuntimeStatus.CaptureCadenceText}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="1" Text="显示后端" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
+                       IsVisible="{Binding RuntimeStatus.HasDisplayBackend}" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RuntimeStatus.DisplayBackendText}" TextWrapping="Wrap"
+                       IsVisible="{Binding RuntimeStatus.HasDisplayBackend}" />
+            <TextBlock Grid.Row="2" Text="语音调参" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RuntimeStatus.AsrTuningText}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="3" Text="语音模型目录" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding RuntimeStatus.AsrModelSourceText}" TextWrapping="Wrap" />
+          </Grid>
+        </StackPanel>
+      </Border>
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasRuntimeResource}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="资源占用" Classes="cardTitle" />
+          <TextBlock Text="{Binding RuntimeResourceText}" TextWrapping="Wrap"
+                     automation:AutomationProperties.Name="本机资源占用" />
+          <TextBlock Text="每 5 秒采样一次；数据目录大小最多缓存 30 秒，避免频繁遍历加密媒体目录。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}"
+              IsVisible="{Binding HasOnboardingFunnel}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="首启漏斗" Classes="cardTitle" />
+          <TextBlock Text="{Binding OnboardingFunnelText}" TextWrapping="Wrap"
+                     automation:AutomationProperties.Name="首启漏斗时间" />
+          <TextBlock Text="只记录向导开始/完成与首份日报的本地时间，不包含填写内容，也不上报。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- 模型只在这里显示健康状态；配置入口已移到「设置」页（首次运行的必做步骤不该埋在排障页）。 -->
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="本机模型网关" Classes="cardTitle" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="secondary" Content="去设置"
+                    Command="{Binding OpenSettingsCommand}"
+                    automation:AutomationProperties.Name="前往设置配置模型" />
+          </Grid>
+          <TextBlock Text="{Binding ModelText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="{Binding ModelEndpointsText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

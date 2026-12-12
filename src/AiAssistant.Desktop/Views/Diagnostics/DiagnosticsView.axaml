@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:diag="using:AiAssistant.Desktop.Views.Diagnostics"
+             xmlns:automation="using:Avalonia.Automation"
+             xmlns:controls="using:AiAssistant.Desktop.Controls"
+             x:Class="AiAssistant.Desktop.Views.Diagnostics.DiagnosticsView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <Grid RowDefinitions="Auto,Auto,*">
+    <controls:PageHeader Grid.Row="0" Margin="{DynamicResource ScrollGutterMargin}"
+                         Title="系统健康与能力矩阵"
+                         Subtitle="{Binding HeaderSubtitle}">
+      <controls:PageHeader.Actions>
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Top">
+          <Button Classes="secondary" Content="复制摘要" Command="{Binding CopySummaryCommand}"
+                  automation:AutomationProperties.Name="复制诊断摘要" />
+          <Button Classes="primary" Content="重新检查" Command="{Binding RefreshCommand}"
+                  automation:AutomationProperties.Name="重新检查平台能力" />
+        </StackPanel>
+      </controls:PageHeader.Actions>
+    </controls:PageHeader>
+    <ProgressBar Grid.Row="1" Minimum="0" Maximum="100" Value="{Binding ProgressPulse}"
+                 IsVisible="{Binding IsLoading}" />
+    <TabControl x:Name="DiagnosticsTabs" Grid.Row="2" Margin="0,10,0,0"
+                automation:AutomationProperties.Name="诊断标签页">
+      <TabItem Header="概览" automation:AutomationProperties.Name="诊断概览">
+        <diag:DiagnosticsOverviewView />
+      </TabItem>
+      <TabItem Header="能力" automation:AutomationProperties.Name="诊断能力">
+        <diag:DiagnosticsCapabilitiesView />
+      </TabItem>
+      <TabItem Header="任务" automation:AutomationProperties.Name="诊断任务">
+        <diag:DiagnosticsJobsView />
+      </TabItem>
+      <TabItem Header="日志" automation:AutomationProperties.Name="诊断日志">
+        <diag:DiagnosticsLogsView />
+      </TabItem>
+      <TabItem Header="导出" automation:AutomationProperties.Name="诊断导出">
+        <diag:DiagnosticsExportView />
+      </TabItem>
+    </TabControl>
+  </Grid>
+</UserControl>

@@ -1,0 +1,11 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="AiAssistant.Desktop.Controls.Banner">
+  <Border x:Name="BannerBorder" Classes="banner">
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+      <ContentPresenter x:Name="IconHost" VerticalAlignment="Top" />
+      <TextBlock x:Name="MessageText" Grid.Column="1" TextWrapping="Wrap" />
+      <ContentPresenter x:Name="ActionHost" Grid.Column="2" VerticalAlignment="Center" />
+    </Grid>
+  </Border>
+</UserControl>

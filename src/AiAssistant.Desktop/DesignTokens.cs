@@ -12,21 +12,21 @@ namespace AiAssistant.Desktop;
 public static class DesignTokens
 {
     /// <summary>
-    /// Six-step type scale. 12 is the body size the whole shell is built around; 18 is reserved for
-    /// the brand mark in the header, 20 for screen titles, 24 for Markdown H1 only.
+    /// Six-step type scale. 13 is the body size the whole shell is built around; 18 is reserved for
+    /// the brand mark in the header, 22 for screen titles, 26 for Markdown H1 only.
     /// </summary>
     public static class FontSize
     {
-        public const double Caption = 11;
-        public const double Body = 12;
-        public const double Label = 13;
-        public const double Title = 15;
+        public const double Caption = 12;
+        public const double Body = 13;
+        public const double Label = 14;
+        public const double Title = 16;
         public const double Brand = 18;
-        public const double Page = 20;
-        public const double Document = 24;
+        public const double Page = 22;
+        public const double Document = 26;
     }
 
-    /// <summary>4/8 spacing scale. Cards use Lg (compact) or Xl (standard); nested blocks use Md.</summary>
+    /// <summary>4/8 spacing scale. Cards use Lg (dense) or the shared page/card paddings; nested blocks use Md.</summary>
     public static class Space
     {
         public const double Xs = 4;
@@ -34,6 +34,28 @@ public static class DesignTokens
         public const double Md = 12;
         public const double Lg = 16;
         public const double Xl = 24;
+
+        /// <summary>Comfortable page padding for content that is read rather than scanned.</summary>
+        public const double Page = 24;
+
+        /// <summary>Standard card padding; dense settings/list cards use <see cref="CardDense"/>.</summary>
+        public const double Card = 20;
+
+        /// <summary>Dense card padding for lists, tables and settings rails.</summary>
+        public const double CardDense = 16;
+
+        /// <summary>Shared control height for buttons and single-line inputs.</summary>
+        public const double ControlHeight = 30;
+
+        /// <summary>Sidebar width in the shell and the collapsed icon rail width.</summary>
+        public const double Sidebar = 232;
+        public const double SidebarCollapsed = 64;
+
+        /// <summary>Always-visible shell status bar height.</summary>
+        public const double StatusBar = 30;
+
+        /// <summary>Focus ring thickness used by keyboard-visible styles.</summary>
+        public const double FocusRing = 2;
 
         /// <summary>
         /// 覆盖式滚动条宽度（Fluent ScrollBarSize=16）加 2px 安全间隙。诊断页与数据页的根 Grid
@@ -99,7 +121,16 @@ public static class DesignTokens
         resources["SpaceMd"] = new Thickness(Space.Md);
         resources["SpaceLg"] = new Thickness(Space.Lg);
         resources["SpaceXl"] = new Thickness(Space.Xl);
+        resources["PagePadding"] = new Thickness(Space.Page);
+        resources["CardPadding"] = new Thickness(Space.Card);
+        resources["CardPaddingDense"] = new Thickness(Space.CardDense);
         resources["ScrollGutterMargin"] = new Thickness(0, 0, Space.ScrollGutter, 0);
+
+        resources["ControlHeight"] = Space.ControlHeight;
+        resources["SidebarWidth"] = Space.Sidebar;
+        resources["SidebarCollapsedWidth"] = Space.SidebarCollapsed;
+        resources["StatusBarHeight"] = Space.StatusBar;
+        resources["FocusRingThickness"] = new Thickness(Space.FocusRing);
 
         // 按钮内边距按用途命名：主按钮、次按钮、密集表格行内的压缩按钮、顶栏胶囊、深色遮罩上的胶囊。
         // 此前是 16,9 / 14,8 / 6,6 / 10,4 / 12,6 五组魔法值散在样式表和视图里。

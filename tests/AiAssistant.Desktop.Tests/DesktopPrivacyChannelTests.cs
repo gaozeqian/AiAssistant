@@ -70,10 +70,8 @@ public sealed partial class DesktopViewModelTests
     public Task FullWindow_PrivacyPageExposesTheEvidenceChannelSwitches() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Capture; // 隐私与控制
+        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ToggleSwitch>()
             .Any(toggle => AutomationProperties.GetName(toggle) == "浏览器标签页上报"));

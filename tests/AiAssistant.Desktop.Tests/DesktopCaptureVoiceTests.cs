@@ -6,7 +6,8 @@ using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
-using AiAssistant.Desktop.Views.Tabs;
+using AiAssistant.Desktop.Views.Settings;
+using AiAssistant.Desktop.Views.Workspaces;
 using AiAssistant.Testing.Common;
 using Avalonia;
 using Avalonia.Automation;
@@ -403,7 +404,7 @@ public sealed partial class DesktopViewModelTests
 
         Assert.Equal("正在本机采集", shell.CaptureStatus);
 
-        shell.SelectedSectionIndex = ShellSection.Capture; // 隐私与控制
+        // 暂停/恢复从主窗口底部状态栏完成，不再需要进入设置页。
         await WaitUntilAsync(() => HasButton(window, "暂停采集"));
         Click(window, "暂停采集");
         await WaitUntilAsync(() => shell.Capture.IsPaused);
@@ -434,10 +435,8 @@ public sealed partial class DesktopViewModelTests
         var player = new FakeCommandAudioPlayer();
         using var voice = new VoiceControlViewModel(new FakeVoiceSession(), log, player);
         using var shell = CreateShellWithVoice(voice);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Voice;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Voice);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "重听命令音频"));
@@ -475,13 +474,11 @@ public sealed partial class DesktopViewModelTests
 
         using var voice = new VoiceControlViewModel(new FakeVoiceSession(), log);
         using var shell = CreateShellWithVoice(voice);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Voice;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Voice);
 
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<VoiceTabView>().Any());
-        var tab = window.GetVisualDescendants().OfType<VoiceTabView>().Single();
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<VoiceSettingsView>().Any());
+        var tab = window.GetVisualDescendants().OfType<VoiceSettingsView>().Single();
 
         // 记录卡片不再自带滚动条：整页只有一个滚动入口。
         var pageScroller = Assert.IsType<ScrollViewer>(tab.Content);
@@ -505,11 +502,8 @@ public sealed partial class DesktopViewModelTests
     {
         var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-
-        shell.SelectedSectionIndex = ShellSection.Voice; // 语音
+        var window = CreateSettingsWindow(shell, SettingsCategory.Voice);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ToggleSwitch>()
             .Any(ts => AutomationProperties.GetName(ts) == "启用语音"));
 

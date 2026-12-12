@@ -1,0 +1,74 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Settings.GeneralSettingsView"
+             x:DataType="vm:GeneralSettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="外观" Classes="sectionTitle" />
+          <TextBlock Text="跟随系统时随操作系统切换深浅色；高对比度下自动使用最大对比色板。"
+                     Classes="helper" />
+          <WrapPanel>
+            <Button Classes="segment" Classes.selected="{Binding IsSystemTheme}" Content="跟随系统"
+                    Command="{Binding SelectSystemThemeCommand}"
+                    automation:AutomationProperties.Name="主题跟随系统" />
+            <Button Classes="segment" Classes.selected="{Binding IsLightTheme}" Content="浅色"
+                    Command="{Binding SelectLightThemeCommand}"
+                    automation:AutomationProperties.Name="主题浅色" />
+            <Button Classes="segment" Classes.selected="{Binding IsDarkTheme}" Content="深色"
+                    Command="{Binding SelectDarkThemeCommand}"
+                    automation:AutomationProperties.Name="主题深色" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="启动与窗口" Classes="sectionTitle" />
+          <CheckBox Content="启动时显示主窗口" IsChecked="{Binding ShowMainWindowOnStart, Mode=TwoWay}"
+                    IsEnabled="{Binding CanEditStartup}"
+                    automation:AutomationProperties.Name="启动时显示主窗口" />
+          <TextBlock Text="关闭窗口时隐藏到托盘，采集继续；无托盘环境关闭即退出。"
+                     Classes="helper" />
+          <CheckBox Content="记住窗口大小、位置与最后页面" IsChecked="True" IsEnabled="False"
+                    automation:AutomationProperties.Name="记住窗口大小与位置" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="数据目录" Classes="sectionTitle" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+            <TextBox Text="{Binding DataDirectory}" IsReadOnly="True"
+                     automation:AutomationProperties.Name="数据目录" />
+            <Button Grid.Column="1" Classes="secondary" Content="打开目录"
+                    Command="{Binding OpenDataDirectoryCommand}"
+                    IsEnabled="{Binding HasDataDirectory}"
+                    automation:AutomationProperties.Name="打开数据目录" />
+          </Grid>
+          <TextBlock Text="数据库与媒体均在本机加密存储；此目录不含明文导出或密钥。"
+                     Classes="helper" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="键盘与首启" Classes="sectionTitle" />
+          <WrapPanel>
+            <Button Classes="secondary" Content="查看键盘快捷键" Command="{Binding ShowShortcutsCommand}"
+                    Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="查看键盘快捷键" />
+            <Button Classes="secondary" Content="重新打开首启向导" Command="{Binding ReopenOnboardingCommand}"
+                    Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="重新打开首启向导" />
+          </WrapPanel>
+          <TextBlock Text="快捷键帮助覆盖在主窗口上；首启向导会重新检查权限、模型与隐私默认值。"
+                     Classes="helper" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

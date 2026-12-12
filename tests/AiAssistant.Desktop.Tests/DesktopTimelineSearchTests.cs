@@ -13,6 +13,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace AiAssistant.Desktop.Tests;
@@ -232,6 +233,12 @@ public sealed partial class DesktopViewModelTests
         var control = window.GetVisualDescendants()
             .OfType<Control>()
             .First(candidate => AutomationProperties.GetName(candidate) == automationName);
+
+        // 13px 正文让详情列更高，缩略图可能落在滚动视口下方；先把目标滚入视口再取坐标，
+        // 否则点击落点会在窗口外，测试会把“需要滚动”误判成“点击无效”。
+        control.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+
         var center = new Point(control.Bounds.Width / 2, control.Bounds.Height / 2);
         var point = control.TranslatePoint(center, window);
         Assert.NotNull(point);
@@ -369,11 +376,11 @@ public sealed partial class DesktopViewModelTests
             voiceNavigation: null,
             search: search);
 
-        shell.SelectedSectionIndex = ShellSection.Search;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
         search.Evidence[0].NavigateCommand.Execute(null);
 
         await WaitUntilAsync(() => timeline.SelectedEvent?.Event.Id == "cited");
-        Assert.Equal(0, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.Equal("cited", timeline.SelectedEvent?.Event.Id);
         Assert.Contains("已定位", timeline.StatusMessage, StringComparison.Ordinal);
     });
@@ -427,7 +434,7 @@ public sealed partial class DesktopViewModelTests
         // Ctrl+F 聚焦检索页
         window.Activate();
         window.KeyPress(Key.F, RawInputModifiers.Control, PhysicalKey.F, "f");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == 1);
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search);
         // 切页后的控件在 UI 线程上延迟实现；先等待再访问，避免异步命令里出现未观察异常。
         await WaitUntilAsync(() => HasTextBox(window, "检索关键词或问题"));
 
@@ -439,7 +446,7 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => HasButton(window, "定位"));
         Click(window, "定位");
         await WaitUntilAsync(() => timeline.SelectedEvent?.Event.Id == "cited");
-        Assert.Equal(0, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.Contains("已定位", timeline.StatusMessage, StringComparison.Ordinal);
         window.Close();
     });

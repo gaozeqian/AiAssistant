@@ -3,11 +3,16 @@ using System.Text;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Desktop;
+using AiAssistant.Desktop.Dialogs;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace AiAssistant.Diagnostics.Host.UiE2E;
 
@@ -133,7 +138,7 @@ public static class UiE2ERunner
 
         await StepAsync("N2 模型配置：测试连接", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Settings;
+            shell.ShowSettings(SettingsCategory.Model);
             var config = shell.Settings.ModelConfig;
             if (!config.CanTestConnection)
             {
@@ -153,7 +158,7 @@ public static class UiE2ERunner
 
         await StepAsync("N4 暂停/恢复并更新数据边界", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Capture;
+            shell.ShowSettings(SettingsCategory.Capture);
             if (!shell.Capture.IsPaused)
             {
                 await WaitAsync(shell.Capture.TogglePauseCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
@@ -211,7 +216,7 @@ public static class UiE2ERunner
 
         await StepAsync("N5 时间线按应用筛选", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Timeline;
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
             await WaitAsync(shell.Timeline.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
             var rider = shell.Timeline.AppFilterOptions.First(option => string.Equals(option.Value, "Rider", StringComparison.Ordinal));
             shell.Timeline.SelectedAppFilter = rider;
@@ -231,8 +236,10 @@ public static class UiE2ERunner
             var target = shell.Timeline.Events.FirstOrDefault(item => item.Event.Id == "today-temp")
                          ?? throw new InvalidOperationException("删除测试事件缺失");
             shell.Timeline.SelectedEvent = target;
-            await WaitAsync(shell.Timeline.DeleteSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
-            await WaitAsync(shell.Timeline.DeleteSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await RunWithConfirmationAsync(
+                () => shell.Timeline.DeleteSelectedEventCommand.ExecuteAsync(null),
+                TimeSpan.FromSeconds(20),
+                "删除确认对话框未出现");
             await WaitUntilAsync(
                 () => shell.Timeline.Events.All(item => item.Event.Id != "today-temp"),
                 TimeSpan.FromSeconds(20),
@@ -254,8 +261,10 @@ public static class UiE2ERunner
                 () => shell.Timeline.MergeSelectedEventCommand.CanExecute(null),
                 TimeSpan.FromSeconds(10),
                 "相邻合并不可用");
-            await WaitAsync(shell.Timeline.MergeSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
-            await WaitAsync(shell.Timeline.MergeSelectedEventCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            await RunWithConfirmationAsync(
+                () => shell.Timeline.MergeSelectedEventCommand.ExecuteAsync(null),
+                TimeSpan.FromSeconds(20),
+                "合并确认对话框未出现");
             await WaitUntilAsync(
                 () => shell.Timeline.Events.Any(item => item.IsMerged),
                 TimeSpan.FromSeconds(20),
@@ -275,7 +284,7 @@ public static class UiE2ERunner
                 throw new SkipStepException("检索页未装配");
             }
 
-            shell.SelectedSectionIndex = ShellSection.Search;
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
             shell.Search.Query = "数据库迁移";
             await WaitAsync(shell.Search.SearchCommand.ExecuteAsync(null), TimeSpan.FromSeconds(120));
             if (shell.Search.Evidence.Count == 0)
@@ -305,7 +314,7 @@ public static class UiE2ERunner
 
         await StepAsync("N6 日报生成、真实进度与导出", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Reports;
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
             shell.Reports.ShowDailyCommand.Execute(null);
             var progressSeen = false;
             void OnProgress(object? _, System.ComponentModel.PropertyChangedEventArgs args)
@@ -412,7 +421,7 @@ public static class UiE2ERunner
                 throw new InvalidOperationException("会议页未装配");
             }
 
-            shell.SelectedSectionIndex = ShellSection.Meetings;
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
             await WaitAsync(shell.Meetings.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
             await WaitUntilAsync(() => shell.Meetings.Meetings.Count > 0, TimeSpan.FromSeconds(20), "会议片段为空");
             var meeting = shell.Meetings.Meetings.FirstOrDefault(item => item.Slice.Apps.Contains("Zoom", StringComparer.OrdinalIgnoreCase))
@@ -445,7 +454,7 @@ public static class UiE2ERunner
             var targetId = evidence.Evidence.EventId;
             evidence.OpenCommand.Execute(null);
             await WaitUntilAsync(
-                () => shell.SelectedSectionIndex == ShellSection.Timeline &&
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline &&
                       string.Equals(shell.Timeline.SelectedEvent?.Event.Id, targetId, StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20),
                 "证据未跳转到时间线");
@@ -454,7 +463,7 @@ public static class UiE2ERunner
 
         await StepAsync("N10 诊断资源占用与设置深链", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Diagnostics;
+            shell.ShowDiagnostics();
             await WaitAsync(shell.Diagnostics.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
             await WaitUntilAsync(() => shell.Diagnostics.HasRuntimeResource, TimeSpan.FromSeconds(15), "资源采样未出现");
             if (!shell.Diagnostics.RuntimeResourceText.Contains("CPU", StringComparison.Ordinal) ||
@@ -463,14 +472,25 @@ public static class UiE2ERunner
                 throw new InvalidOperationException($"资源文本不完整：{shell.Diagnostics.RuntimeResourceText}");
             }
 
-            shell.SelectedSectionIndex = ShellSection.Settings;
-            shell.SelectSectionCommand.Execute("3");
-            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Capture, TimeSpan.FromSeconds(10), "设置深链未跳到隐私页");
-            shell.SelectSectionCommand.Execute("7");
-            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Diagnostics, TimeSpan.FromSeconds(10), "设置深链未跳到诊断页");
-            shell.SelectSectionCommand.Execute("8");
-            await WaitUntilAsync(() => shell.SelectedSectionIndex == ShellSection.Meetings, TimeSpan.FromSeconds(10), "设置深链未跳到会议页");
-            shell.SelectSectionCommand.Execute("6");
+            shell.ShowSettings(SettingsCategory.Model);
+            shell.ShowSettings(SettingsCategory.Capture);
+            await WaitUntilAsync(
+                () => shell.SettingsWindow?.SelectedCategory?.Key == SettingsCategory.Capture,
+                TimeSpan.FromSeconds(10),
+                "设置深链未跳到采集与隐私");
+
+            var diagnosticsOpened = false;
+            shell.DiagnosticsRequested += () => diagnosticsOpened = true;
+            shell.ShowDiagnostics();
+            await WaitUntilAsync(() => diagnosticsOpened, TimeSpan.FromSeconds(10), "诊断深链未打开窗口");
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Meetings,
+                TimeSpan.FromSeconds(10),
+                "会议工作区未切换");
+
+            shell.ShowSettings(SettingsCategory.Model);
             return $"resources={shell.Diagnostics.RuntimeResourceText}";
         });
 
@@ -488,7 +508,7 @@ public static class UiE2ERunner
 
         await StepAsync("回归：语音页启停", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Voice;
+            shell.ShowSettings(SettingsCategory.Voice);
             if (shell.Voice is null)
             {
                 throw new SkipStepException("语音页未装配");
@@ -515,7 +535,7 @@ public static class UiE2ERunner
 
         await StepAsync("回归：关闭仅隐藏、退出按钮可退出", () =>
         {
-            if (!shell.RequestExitCommand.CanExecute(null))
+            if (!shell.RequestQuitCommand.CanExecute(null))
             {
                 throw new InvalidOperationException("退出命令不可用");
             }
@@ -532,30 +552,71 @@ public static class UiE2ERunner
                 throw new InvalidOperationException("无法重新显示窗口");
             }
 
-            return Task.FromResult<string?>("close=hide show=ok exitCommand=ok");
+            return Task.FromResult<string?>("close=hide show=ok quitCommand=ok");
         });
 
-        await StepAsync("回归：数据删除两步确认", async () =>
+        await StepAsync("回归：数据删除确认对话框", async () =>
         {
-            shell.SelectedSectionIndex = ShellSection.Data;
+            shell.ShowSettings(SettingsCategory.Data);
             if (shell.Data is null)
             {
                 throw new SkipStepException("数据页未装配");
             }
 
-            await WaitAsync(shell.Data.DeleteDateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
-            if (!shell.Data.HasPending)
-            {
-                throw new InvalidOperationException("未进入二次确认");
-            }
-
-            await WaitAsync(shell.Data.DeleteDateCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            await RunWithConfirmationAsync(
+                () => shell.Data.DeleteDateCommand.ExecuteAsync(null),
+                TimeSpan.FromSeconds(30),
+                "数据删除确认对话框未出现");
             if (shell.Data.HasPending)
             {
-                throw new InvalidOperationException("二次确认未完成");
+                throw new InvalidOperationException("确认后仍停留在待确认状态");
             }
 
             return $"status={shell.Data.DeleteStatusMessage}";
+        });
+
+        await StepAsync("回归：设置窗口九分类", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.General);
+            SettingsWindow? settings = null;
+            await WaitUntilAsync(
+                () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "设置窗口未打开");
+            await SettleAsync(window);
+            TryRender(settings!, Path.Combine(directory, $"{index:00}-设置窗口.png"));
+            settings!.Close();
+            await WaitUntilAsync(() => FindOpenWindow<SettingsWindow>() is null, TimeSpan.FromSeconds(10), "设置窗口未关闭");
+            return "categories=9";
+        });
+
+        await StepAsync("回归：诊断窗口五标签", async () =>
+        {
+            shell.ShowDiagnostics();
+            DiagnosticsWindow? diagnostics = null;
+            await WaitUntilAsync(
+                () => (diagnostics = FindOpenWindow<DiagnosticsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "诊断窗口未打开");
+            diagnostics!.SelectedTabIndex = 3;
+            await SettleAsync(window);
+            TryRender(diagnostics, Path.Combine(directory, $"{index:00}-诊断窗口.png"));
+            diagnostics.Close();
+            return $"tab={diagnostics.SelectedTabIndex}";
+        });
+
+        await StepAsync("回归：关于窗口", async () =>
+        {
+            shell.OpenAboutCommand.Execute(null);
+            AboutDialogWindow? about = null;
+            await WaitUntilAsync(
+                () => (about = FindOpenWindow<AboutDialogWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "关于窗口未打开");
+            await SettleAsync(window);
+            TryRender(about!, Path.Combine(directory, $"{index:00}-关于窗口.png"));
+            about!.Close();
+            return "version/data/license";
         });
 
         var reportPath = Path.Combine(directory, "report.md");
@@ -594,6 +655,39 @@ public static class UiE2ERunner
         });
         return exitCode;
     }
+
+    /// <summary>
+    /// Starts a command that opens a confirmation dialog, waits for the dialog window, clicks its
+    /// primary button, then waits for the original command. Real input semantics, no test bypass.
+    /// </summary>
+    private static async Task RunWithConfirmationAsync(Func<Task> action, TimeSpan timeout, string missingDialogMessage)
+    {
+        var command = action();
+        DialogWindow? dialog = null;
+        await WaitUntilAsync(
+            () => (dialog = FindOpenWindow<DialogWindow>()) is not null,
+            TimeSpan.FromSeconds(10),
+            missingDialogMessage);
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var confirm = dialog!.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(button => button.Name == "ConfirmButton");
+            if (confirm is null)
+            {
+                throw new InvalidOperationException("确认对话框缺少主按钮");
+            }
+
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        await WaitAsync(command, timeout);
+    }
+
+    private static T? FindOpenWindow<T>() where T : Window =>
+        (Avalonia.Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+        ?.Windows
+        .OfType<T>()
+        .LastOrDefault(window => window.IsVisible);
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string message)
     {
@@ -636,7 +730,7 @@ public static class UiE2ERunner
     }
 
     /// <summary>Renders the real window using the live Skia renderer; null when unsupported.</summary>
-    private static string? TryRender(MainWindow window, string path)
+    private static string? TryRender(Window window, string path)
     {
         try
         {

@@ -172,12 +172,7 @@ guard let rect = windowRect(win) else {
 NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
 Thread.sleep(forTimeInterval: 1.0)
 
-// 切到「隐私与控制」标签（OCR 定位标签文字 → 坐标点击）
-if let privacyTab = locateText("隐私与控制", in: rect) {
-    clickAt(privacyTab)
-    Thread.sleep(forTimeInterval: 1.0)
-}
-
+// 暂停/恢复在底部状态栏；设置与诊断是独立窗口，不在这里切换标签。
 if let pausePoint = locateText("暂停采集", in: rect) {
     clickAt(pausePoint)
     result.check("点击「暂停采集」后横幅显示已暂停",

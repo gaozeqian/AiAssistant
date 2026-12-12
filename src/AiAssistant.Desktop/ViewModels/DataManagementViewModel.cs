@@ -1,6 +1,7 @@
 using System.Globalization;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
+using AiAssistant.Desktop.Dialogs;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -53,6 +54,24 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
     private string _retentionErrorMessage = string.Empty;
     private bool _isRetentionBusy;
     private double _progressPulseValue;
+
+    private IDialogService? _dialogService;
+
+    /// <summary>Destructive confirmations; null in unit tests keeps the legacy two-click fallback.</summary>
+    public IDialogService? DialogService
+    {
+        get => _dialogService;
+        set
+        {
+            _dialogService = value;
+            OnPropertyChanged(nameof(ShowBackupKeyPanel));
+            OnPropertyChanged(nameof(ShowRestoreKeyPanel));
+        }
+    }
+
+    public bool ShowBackupKeyPanel => IsAwaitingBackupKey && DialogService is null;
+
+    public bool ShowRestoreKeyPanel => IsAwaitingRestoreKey && DialogService is null;
 
     public DataManagementViewModel(
         IDataDeletionService deletion,
@@ -183,6 +202,7 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
                 OnPropertyChanged(nameof(CanConfirmBackup));
                 OnPropertyChanged(nameof(CanStartBackup));
                 OnPropertyChanged(nameof(CanStartRestore));
+                OnPropertyChanged(nameof(ShowBackupKeyPanel));
             }
         }
     }
@@ -233,6 +253,7 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
                 OnPropertyChanged(nameof(CanValidateRestoreKey));
                 OnPropertyChanged(nameof(CanStartBackup));
                 OnPropertyChanged(nameof(CanStartRestore));
+                OnPropertyChanged(nameof(ShowRestoreKeyPanel));
             }
         }
     }
@@ -390,6 +411,13 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
         MediaRetentionDays != _effectiveRetention.MediaRetentionDays ||
         CommandAudioRetentionDays != _effectiveRetention.CommandAudioRetentionDays ||
         MaxStorageGigabytes != _effectiveRetention.MaxStorageGigabytes;
+
+    /// <summary>Restores the retention inputs to the policy currently in force.</summary>
+    public void DiscardRetentionChanges()
+    {
+        LoadRetentionSettings();
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
 
     public string RetentionStatusMessage
     {
@@ -564,6 +592,50 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
         BackupExportCompleted = false;
         IsAwaitingBackupKey = true;
         BackupStatusMessage = "已生成备份密钥。请先保存密钥，再开始导出。";
+
+        if (DialogService is not { } dialogs)
+        {
+            return;
+        }
+
+        // Three-step backup: choose the file, save the generated key in a modal, then export.
+        var confirmedKey = await dialogs.PromptAsync(
+            new DialogPromptRequest(
+                "保存备份密钥",
+                "这是恢复该备份的唯一密钥，不会保存在应用内。请立即保存到密码管理器或离线位置；任何同时获得密钥和备份文件的人都能读取其中的全部数据，请勿将两者放在一起。",
+                "备份密钥",
+                InitialValue: PendingBackupKey,
+                ConfirmText: "开始导出",
+                CancelText: "取消",
+                Destructive: false,
+                DefaultConfirm: false,
+                IsReadOnly: true,
+                AcknowledgementText: "我已安全保存密钥，并了解丢失后无法恢复"),
+            CancellationToken.None);
+        if (confirmedKey is null)
+        {
+            FinishBackupKey();
+            BackupStatusMessage = "已取消备份。";
+            return;
+        }
+
+        BackupKeyConfirmed = true;
+        await ConfirmBackupAsync();
+        if (!BackupExportCompleted)
+        {
+            return;
+        }
+
+        await dialogs.ConfirmAsync(
+            new DialogConfirmRequest(
+                "备份已导出",
+                $"加密备份已写入：{_pendingBackupPath}。请确认密钥已与备份文件分开保存。",
+                ConfirmText: "完成",
+                CancelText: "关闭",
+                Destructive: false,
+                DefaultConfirm: true),
+            CancellationToken.None);
+        FinishBackupKey();
     }
 
     private async Task ConfirmBackupAsync()
@@ -635,30 +707,7 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
 
         if (_pending == PendingAction.Restore)
         {
-            IsBackingUp = true;
-            BackupErrorMessage = string.Empty;
-            try
-            {
-                if (!await _maintenance.CommitStagedRestoreAsync(CancellationToken.None))
-                {
-                    BackupErrorMessage = "暂存的恢复已失效，请重新选择备份。";
-                    SetPending(PendingAction.None);
-                    return;
-                }
-
-                RestartAvailable = true;
-                SetPending(PendingAction.None);
-                BackupStatusMessage = "已确认恢复，重启后将覆盖当前数据。请点击「立即重启」完成恢复。";
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
-            {
-                BackupErrorMessage = "确认恢复失败，请检查数据目录权限。";
-            }
-            finally
-            {
-                IsBackingUp = false;
-            }
-
+            await CommitStagedRestoreAsync();
             return;
         }
 
@@ -688,6 +737,117 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
         IsAwaitingRestoreKey = true;
         BackupErrorMessage = string.Empty;
         BackupStatusMessage = "请输入导出时保存的备份密钥。";
+
+        if (DialogService is not { } dialogs)
+        {
+            return;
+        }
+
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var key = await dialogs.PromptAsync(
+                new DialogPromptRequest(
+                    "输入备份密钥",
+                    attempt == 1
+                        ? $"输入导出时保存的备份密钥，用于解密「{_pendingRestoreName}」。密钥不区分大小写，可包含分隔符；校验通过后才会覆盖当前数据。"
+                        : "密钥不正确或备份文件已损坏，请重试；连续三次失败将取消本次恢复。",
+                    "备份密钥",
+                    Placeholder: "XXXX-XXXX-XXXX-…",
+                    RequireInput: true,
+                    ConfirmText: "解密并校验",
+                    CancelText: "取消"),
+                CancellationToken.None);
+            if (key is null)
+            {
+                CancelRestoreKey();
+                BackupStatusMessage = "已取消恢复。";
+                return;
+            }
+
+            RestoreKeyInput = key;
+            await ValidateRestoreKeyAsync();
+            if (HasPendingRestore)
+            {
+                break;
+            }
+
+            if (attempt == 3)
+            {
+                CancelRestoreKey();
+                return;
+            }
+        }
+
+        if (!HasPendingRestore || DialogService is not { } confirmDialogs)
+        {
+            return;
+        }
+
+        var confirmed = await confirmDialogs.ConfirmAsync(
+            new DialogConfirmRequest(
+                "确认恢复",
+                PendingText,
+                ConfirmText: "覆盖当前数据",
+                CancelText: "取消",
+                Destructive: true,
+                DefaultConfirm: false),
+            CancellationToken.None);
+        if (!confirmed)
+        {
+            await CancelPendingAsync();
+            return;
+        }
+
+        await CommitStagedRestoreAsync();
+        if (RestartAvailable)
+        {
+            var restart = await confirmDialogs.ConfirmAsync(
+                new DialogConfirmRequest(
+                    "需要重启",
+                    "备份已解密并暂存，重启后将覆盖当前数据库与媒体并重新绑定主密钥。",
+                    ConfirmText: "立即重启",
+                    CancelText: "稍后",
+                    Destructive: false,
+                    DefaultConfirm: false),
+                CancellationToken.None);
+            if (restart)
+            {
+                RequestRestart();
+            }
+        }
+    }
+
+    /// <summary>Commits the validated staging directory; shared by the dialog and legacy inline flows.</summary>
+    private async Task CommitStagedRestoreAsync()
+    {
+        if (_maintenance is null || IsBusy)
+        {
+            return;
+        }
+
+        IsBackingUp = true;
+        BackupErrorMessage = string.Empty;
+        try
+        {
+            if (!await _maintenance.CommitStagedRestoreAsync(CancellationToken.None))
+            {
+                BackupErrorMessage = "暂存的恢复已失效，请重新选择备份。";
+                SetPending(PendingAction.None);
+                return;
+            }
+
+            RestartAvailable = true;
+            SetPending(PendingAction.None);
+            BackupStatusMessage = "已确认恢复，重启后将覆盖当前数据。请点击「立即重启」完成恢复。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            BackupErrorMessage = "确认恢复失败，请检查数据目录权限。";
+        }
+        finally
+        {
+            IsBackingUp = false;
+        }
     }
 
     private async Task ValidateRestoreKeyAsync()
@@ -790,7 +950,24 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
             return;
         }
 
-        if (_pending != PendingAction.DeleteDate)
+        if (DialogService is { } dialogs)
+        {
+            var date = ResolveDate();
+            var confirmed = await dialogs.ConfirmAsync(
+                new DialogConfirmRequest(
+                    "删除该日数据",
+                    $"将永久删除 {date:yyyy-MM-dd} 的全部事件、加密媒体、日报与排队任务，且无法恢复。",
+                    ConfirmText: "删除",
+                    CancelText: "取消",
+                    Destructive: true,
+                    DefaultConfirm: false),
+                CancellationToken.None);
+            if (!confirmed)
+            {
+                return;
+            }
+        }
+        else if (_pending != PendingAction.DeleteDate)
         {
             SetPending(PendingAction.DeleteDate);
             return;
@@ -812,7 +989,25 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
             return;
         }
 
-        if (_pending != PendingAction.DeleteAll)
+        if (DialogService is { } dialogs)
+        {
+            var typed = await dialogs.PromptAsync(
+                new DialogPromptRequest(
+                    "清空全部本地数据",
+                    "将永久删除本机全部事件、媒体、日报、语音文本日志与向量索引，且无法恢复。请先确认已导出需要保留的数据。",
+                    "输入「删除全部」确认",
+                    RequiredText: "删除全部",
+                    RequireInput: true,
+                    ConfirmText: "清空全部",
+                    CancelText: "取消",
+                    Destructive: true),
+                CancellationToken.None);
+            if (typed is null)
+            {
+                return;
+            }
+        }
+        else if (_pending != PendingAction.DeleteAll)
         {
             SetPending(PendingAction.DeleteAll);
             return;

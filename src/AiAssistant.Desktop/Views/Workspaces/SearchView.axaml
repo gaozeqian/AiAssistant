@@ -1,0 +1,144 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             xmlns:controls="using:AiAssistant.Desktop.Controls"
+             x:Class="AiAssistant.Desktop.Views.Workspaces.SearchView"
+             x:DataType="vm:SearchViewModel">
+  <!-- 左栏与时间线/日报统一 360：三屏切换时列表宽度不再跳变。 -->
+  <Grid RowDefinitions="Auto,*">
+    <controls:PageHeader Grid.Row="0" Title="检索与问答"
+                         Subtitle="先检索本地证据，再让模型只基于证据回答；回答可复制或导出。">
+    </controls:PageHeader>
+  <Grid x:Name="LayoutGrid" Grid.Row="1" Tag="search" ColumnDefinitions="360,4,*" Margin="0,12,0,0">
+    <Border Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
+        <StackPanel Grid.Row="0" Spacing="{DynamicResource SpacingSm}">
+          <TextBox x:Name="QueryBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                   PlaceholderText="输入关键词或问题，例如：迁移进展如何"
+                   KeyDown="OnQueryKeyDown"
+                   automation:AutomationProperties.Name="检索关键词或问题" />
+          <!-- DatePicker 已放开最小宽度，标签可以回到同一行。 -->
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,4,0,0">
+            <TextBlock Text="从" Classes="muted" VerticalAlignment="Center" />
+            <DatePicker Grid.Column="1" SelectedDate="{Binding FromDate}" Initialized="OnDatePickerInitialized"
+                        HorizontalAlignment="Stretch"
+                        automation:AutomationProperties.Name="检索起始日期" />
+          </Grid>
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,6,0,0">
+            <TextBlock Text="到" Classes="muted" VerticalAlignment="Center" />
+            <DatePicker Grid.Column="1" SelectedDate="{Binding ToDate}" Initialized="OnDatePickerInitialized"
+                        HorizontalAlignment="Stretch"
+                        automation:AutomationProperties.Name="检索结束日期" />
+          </Grid>
+        </StackPanel>
+        <!--
+          主操作独占一行，两个次操作平分第二行：360px 内三等分只剩 87px，
+          150% 文字缩放下「检索证据」「导出问答」都被截断。这样也把"检索"和"提问"的层级分清。
+        -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto"
+              ColumnSpacing="6" RowSpacing="6" Margin="0,12,0,0">
+          <Button Classes="primary reportAction" Content="检索证据" Command="{Binding SearchCommand}"
+                  IsEnabled="{Binding !IsBusy}" HorizontalAlignment="Stretch" Grid.ColumnSpan="2"
+                  automation:AutomationProperties.Name="检索证据" />
+          <Button Grid.Row="1" Classes="secondary reportAction" Content="提问" Command="{Binding AskCommand}"
+                  IsEnabled="{Binding !IsBusy}" HorizontalAlignment="Stretch"
+                  automation:AutomationProperties.Name="基于证据提问" />
+          <Button Grid.Row="1" Grid.Column="1" Classes="secondary reportAction" Content="导出问答"
+                  Command="{Binding ExportAnswerCommand}" IsEnabled="{Binding HasAnswer}"
+                  HorizontalAlignment="Stretch"
+                  automation:AutomationProperties.Name="导出问答" />
+        </Grid>
+        <ProgressBar Grid.Row="2" Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsBusy}" />
+        <StackPanel Grid.Row="3" Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+          <TextBlock Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
+          <TextBlock Text="{Binding ErrorMessage}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
+                     Classes="liveError" IsVisible="{Binding HasError}" Classes.appear="{Binding HasError}" />
+        </StackPanel>
+        <!-- 回答已移到右侧主阅读区：360px 侧栏里每行只剩十来个汉字，长回答几乎不可读。 -->
+        <TextBlock Grid.Row="4" Margin="0,14,0,0" VerticalAlignment="Bottom" Classes="muted"
+                   Text="回答显示在右侧面板下方；内容较长时该区域独立滚动。" />
+      </Grid>
+    </Border>
+
+    <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                  Background="Transparent" ResizeDirection="Columns"
+                  automation:AutomationProperties.Name="调整检索列表宽度" />
+
+    <!-- 主内容卡与其他页一致用 24：此前这里是 16，切到时间线/报告时右栏内边距会跳变。 -->
+    <Border Grid.Column="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="证据与回答" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Grid.Column="1" Text="点击“定位”跳转到时间线对应记录"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+        </Grid>
+        <Grid Grid.Row="1" Margin="0,10,0,0">
+          <ScrollViewer>
+            <ItemsControl ItemsSource="{Binding Evidence}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:EvidenceCardItem">
+                  <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" Margin="0,0,0,8">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <StackPanel Spacing="{DynamicResource SpacingXs}">
+                        <TextBlock Text="{Binding Header}" FontSize="{DynamicResource FontSizeBody}" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentTextBrush}" />
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Excerpt}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MatchedByText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                        <TextBlock Text="{Binding MediaText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                      </StackPanel>
+                      <Button Grid.Column="1" Classes="secondary" Content="定位"
+                              Command="{Binding NavigateCommand}" VerticalAlignment="Top"
+                              automation:AutomationProperties.Name="定位到时间线对应记录" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <controls:EmptyState Title="暂无证据"
+                               Description="先输入关键词检索，或放宽日期范围。"
+                               IsVisible="{Binding ShowEvidenceEmpty}"
+                               automation:AutomationProperties.Name="证据空态">
+            <controls:EmptyState.Action>
+              <Button Classes="primary" Content="检索证据" Command="{Binding SearchCommand}"
+                      automation:AutomationProperties.Name="检索空态证据" />
+            </controls:EmptyState.Action>
+          </controls:EmptyState>
+        </Grid>
+
+        <!-- 回答面板：主阅读区宽度，超长时自己滚动，不再挤压 360px 侧栏。 -->
+        <Border Grid.Row="2" Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                Padding="{DynamicResource SpaceMd}" Margin="0,12,0,0" MaxHeight="360"
+                automation:AutomationProperties.Name="回答面板">
+          <DockPanel>
+            <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+              <TextBlock Text="回答（仅基于证据）" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SpacingXs}">
+                <Button Classes="secondary" Content="复制回答" Command="{Binding CopyAnswerCommand}"
+                        automation:AutomationProperties.Name="复制回答" />
+                <Button Classes="secondary" Content="{Binding AnswerToggleText}"
+                        Command="{Binding ToggleAnswerCommand}"
+                        automation:AutomationProperties.Name="展开或收起回答" />
+              </StackPanel>
+            </Grid>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          IsVisible="{Binding IsAnswerExpanded}">
+              <StackPanel Spacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="{Binding Answer}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding AnswerMeta}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                <Border Background="{DynamicResource SuccessBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}">
+                  <TextBlock Text="无证据时不会生成推测性回答；原始媒体清理后只保留结构化证据。"
+                             FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource SuccessForegroundBrush}" TextWrapping="Wrap" />
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+  </Grid>
+</UserControl>

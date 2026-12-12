@@ -7,6 +7,7 @@ using AiAssistant.Core.Exceptions;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
+using AiAssistant.Desktop.Views.Settings;
 using AiAssistant.Testing.Common;
 using Avalonia;
 using Avalonia.Automation;
@@ -224,26 +225,18 @@ public sealed partial class DesktopViewModelTests
                 TempArtifactDirectory.CreatePath("diag-layout")),
             data: new DataManagementViewModel(new FakeDataDeletionService()),
             settings: settings);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
+        var window = CreateDiagnosticsWindow(shell);
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        Dispatcher.UIThread.RunJobs();
+
+        var tabs = window.GetVisualDescendants().OfType<Views.Diagnostics.DiagnosticsView>().Single();
+        tabs.SelectTab(1);
+        Dispatcher.UIThread.RunJobs();
+
         // 前往语音 is available on every OS; 去授权 is hidden on Linux where no deep link exists.
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => button.IsVisible && button.Content?.ToString() == "前往语音"));
-        await diagnostics.GeneratePreviewCommand.ExecuteAsync(null);
-        Dispatcher.UIThread.RunJobs();
-
-        var buttons = window.GetVisualDescendants().OfType<Button>().ToList();
-        var generate = buttons.First(button => button.Content?.ToString() == "生成预览");
-        var cardTitle = window.GetVisualDescendants().OfType<TextBlock>()
-            .First(block => block.Text?.StartsWith("诊断导出（脱敏）", StringComparison.Ordinal) == true);
-        var gap = Math.Abs(
-            cardTitle.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).Y
-            - generate.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).Y);
-        Assert.InRange(gap, 0, 300);
-
-        var actionButtons = buttons
+        var actionButtons = window.GetVisualDescendants().OfType<Button>()
             .Where(button => button.IsVisible && button.Content?.ToString() is "去授权" or "前往语音")
             .ToList();
         Assert.NotEmpty(actionButtons);
@@ -256,6 +249,22 @@ public sealed partial class DesktopViewModelTests
                 $"操作按钮文字被裁剪：{button.Content} / {button.Bounds.Width} vs {presenter.DesiredSize.Width}");
         }
 
+        tabs.SelectTab(4);
+        Dispatcher.UIThread.RunJobs();
+        await diagnostics.GeneratePreviewCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
+            .Any(button => button.Content?.ToString() == "生成预览"));
+
+        var generate = window.GetVisualDescendants().OfType<Button>()
+            .First(button => button.Content?.ToString() == "生成预览");
+        var cardTitle = window.GetVisualDescendants().OfType<TextBlock>()
+            .First(block => block.Text?.StartsWith("诊断导出（脱敏）", StringComparison.Ordinal) == true);
+        var gap = Math.Abs(
+            cardTitle.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).Y
+            - generate.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).Y);
+        Assert.InRange(gap, 0, 300);
+
         Assert.Equal(DiagnosticsViewModel.RecentJobDisplayLimit, diagnostics.RecentJobs.Count);
         window.Close();
     });
@@ -264,25 +273,22 @@ public sealed partial class DesktopViewModelTests
     public Task DiagnosticsHeader_RefreshButtonStaysClearOfVerticalScrollBar() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        var window = CreateDiagnosticsWindow(shell);
         await WaitUntilAsync(() => HasButton(window, "重新检查"));
 
         var refresh = ButtonByText(window, "重新检查");
-        var scrollViewer = refresh.GetVisualAncestors().OfType<ScrollViewer>().First();
-        var scrollBar = scrollViewer.GetVisualDescendants().OfType<ScrollBar>()
-            .FirstOrDefault(bar => bar.Orientation == Orientation.Vertical
-                && bar.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault() == scrollViewer);
-        Assert.NotNull(scrollBar);
-        Assert.True(scrollBar!.IsVisible && scrollBar.Bounds.Width > 0, "诊断页应出现垂直滚动条");
+        // 顶部操作区固定在标签页之外，滚动内容不再从按钮下方穿过去。
+        Assert.DoesNotContain(refresh.GetVisualAncestors(), ancestor => ancestor is ScrollViewer);
 
-        var buttonRight = refresh.TransformToVisual(window)!.Value.Transform(new Point(refresh.Bounds.Width, 0)).X;
-        var barLeft = scrollBar.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).X;
+        var scrollViewer = window.GetVisualDescendants().OfType<ScrollViewer>()
+            .First(view => view.GetVisualDescendants().OfType<TextBlock>()
+                .Any(block => block.Text == "加密数据库"));
+        var buttonBottom = refresh.TransformToVisual(window)!.Value.Transform(new Point(0, refresh.Bounds.Height)).Y;
+        var scrollTop = scrollViewer.TransformToVisual(window)!.Value.Transform(new Point(0, 0)).Y;
         Assert.True(
-            buttonRight <= barLeft - 1,
-            $"「重新检查」按钮右缘 {buttonRight:F1} 应位于滚动条左缘 {barLeft:F1} 左侧");
+            buttonBottom <= scrollTop - 1,
+            $"「重新检查」按钮下缘 {buttonBottom:F1} 应位于滚动区上缘 {scrollTop:F1} 之上");
         window.Close();
     });
 
@@ -949,10 +955,8 @@ public sealed partial class DesktopViewModelTests
         using var shell = CreateShellWithVoice(
             voice,
             new ReportScheduleSettingsUseCase(store));
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Reports);
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Reports;
 
         // 自动日报现在是可折叠块：先按 x:Name 找到它再展开，模板才会实例化内部控件。
         // （页面上还新增了「报告模板」Expander，不能再用“第一个可见 Expander”。）
@@ -984,10 +988,8 @@ public sealed partial class DesktopViewModelTests
                 new RecordingRetentionSettingsStore(RetentionSettings.Default)));
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "导出加密备份"));
@@ -1019,10 +1021,8 @@ public sealed partial class DesktopViewModelTests
                 new RecordingRetentionSettingsStore(RetentionSettings.Default)));
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<NumericUpDown>().Count() == 3);
         foreach (var number in window.GetVisualDescendants().OfType<NumericUpDown>())
@@ -1064,10 +1064,8 @@ public sealed partial class DesktopViewModelTests
         };
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "导出加密备份"));
@@ -1114,10 +1112,8 @@ public sealed partial class DesktopViewModelTests
         };
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => HasButton(window, "导出加密备份…"));
         await data.BackupCommand.ExecuteAsync(null);
@@ -1159,42 +1155,80 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        // Indeterminate bars freeze once their tab content is detached and re-attached, and they
-        // look different from the determinate pulse used by 日报/检索; every panel must match.
-        // 顺序必须与 MainWindow 的 TabItem 顺序一致（见 ShellSection）。
-        Type[] tabViews =
-        [
-            typeof(Views.Tabs.TimelineTabView),
-            typeof(Views.Tabs.SearchTabView),
-            typeof(Views.Tabs.ReportsTabView),
-            typeof(Views.Tabs.PrivacyCaptureTabView),
-            typeof(Views.Tabs.VoiceTabView),
-            typeof(Views.Tabs.DataExportTabView),
-            typeof(Views.Tabs.SettingsTabView),
-            typeof(Views.Tabs.DiagnosticsTabView)
-        ];
+        // Indeterminate bars freeze once their view is detached and re-attached, and they look
+        // different from the determinate pulse used by 日报/检索; every panel must match.
+        var workspaces = new List<(int Index, Type View)>
+        {
+            ((int)WorkspaceKind.Timeline, typeof(Views.Workspaces.TimelineView)),
+            ((int)WorkspaceKind.Reports, typeof(Views.Workspaces.ReportsView)),
+        };
+        if (shell.Search is not null)
+        {
+            workspaces.Add(((int)WorkspaceKind.Search, typeof(Views.Workspaces.SearchView)));
+        }
+        if (shell.Meetings is not null)
+        {
+            workspaces.Add(((int)WorkspaceKind.Meetings, typeof(Views.Workspaces.MeetingsView)));
+        }
 
         var names = new List<string>();
-        for (var index = 0; index < tabViews.Length; index++)
+        foreach (var (index, expected) in workspaces)
         {
-            shell.SelectedSectionIndex = index;
-            var expected = tabViews[index];
+            shell.SelectedWorkspaceIndex = index;
             await WaitUntilAsync(() => window.GetVisualDescendants().Any(visual => visual.GetType() == expected));
-            foreach (var bar in window.GetVisualDescendants().OfType<ProgressBar>())
-            {
-                Assert.False(bar.IsIndeterminate);
-                Assert.Equal(0, bar.Minimum);
-                Assert.Equal(100, bar.Maximum);
-                names.Add(AutomationProperties.GetName(bar) ?? string.Empty);
-            }
+            CollectProgressBarNames(window, names);
+        }
+
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Model);
+        var settingsViews = new (SettingsCategory Key, Type View)[]
+        {
+            (SettingsCategory.General, typeof(Views.Settings.GeneralSettingsView)),
+            (SettingsCategory.Capture, typeof(Views.Settings.CaptureSettingsView)),
+            (SettingsCategory.Voice, typeof(Views.Settings.VoiceSettingsView)),
+            (SettingsCategory.Reports, typeof(Views.Settings.ReportSettingsView)),
+            (SettingsCategory.Model, typeof(Views.Settings.ModelSettingsView)),
+            (SettingsCategory.Projects, typeof(Views.Settings.ProjectSettingsView)),
+            (SettingsCategory.Calendar, typeof(Views.Settings.CalendarSettingsView)),
+            (SettingsCategory.Mcp, typeof(Views.Settings.McpSettingsView)),
+            (SettingsCategory.Data, typeof(Views.Settings.DataSettingsView)),
+        };
+        foreach (var (key, expected) in settingsViews)
+        {
+            shell.SettingsWindow.SelectCategory(key);
+            await WaitUntilAsync(() => settings.GetVisualDescendants().Any(visual => visual.GetType() == expected));
+            CollectProgressBarNames(settings, names);
+        }
+
+        var diagnostics = CreateDiagnosticsWindow(shell);
+        await WaitUntilAsync(() => diagnostics.GetVisualDescendants().Any(
+            visual => visual.GetType() == typeof(Views.Diagnostics.DiagnosticsView)));
+        var tabs = diagnostics.GetVisualDescendants().OfType<Views.Diagnostics.DiagnosticsView>().Single();
+        for (var index = 0; index < 5; index++)
+        {
+            tabs.SelectTab(index);
+            Dispatcher.UIThread.RunJobs();
+            CollectProgressBarNames(diagnostics, names);
         }
 
         // The data page keeps one bar per card; all three are on the shared pulse now.
         Assert.Contains("删除进度", names);
         Assert.Contains("备份恢复进度", names);
         Assert.Contains("保留清理进度", names);
+        settings.Close();
+        diagnostics.Close();
         window.Close();
     });
+
+    private static void CollectProgressBarNames(Window window, List<string> names)
+    {
+        foreach (var bar in window.GetVisualDescendants().OfType<ProgressBar>())
+        {
+            Assert.False(bar.IsIndeterminate);
+            Assert.Equal(0, bar.Minimum);
+            Assert.Equal(100, bar.Maximum);
+            names.Add(AutomationProperties.GetName(bar) ?? string.Empty);
+        }
+    }
 
     [Fact]
     public Task FullWindow_BackupKeyPanelRequiresSavedKeyConfirmation() => RunInHeadlessSession(async () =>
@@ -1209,13 +1243,11 @@ public sealed partial class DesktopViewModelTests
         };
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => HasButton(window, "导出加密备份…"));
-        Click(window, "导出加密备份…");
+        await ScrollIntoViewAndClick(window, "导出加密备份…");
         await WaitUntilAsync(() => data.IsAwaitingBackupKey);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => string.Equals(button.Content?.ToString(), "开始导出", StringComparison.Ordinal)));
@@ -1248,13 +1280,11 @@ public sealed partial class DesktopViewModelTests
         };
         using var voice = new VoiceControlViewModel(new FakeVoiceSession());
         using var shell = CreateShellWithVoice(voice, data: data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
 
         await WaitUntilAsync(() => HasButton(window, "从备份恢复…"));
-        Click(window, "从备份恢复…");
+        await ScrollIntoViewAndClick(window, "从备份恢复…");
         await WaitUntilAsync(() => data.IsAwaitingRestoreKey);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "解密并校验备份"));
@@ -1421,11 +1451,8 @@ public sealed partial class DesktopViewModelTests
     public Task FullWindow_DataDeletionRequiresTwoStepConfirmation() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell(out var data);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-
-        shell.SelectedSectionIndex = ShellSection.Data; // 数据与导出
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
         await WaitUntilAsync(() => HasButton(window, "删除该日数据"));
         Click(window, "删除该日数据");
         await WaitUntilAsync(() => data.HasPending);

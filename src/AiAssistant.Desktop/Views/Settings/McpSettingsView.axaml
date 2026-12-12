@@ -1,0 +1,58 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Settings.McpSettingsView"
+             x:DataType="vm:SettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <!-- 设置操作失败的原因显示在设置页：此前它写进诊断页的错误栏，而用户正停在设置页。 -->
+      <Border IsVisible="{Binding HasError}" Background="{DynamicResource DangerBackgroundBrush}"
+              CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+              Classes.appear="{Binding HasError}"
+              automation:AutomationProperties.Name="设置操作失败">
+        <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}"
+                   TextWrapping="Wrap" Classes="liveError" />
+      </Border>
+      <Border Classes="pageCard" IsVisible="{Binding HasMcpControl}">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="只读本地 MCP" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <ToggleSwitch IsChecked="{Binding McpEnabled, Mode=OneWay}"
+                        Command="{Binding ToggleMcpEnabledCommand}"
+                        IsEnabled="{Binding !McpLockedByEnvironment}"
+                        OnContent="已启用" OffContent="已关闭"
+                        automation:AutomationProperties.Name="启用本地 MCP" />
+          <TextBlock Text="{Binding McpStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="当前状态由部署配置固定，无法在此修改。"
+                     FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     IsVisible="{Binding McpLockedByEnvironment}" />
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding HasMcpPortSetting}">
+            <!-- 标签、输入框、按钮同一行：三段此前分行摆，端口一栏被拉成三行高。 -->
+            <Grid ColumnDefinitions="Auto,140,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
+              <TextBlock Text="端口" Classes="muted" VerticalAlignment="Center" />
+              <NumericUpDown Grid.Column="1" Value="{Binding McpPort, Mode=TwoWay}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                             VerticalAlignment="Center"
+                             automation:AutomationProperties.Name="本地 MCP 端口" />
+              <Button Grid.Column="2" Classes="secondary" Content="保存" Command="{Binding SaveMcpPortCommand}"
+                      VerticalAlignment="Center"
+                      automation:AutomationProperties.Name="保存本地 MCP 端口" />
+            </Grid>
+            <TextBlock Text="{Binding McpPortStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+          </StackPanel>
+          <TextBlock Text="仅暴露 search_events、activity_stats、list_reports、get_report、project_summary、report_evidence 六个只读工具；无写工具，强制 loopback 与本地令牌。"
+                     TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <TextBox Text="{Binding McpTokenText}" IsReadOnly="True" FontFamily="{DynamicResource FontFamilyMono}"
+                   FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
+                   automation:AutomationProperties.Name="本地 MCP 访问令牌" />
+          <WrapPanel>
+            <Button Classes="secondary" Content="显示令牌" Command="{Binding RevealMcpTokenCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="显示 MCP 令牌" />
+            <Button Classes="secondary" Content="轮换令牌" Command="{Binding RotateMcpTokenCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="轮换 MCP 令牌" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

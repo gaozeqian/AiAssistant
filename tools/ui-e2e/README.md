@@ -37,13 +37,15 @@ swift tools/ui-e2e/ax-e2e.swift run
 
 > UI 自驱动钩子只在 **Debug/CI 构建**读取：发布版忽略 `AIASSISTANT_UI_E2E` 与 `AIASSISTANT_UI_E2E_SHOW`，避免用户环境变量驱动已安装应用的界面。因此联调请用 `dotnet run` 或 Debug 产物，不要用打包产物。
 
-## 当前状态（2026-11-21）
+## 当前状态（2026-12-12）
 
-已跑通（`swift ax-e2e.swift run` 5/5 通过）：
+界面已改为 4 个工作区＋独立设置/诊断窗口，Swift 脚本只做**主窗口 OCR 冒烟**：
 
-- 通过 AX 读取窗口标题、顶部横幅「正在本机采集」「语音休眠」；
+- 通过 AX 读取窗口标题与底部状态栏「正在本机采集」「语音休眠」；
 - 通过 **Vision OCR 定位窗口截图中的文字 → 真实 CGEvent 坐标点击**，完成
-  「切到隐私与控制 → 点击暂停采集 → 横幅变已暂停 → 点击恢复采集」的完整点击流程。
+  「点击暂停采集 → 状态栏变已暂停 → 点击恢复采集」的完整点击流程；
+- 设置九分类、诊断五标签、关于窗口与破坏性对话框由产品内 `--ui-e2e` 与 headless 用例覆盖，
+  OCR 脚本不再切换旧标签页。
 
 ## 已知限制
 
@@ -76,19 +78,22 @@ Avalonia.Headless 内驱动真实 `MainWindow`（真实指针点击/键盘/文�
 
 Linux 的 GNOME Wayland 会拦截 XTest 外部输入注入，且 Avalonia 不向 AT-SPI 暴露控件树，
 因此提供**进程内自驱动**的真实 UI 端到端模式：应用自己启动真实 Avalonia 窗口（原生
-Wayland 或 X11 后端、真实 Skia 渲染、真实主题与托盘），在 UI 线程上按脚本切换 7 个页面并
-执行暂停/恢复、语音启停、两步删除、诊断刷新、主题切换，每步用 `RenderTargetBitmap` 输出
-PNG，最后写出通过/失败报告并退出。
+Wayland 或 X11 后端、真实 Skia 渲染、真实主题与托盘），在 UI 线程上驱动 4 个工作区、
+设置九分类、诊断五标签、关于窗口与破坏性对话框，执行暂停/恢复、删除/合并、确认框、
+主题切换与数据删除，每步用 `RenderTargetBitmap` 输出 PNG，最后写出通过/失败报告并退出。
 
 ```bash
-AIASSISTANT_DATA_DIRECTORY=/tmp/aia-ui-e2e \
+# 必须用 Debug：自驱动钩子只在 Debug/CI 构建启用
+AIASSISTANT_DATA_DIRECTORY=<隔离目录> \
 AIASSISTANT_MODELS_CONFIG=/path/to/models.json \
 AIASSISTANT_SHERPA_MODEL_DIR=/path/to/sherpa \
-  dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- --ui-e2e
+  dotnet run --project tools/AiAssistant.Diagnostics.Host -c Debug -- --ui-e2e
 # 退出码 0 全部通过；1 有失败步骤；报告与截图写入 artifacts/test-results/e2e/ui-<时间>/
 ```
 
 - 输出目录可用 `AIASSISTANT_UI_E2E_OUTPUT` 覆盖；语音模型/KWS 资产缺失时该步标记为跳过而非失败。
 - 已知：真实桌面退出时异步服务释放可能阻塞，运行器写报告后会在 5 秒内确定性 `Environment.Exit`。
-- 2026-11-22 在 Ubuntu 26.04 + GNOME Wayland 实测 11/11 通过（含真实窗口标题、暂停横幅、
-  语音「Wake word ready」、诊断页 10 项能力、主题切换），截图见当次 `artifacts/test-results/e2e/` 目录。
+- 2026-12-12 在 Windows 11 实测 27 步、0 失败、1 跳过（语音资产缺失）：真实窗口、首启、
+  模型测试连接、暂停、黑名单、快照、时间线删除/合并与撤销、检索问答、日报/周报/区间、会议、
+  诊断、主题、设置九分类、诊断五标签、关于窗口与数据删除确认框；截图与报告见
+  `artifacts/test-results/e2e/ui-20261212-091305/`。macOS/Linux 仍需在对应交互桌面补跑。

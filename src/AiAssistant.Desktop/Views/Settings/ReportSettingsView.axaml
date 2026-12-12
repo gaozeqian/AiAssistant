@@ -1,0 +1,155 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Settings.ReportSettingsView"
+             x:DataType="vm:ReportsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="报告默认值" Classes="sectionTitle" />
+          <TextBlock Text="这些默认值用于新生成的报告；报告仍按版本追加，不覆盖历史。" Classes="helper" />
+          <Expander Header="报告模板" HorizontalAlignment="Stretch" IsExpanded="False"
+                    automation:AutomationProperties.Name="报告模板设置">
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <ComboBox ItemsSource="{Binding TemplateOptions}" SelectedItem="{Binding SelectedTemplate}"
+                        HorizontalAlignment="Stretch"
+                        automation:AutomationProperties.Name="报告模板">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ReportTemplateOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <CheckBox Content="概览与成果" IsChecked="{Binding IncludeSummary}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含概览与成果" />
+              <CheckBox Content="时间线" IsChecked="{Binding IncludeTimeline}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含时间线" />
+              <CheckBox Content="统计与应用分布" IsChecked="{Binding IncludeStats}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含统计与应用分布" />
+              <CheckBox Content="站会视图" IsChecked="{Binding IncludeStandup}"
+                        IsEnabled="{Binding !IsStandupTemplate}"
+                        automation:AutomationProperties.Name="包含站会视图" />
+              <TextBlock Text="{Binding TemplateStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                         Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" TextWrapping="Wrap" />
+            </StackPanel>
+          </Expander>
+
+          <Expander Header="应用分类覆盖" HorizontalAlignment="Stretch" IsExpanded="False"
+                    automation:AutomationProperties.Name="应用分类覆盖设置">
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <TextBlock Text="每行一条：应用名=类别。可选：开发、沟通、文档、会议、浏览、设计、媒体、文件、效率、未分类。"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <TextBox Text="{Binding CategoryOverridesText, UpdateSourceTrigger=PropertyChanged}"
+                       AcceptsReturn="True" MinHeight="96" MaxHeight="180"
+                       PlaceholderText="Rider=开发&#10;Slack=沟通"
+                       automation:AutomationProperties.Name="应用分类覆盖" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding CategoryOverridesStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="secondary" Content="保存分类" Command="{Binding SaveCategoryOverridesCommand}"
+                        automation:AutomationProperties.Name="保存应用分类覆盖" />
+              </Grid>
+            </StackPanel>
+          </Expander>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="自动生成" Classes="sectionTitle" />
+          <TextBlock Text="到点自动生成；应用启动时也会检查前一天的日报。" Classes="helper" />
+          <!-- 3. 自动生成：日报按天、周报按周，共用同一个设置文件。 -->
+          <Expander x:Name="DailyScheduleExpander" HorizontalAlignment="Stretch"
+                    automation:AutomationProperties.Name="自动日报设置"
+                    IsExpanded="{Binding IsDailyScheduleExpanded, Mode=TwoWay}">
+            <Expander.Header>
+              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="自动日报" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding ScheduleSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Expander.Header>
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="启用自动日报" VerticalAlignment="Center" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding ScheduleEnabled, Mode=TwoWay}"
+                              OnContent="开" OffContent="关" VerticalAlignment="Center"
+                              automation:AutomationProperties.Name="启用自动日报" />
+              </Grid>
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="每天" Classes="muted" />
+                <TimePicker SelectedTime="{Binding ScheduleTime, Mode=TwoWay}"
+                            ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
+                            automation:AutomationProperties.Name="自动日报检查时间" />
+              </StackPanel>
+              <TextBlock Text="启动时检查前一天；有新活动时追加版本。"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding ScheduleStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                <Button Grid.Column="1" Classes="secondary" Content="保存"
+                        Command="{Binding SaveScheduleCommand}" IsEnabled="{Binding !IsScheduleSaving}"
+                        automation:AutomationProperties.Name="保存自动日报设置" />
+              </Grid>
+            </StackPanel>
+          </Expander>
+
+          <Expander x:Name="WeeklyScheduleExpander" HorizontalAlignment="Stretch"
+                    automation:AutomationProperties.Name="自动周报设置"
+                    IsExpanded="{Binding IsWeeklyScheduleExpanded, Mode=TwoWay}">
+            <Expander.Header>
+              <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="自动周报" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding WeeklyScheduleSummary}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Expander.Header>
+            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="启用自动周报" VerticalAlignment="Center" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding WeeklyScheduleEnabled, Mode=TwoWay}"
+                              OnContent="开" OffContent="关" VerticalAlignment="Center"
+                              automation:AutomationProperties.Name="启用自动周报" />
+              </Grid>
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="星期" Classes="muted" />
+                <ComboBox ItemsSource="{Binding WeekdayOptions}"
+                          SelectedItem="{Binding WeeklyScheduleDay, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch"
+                          automation:AutomationProperties.Name="自动周报星期">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:WeekdayOption">
+                      <TextBlock Text="{Binding Label}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </StackPanel>
+              <StackPanel Spacing="{DynamicResource SpacingXs}">
+                <TextBlock Text="时间" Classes="muted" />
+                <TimePicker SelectedTime="{Binding WeeklyScheduleTime, Mode=TwoWay}"
+                            ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
+                            automation:AutomationProperties.Name="自动周报时间" />
+              </StackPanel>
+              <TextBlock Text="到点自动生成上一周的周报，无活动则跳过。"
+                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding WeeklyScheduleStatus}" FontSize="{DynamicResource FontSizeCaption}"
+                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                <Button Grid.Column="1" Classes="secondary" Content="保存"
+                        Command="{Binding SaveWeeklyScheduleCommand}" IsEnabled="{Binding !IsScheduleSaving}"
+                        automation:AutomationProperties.Name="保存自动周报设置" />
+              </Grid>
+            </StackPanel>
+          </Expander>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

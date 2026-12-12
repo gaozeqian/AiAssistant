@@ -1,6 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Windows.Input;
 using AiAssistant.Core.Configuration;
+using AiAssistant.Desktop.Dialogs;
+using AiAssistant.Desktop.Services;
+using AiAssistant.Desktop.UiState;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using Avalonia;
@@ -19,7 +23,15 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
     private readonly DesktopLaunchContext _context;
     private TrayIcon? _trayIcon;
     private NativeMenuItem? _trayPauseMenuItem;
+    private NativeMenuItem? _trayThemeMenuItem;
     private ShellViewModel? _shell;
+    private MainWindow? _mainWindow;
+    private DialogService? _dialogService;
+    private SettingsWindow? _settingsWindow;
+    private DiagnosticsWindow? _diagnosticsWindow;
+    private WindowGeometryTracker? _settingsGeometry;
+    private WindowGeometryTracker? _diagnosticsGeometry;
+    private AboutDialogWindow? _aboutWindow;
     private SingleInstance? _singleInstance;
 
     public ShellApp(DesktopLaunchContext context)
@@ -36,9 +48,29 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var shell = _context.ViewModelFactory();
+            var uiState = _context.UiStateStore?.Load() ?? new DesktopUiState();
+            shell.LastSettingsCategory = ResolveLastSettingsCategory(uiState);
+            if (_context.UiStateStore is { } uiStateStore)
+            {
+                shell.GeneralSettings.AttachUiStateStore(uiStateStore);
+            }
+
+            shell.IsSidebarCollapsed = uiState.SidebarCollapsed;
             if (_context.ShowReportsOnStart)
             {
                 shell.ShowReports();
+            }
+            else
+            {
+                // 0.1.x saved 0..8 section indexes. 0..2 keep their meaning; the old 会议 (8)
+                // becomes the new 4th workspace, and every removed page falls back to 时间线.
+                var lastWorkspace = uiState.LastSectionIndex switch
+                {
+                    >= 0 and <= 2 => uiState.LastSectionIndex,
+                    8 => (int)WorkspaceKind.Meetings,
+                    _ => (int)WorkspaceKind.Timeline,
+                };
+                shell.SelectedWorkspaceIndex = Math.Clamp(lastWorkspace, 0, (int)WorkspaceKind.Meetings);
             }
 
             var icon = CreateApplicationIcon();
@@ -49,15 +81,28 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 TrayAvailable = _context.TrayAvailable,
                 ShutdownRequested = () => desktop.Shutdown()
             };
+            _mainWindow = window;
 
             desktop.MainWindow = window;
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            // Dialogs need the owner window; attach before any command can run. Tests inject their
+            // own fake through ShellViewModel.DialogService.
+            var dialogs = new DialogService();
+            dialogs.Attach(window);
+            _dialogService = dialogs;
+            shell.DialogService = dialogs;
 
             // Wire the save-file dialog into export-capable view models once a TopLevel exists.
             var topLevel = TopLevel.GetTopLevel(window);
             if (topLevel?.Clipboard is { } clipboard)
             {
                 shell.Reports.ClipboardWriter = text => clipboard.SetTextAsync(text);
+                shell.Diagnostics.ClipboardWriter = text => clipboard.SetTextAsync(text);
+                if (shell.Search is not null)
+                {
+                    shell.Search.ClipboardWriter = text => clipboard.SetTextAsync(text);
+                }
             }
 
             var storage = topLevel?.StorageProvider;
@@ -122,24 +167,30 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             }
 
             // A saved UI choice wins, AIASSISTANT_THEME seeds the first launch, and otherwise the
-            // shell follows the system theme. Manual toggles are persisted by the view model.
-            var themeOverride = shell.ThemePreference
-                ?? Environment.GetEnvironmentVariable(EnvironmentNames.Theme);
-            shell.ThemeVariant = themeOverride switch
-            {
-                "light" => ThemeVariant.Light,
-                "dark" => ThemeVariant.Dark,
-                _ => ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Dark : ThemeVariant.Light
-            };
-            RequestedThemeVariant = EffectiveThemeVariant(shell);
-            shell.ThemeVariantChanged += _ => RequestedThemeVariant = EffectiveThemeVariant(shell);
+            // shell follows the system theme. "system" is an explicit choice and survives restart.
+            var initialTheme = ResolveShellTheme(shell);
+            shell.ThemeVariant = initialTheme;
+            RequestedThemeVariant = initialTheme;
+            shell.ThemeVariantChanged += variant =>
+                RequestedThemeVariant = ThemeService.Resolve(
+                    variant == ThemeVariant.Dark ? "dark" : "light",
+                    environment: null,
+                    OsThemeVariant(),
+                    ShellTheme.IsHighContrast(PlatformSettings));
 
-            // 高对比度下主题变体必须跟系统方向走，否则 Fluent 控件按应用偏好取明暗色：
-            // 用户把应用切到浅色时，浅色主题的深色文字会落在黑色 HC 画布上，几乎不可读。
+            // Follow OS light/dark changes while the preference is "system" (or unset), and always
+            // re-resolve high contrast: Fluent controls take their palette from RequestedThemeVariant.
             if (PlatformSettings is { } platformSettings)
             {
-                platformSettings.ColorValuesChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(
-                    () => RequestedThemeVariant = EffectiveThemeVariant(shell));
+                platformSettings.ColorValuesChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    var resolved = ResolveShellTheme(shell);
+                    RequestedThemeVariant = resolved;
+                    if (shell.ThemeVariant != resolved)
+                    {
+                        shell.ThemeVariant = resolved;
+                    }
+                });
             }
 
             // UI E2E hook: the app normally starts as a tray-only agent; this shows the window
@@ -158,21 +209,40 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             var showWindow = false;
             var runUiE2E = false;
 #endif
+            // E2E drives a deterministic window; restoring a previous run's geometry would make
+            // screenshots and layout assertions depend on machine history.
+            if (!runUiE2E)
+            {
+                window.UiStateStore = _context.UiStateStore;
+                window.InitialUiState = uiState;
+            }
+
             // Tray-only on desktops that actually have a tray; without one the window must be
             // visible, otherwise the app would start with no reachable UI at all. A fresh install
             // always shows the window: starting tray-only made the first launch look like nothing
             // happened, and the user has not been told yet that closing keeps capture running.
-            if (showWindow || _context.ShowWindowOnStart || _context.ShowReportsOnStart || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
+            if (showWindow || _context.ShowWindowOnStart || _context.ShowReportsOnStart || uiState.ShowMainWindowOnStart || runUiE2E || !_context.TrayAvailable || shell.IsFirstRun)
             {
                 window.Show();
             }
 
             window.Activated += (_, _) => shell.Onboarding?.RefreshPermissionsCommand.Execute(null);
-            ConfigureTray(desktop, window, shell, icon);
+            ConfigureTray(window, shell, icon);
+            if (OperatingSystem.IsMacOS())
+            {
+                ConfigureNativeMenu(shell);
+            }
+
+            shell.SettingsRequested += OpenSettings;
+            shell.DiagnosticsRequested += OpenDiagnostics;
+            shell.AboutRequested += ShowAbout;
             shell.ExitRequested += (_, _) => desktop.Shutdown();
             shell.RestartRequested += () => Restart(desktop, shell);
             desktop.ShutdownRequested += (_, _) =>
             {
+                window.SaveUiState();
+                _settingsWindow?.CloseWithoutPrompt();
+                _diagnosticsWindow?.Close();
                 Dispose();
                 shell.Dispose();
             };
@@ -211,21 +281,19 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
     }
 
     /// <summary>
-    /// The variant actually rendered: the user's choice normally, the system high contrast direction
-    /// while high contrast is on. Fluent's own control colours follow this value, our palette follows
-    /// the contrast preference, so both have to move together.
+    /// The variant actually rendered: the user's choice normally, the environment seed only when no
+    /// choice exists, and the OS direction while high contrast is on.
     /// </summary>
-    private ThemeVariant EffectiveThemeVariant(ShellViewModel shell)
-    {
-        if (!ShellTheme.IsHighContrast(PlatformSettings))
-        {
-            return shell.ThemeVariant;
-        }
+    private ThemeVariant ResolveShellTheme(ShellViewModel shell) => ThemeService.Resolve(
+        shell.ThemePreference,
+        Environment.GetEnvironmentVariable(EnvironmentNames.Theme),
+        OsThemeVariant(),
+        ShellTheme.IsHighContrast(PlatformSettings));
 
-        return PlatformSettings!.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark
+    private ThemeVariant OsThemeVariant() =>
+        PlatformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark
             ? ThemeVariant.Dark
             : ThemeVariant.Light;
-    }
 
     /// <summary>Relaunches the process and shuts the current instance down so model config can apply.</summary>
     private void Restart(IClassicDesktopStyleApplicationLifetime desktop, ShellViewModel shell)
@@ -277,8 +345,238 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         }
     }
 
+    private void OpenSettings(SettingsCategory category)
+    {
+        if (_shell?.SettingsWindow is not { } settings || _mainWindow is not { } owner)
+        {
+            return;
+        }
+
+        settings.SelectCategory(category);
+        if (_settingsWindow is null)
+        {
+            var state = _context.UiStateStore?.Load() ?? new DesktopUiState();
+            _settingsWindow = new SettingsWindow
+            {
+                DataContext = settings,
+                Icon = owner.Icon
+            };
+            _settingsGeometry = new WindowGeometryTracker(_settingsWindow);
+            _settingsGeometry.Apply(state.SettingsWindow, _settingsWindow.MinWidth, _settingsWindow.MinHeight);
+            // Destructive actions on the data page use the shell-wide dialog service; while
+            // settings is open, its dialogs must be owned by that window or they open behind it.
+            var dialogService = _dialogService;
+            if (dialogService is not null)
+            {
+                _settingsWindow.Opened += (_, _) => dialogService.Attach(_settingsWindow);
+                _settingsWindow.Closed += (_, _) => dialogService.Attach(owner);
+            }
+
+            var window = _settingsWindow;
+            window.Closed += (_, _) =>
+            {
+                SaveSettingsWindowState(window);
+                _settingsGeometry?.Dispose();
+                _settingsGeometry = null;
+                _settingsWindow = null;
+            };
+        }
+
+        if (!owner.IsVisible)
+        {
+            owner.ShowFromTray();
+        }
+
+        if (_settingsWindow.IsVisible)
+        {
+            _settingsWindow.Activate();
+        }
+        else
+        {
+            _settingsWindow.Show(owner);
+        }
+    }
+
+    private void OpenDiagnostics()
+    {
+        if (_shell is null || _mainWindow is not { } owner)
+        {
+            return;
+        }
+
+        if (_diagnosticsWindow is null)
+        {
+            var state = _context.UiStateStore?.Load() ?? new DesktopUiState();
+            _diagnosticsWindow = new DiagnosticsWindow
+            {
+                DataContext = _shell.Diagnostics,
+                Icon = owner.Icon,
+                SelectedTabIndex = state.LastDiagnosticsTab,
+            };
+            _diagnosticsGeometry = new WindowGeometryTracker(_diagnosticsWindow);
+            _diagnosticsGeometry.Apply(state.DiagnosticsWindow, _diagnosticsWindow.MinWidth, _diagnosticsWindow.MinHeight);
+            var window = _diagnosticsWindow;
+            window.Closed += (_, _) =>
+            {
+                SaveDiagnosticsWindowState(window);
+                _diagnosticsGeometry?.Dispose();
+                _diagnosticsGeometry = null;
+                _diagnosticsWindow = null;
+            };
+        }
+
+        if (!owner.IsVisible)
+        {
+            owner.ShowFromTray();
+        }
+
+        if (_diagnosticsWindow.IsVisible)
+        {
+            _diagnosticsWindow.Activate();
+        }
+        else
+        {
+            _diagnosticsWindow.Show(owner);
+        }
+    }
+
+    /// <summary>
+    /// macOS application menu. The dock menu (tray) stays available, but the menu bar is the native
+    /// place for settings, workspaces, diagnostics and quit.
+    /// </summary>
+    private void ConfigureNativeMenu(ShellViewModel shell)
+    {
+        var shortcuts = ShellShortcutRegistry.Build(true)
+            .ToDictionary(shortcut => shortcut.Id, StringComparer.Ordinal);
+
+        NativeMenuItem Item(string header, ICommand command, string? shortcutId = null) => new()
+        {
+            Header = header,
+            Command = command,
+            Gesture = shortcutId is not null ? shortcuts[shortcutId].Gesture : null,
+        };
+
+        var appMenu = new NativeMenuItem { Header = "时光" };
+        appMenu.Menu = new NativeMenu();
+        appMenu.Menu.Items.Add(Item("关于时光", shell.OpenAboutCommand));
+        appMenu.Menu.Items.Add(new NativeMenuItemSeparator());
+        appMenu.Menu.Items.Add(Item("设置…", shell.OpenSettingsCommand, ShellShortcutRegistry.Settings));
+        appMenu.Menu.Items.Add(new NativeMenuItemSeparator());
+        appMenu.Menu.Items.Add(Item("隐藏时光", shell.HideWindowCommand, ShellShortcutRegistry.Hide));
+        appMenu.Menu.Items.Add(Item("退出时光", shell.RequestQuitCommand, ShellShortcutRegistry.Quit));
+
+        var viewMenu = new NativeMenuItem { Header = "显示" };
+        viewMenu.Menu = new NativeMenu();
+        viewMenu.Menu.Items.Add(Item("时间线", new RelayCommand(() => shell.SelectWorkspaceCommand.Execute("0")), ShellShortcutRegistry.Timeline));
+        viewMenu.Menu.Items.Add(Item("检索与问答", new RelayCommand(() => shell.SelectWorkspaceCommand.Execute("1")), ShellShortcutRegistry.SearchWorkspace));
+        viewMenu.Menu.Items.Add(Item("日报与周报", new RelayCommand(() => shell.SelectWorkspaceCommand.Execute("2")), ShellShortcutRegistry.Reports));
+        viewMenu.Menu.Items.Add(Item("会议", new RelayCommand(() => shell.SelectWorkspaceCommand.Execute("3")), ShellShortcutRegistry.Meetings));
+        viewMenu.Menu.Items.Add(new NativeMenuItemSeparator());
+        viewMenu.Menu.Items.Add(Item("收起 / 展开侧栏", shell.ToggleSidebarCommand, ShellShortcutRegistry.Sidebar));
+        viewMenu.Menu.Items.Add(Item(shell.ThemeToggleText, shell.ToggleThemeCommand));
+        viewMenu.Menu.Items.Add(Item("本地诊断", shell.OpenDiagnosticsCommand, ShellShortcutRegistry.Diagnostics));
+
+        var helpMenu = new NativeMenuItem { Header = "帮助" };
+        helpMenu.Menu = new NativeMenu();
+        helpMenu.Menu.Items.Add(Item("键盘快捷键", shell.ToggleShortcutHelpCommand, ShellShortcutRegistry.Help));
+
+        var menu = new NativeMenu();
+        menu.Items.Add(appMenu);
+        menu.Items.Add(viewMenu);
+        menu.Items.Add(helpMenu);
+        NativeDock.SetMenu(this, menu);
+    }
+
+    private void SaveSettingsWindowState(SettingsWindow window)
+    {
+        if (_context.UiStateStore is not { } store)
+        {
+            return;
+        }
+
+        var category = _shell?.SettingsWindow.SelectedCategory?.Key;
+        var state = store.Load() with
+        {
+            SettingsWindow = _settingsGeometry?.Capture(),
+            LastSettingsCategory = category is null ? null : (int)category.Value,
+        };
+        store.Save(state);
+    }
+
+    private void SaveDiagnosticsWindowState(DiagnosticsWindow window)
+    {
+        if (_context.UiStateStore is not { } store)
+        {
+            return;
+        }
+
+        var state = store.Load() with
+        {
+            DiagnosticsWindow = _diagnosticsGeometry?.Capture(),
+            LastDiagnosticsTab = window.SelectedTabIndex,
+        };
+        store.Save(state);
+    }
+
+    private static SettingsCategory ResolveLastSettingsCategory(DesktopUiState state) =>
+        state.LastSettingsCategory is { } raw && Enum.IsDefined(typeof(SettingsCategory), raw)
+            ? (SettingsCategory)raw
+            : SettingsCategory.General;
+
+    private void ShowAbout()
+    {
+        if (_aboutWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        if (_shell is not { } shell || _mainWindow is not { } owner)
+        {
+            return;
+        }
+
+        if (!owner.IsVisible)
+        {
+            owner.ShowFromTray();
+        }
+
+        var licensePath = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.md");
+        var summary = $"{shell.Diagnostics.PlatformName} · {shell.Diagnostics.DatabaseText}";
+        var about = new AboutViewModel(
+            AppVersion.Display,
+            shell.GeneralSettings.DataDirectory,
+            summary,
+            File.Exists(licensePath),
+            shell.GeneralSettings.OpenDataDirectoryCommand,
+            new RelayCommand(() =>
+            {
+                _aboutWindow?.Close();
+                OpenDiagnostics();
+            }),
+            new RelayCommand(() => OpenPath(licensePath)));
+        _aboutWindow = new AboutDialogWindow
+        {
+            DataContext = about,
+            Icon = owner.Icon,
+        };
+        _aboutWindow.Closed += (_, _) => _aboutWindow = null;
+        _ = _aboutWindow.ShowDialog(owner);
+    }
+
+    private static void OpenPath(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace("Desktop.ShellApp.OpenPath", ex);
+        }
+    }
+
     private void ConfigureTray(
-        IClassicDesktopStyleApplicationLifetime desktop,
         MainWindow window,
         ShellViewModel shell,
         WindowIcon icon)
@@ -315,6 +613,15 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         });
         menu.Items.Add(new NativeMenuItem
         {
+            Header = "设置…",
+            Command = new RelayCommand(() =>
+            {
+                shell.OpenSettingsCommand.Execute(null);
+                window.ShowFromTray();
+            })
+        });
+        menu.Items.Add(new NativeMenuItem
+        {
             Header = "本地诊断",
             Command = new RelayCommand(() =>
             {
@@ -322,15 +629,31 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
                 window.ShowFromTray();
             })
         });
+        menu.Items.Add(new NativeMenuItem
+        {
+            Header = "键盘快捷键",
+            Command = new RelayCommand(() =>
+            {
+                window.ShowFromTray();
+                shell.ToggleShortcutHelpCommand.Execute(null);
+            })
+        });
+        _trayThemeMenuItem = new NativeMenuItem
+        {
+            Header = shell.ThemeToggleText,
+            Command = shell.ToggleThemeCommand
+        };
+        menu.Items.Add(_trayThemeMenuItem);
+        menu.Items.Add(new NativeMenuItem
+        {
+            Header = "关于时光",
+            Command = shell.OpenAboutCommand
+        });
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(new NativeMenuItem
         {
-            Header = "退出并清理",
-            Command = new RelayCommand(() =>
-            {
-                shell.IsExitRequested = true;
-                desktop.Shutdown();
-            })
+            Header = "退出",
+            Command = shell.RequestQuitCommand
         });
 
         _trayIcon = new TrayIcon
@@ -348,7 +671,9 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not (nameof(ShellViewModel.CaptureStatus) or nameof(ShellViewModel.DataBoundaryStatus)))
+        if (e.PropertyName is not (nameof(ShellViewModel.CaptureStatus)
+            or nameof(ShellViewModel.DataBoundaryStatus)
+            or nameof(ShellViewModel.ThemeToggleText)))
         {
             return;
         }
@@ -367,6 +692,11 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         {
             _trayPauseMenuItem.Header = _shell.Capture.IsPaused ? "恢复采集" : "暂停采集";
         }
+
+        if (_trayThemeMenuItem is not null)
+        {
+            _trayThemeMenuItem.Header = _shell.ThemeToggleText;
+        }
     }
 
     public void Dispose()
@@ -377,7 +707,16 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             _shell = null;
         }
 
+        _settingsWindow = null;
+        _diagnosticsWindow = null;
+        _aboutWindow = null;
+        _settingsGeometry?.Dispose();
+        _settingsGeometry = null;
+        _diagnosticsGeometry?.Dispose();
+        _diagnosticsGeometry = null;
+        _mainWindow = null;
         _trayPauseMenuItem = null;
+        _trayThemeMenuItem = null;
         _trayIcon?.Dispose();
         _trayIcon = null;
         _singleInstance?.Dispose();

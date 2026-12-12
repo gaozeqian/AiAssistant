@@ -1,10 +1,10 @@
 # 路线图与当前状态
 
-> **状态**：living ｜ **最后更新**：2026-12-09 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：阶段完成、优先级调整或发布计划变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：阶段完成、优先级调整或发布计划变化时
 
 本文件合并原 `status/status.md`、`status/backlog.md` 与 `release/known-limitations.md`。
 
-## 1. 当前状态（2026-12-04）
+## 1. 当前状态（2026-12-12）
 
 - 版本 `0.1.13`；三平台交付矩阵可构建、可打包、可签名（正式凭据由发布环境提供）。
 - 核心链路闭环：采集 → 加密存储 → 检索 → 日报/问答 → 导出；本地语音与只读 MCP 可用。
@@ -12,13 +12,15 @@
   - 诊断/基准/UI E2E 物理迁入 `tools/AiAssistant.Diagnostics.Host`，产品程序集不再链接或排除它们。
   - `artifacts/` 统一为 `bin/obj/publish/staging/dist/cache/test-results/tmp`；SwiftPM 与测试临时目录全部收口。
   - CLI 命令化、`RuntimeServices` 类型化服务图、不可变 `DesktopLaunchContext`；`Program.cs` ≤150 行。
-  - UI 按 7 个 Tab 拆分；诊断/时间线 ViewModel 无状态映射抽出，单文件 ≤350 行。
+  - 桌面 UI 重构：4 个工作区（时间线 / 检索与问答 / 日报与周报 / 会议）＋左侧栏与底部状态栏，设置与诊断改为独立窗口；设置 9 分类、分类搜索、脏状态保存/放弃、重启提示，诊断 5 标签。
+  - 桌面状态与平台集成：主/设置/诊断窗口几何、最后工作区/分类/标签、分隔条与侧栏状态写入 `ui-state.json`；新增关于窗口、macOS 原生菜单、托盘/`☰` 菜单同步、首启四步指示。
+  - 破坏性操作统一走对话框：时间线删除/合并/排除，数据删除日期/清空全部（输入「删除全部」）、备份密钥与恢复重启提示。
   - MCP 拆为传输/鉴权/生命周期；采集、语音、PipeWire、macOS 适配器与 Swift 能力按职责拆分。
   - 测试工程按模块拆为 15 个；新增 `Testing.Common`、Desktop/Host/Application/Models/LocalApi/Soak 工程；显式 Skip 替代静默 return。
   - 发布态二进制统一为 `AiAssistant` / `aiassistant`；安装包遵循各 OS 原生命名与目录规范。
-  - 文档从 44 篇收敛为 25 篇，单一事实源与自动可达性检查。
+  - 文档从 44 篇收敛为 27 篇，新增桌面 UI 指南；单一事实源与自动可达性检查继续生效。
   - P1 采集与证据补齐：事件驱动截帧 + 无障碍文本优先（`ScreenCaptureCadencePolicy`）、浏览器标签页写入通道（`/ingest/browser-tab` + `tools/browser-extension/`）、可选会议转录（`MeetingTranscriptionService`）。
-  - P2 采集覆盖：两个可选证据通道并入「隐私与控制」页并可持久化；Windows 无障碍读取改用 UI Automation，浏览器与 Electron 窗口不再只能靠 OCR 周期取字。
+  - P2 采集覆盖：两个可选证据通道并入「采集与隐私」页并可持久化；Windows 无障碍读取改用 UI Automation，浏览器与 Electron 窗口不再只能靠 OCR 周期取字。
 
 ## 2. 门禁基线
 
@@ -30,8 +32,9 @@ bash tools/audit-conventions.sh
 python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 ```
 
-- 当前测试：576 例（571 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。
-- 架构测试 13 项，审计 50+ 项；SBOM CycloneDX 1.6 校验通过。
+- 当前测试：734 例（729 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。桌面端 216 例。
+- 架构测试 13 项，审计 54 项；SBOM CycloneDX 1.6 校验通过（147 个组件、141 条依赖，许可证白名单 100%）。
+- 真实窗口 UI E2E：headless/E2E_ 用例全部通过；Windows 11 以 Debug 运行 `tools/AiAssistant.Diagnostics.Host --ui-e2e` 得到 27 步、0 失败、1 跳过（语音资产缺失），截图/报告在 `artifacts/test-results/e2e/ui-20261212-091305/`。macOS/Linux 截图评审仍待对应交互桌面补跑。
 - macOS Swift 构建/测试/`--smoke-check` 由 macOS CI 与本地 `build/native/mac-helper.sh` 验证。
 
 ## 3. 待办路线
@@ -53,7 +56,7 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 
 ### P2（能力扩展）
 
-- [x] 会议转录与浏览器采集的桌面端开关，纳入「隐私与控制」页「证据通道」卡片统一管理；选择写入 `<数据目录>/privacy-channels.json`，环境变量显式设置时改为固定该通道（界面只读）。
+- [x] 会议转录与浏览器采集的桌面端开关，纳入「采集与隐私」页「证据通道」卡片统一管理；选择写入 `<数据目录>/privacy-channels.json`，环境变量显式设置时改为固定该通道（界面只读）。
 - [x] 会议薄切片：规则识别 + 时间线手动兜底，按需生成带 `[E#]` 证据回链的摘要；不新增会议表、不持久化摘要、不落库说话人身份。
 - [ ] 浏览器扩展适配 Firefox MV3 命名空间，并把端口从扩展设置改为自动发现。
 - [x] macOS / Linux X11 原生键鼠空闲探针（CGEventSource / XScreenSaver）；Wayland 不提供全局输入时间，继续回退“内容稳定度”近似。

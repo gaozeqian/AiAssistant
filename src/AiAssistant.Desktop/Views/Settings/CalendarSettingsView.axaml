@@ -1,0 +1,64 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Settings.CalendarSettingsView"
+             x:DataType="vm:CalendarSettingsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="日历（只读）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="把会议与计划作为日报/周报的背景。只读查询本地 .ics 或 HTTPS CalDAV，不上传任何活动数据；日历标题进入报告时遵循当前模型档位与公网授权。"
+                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <ComboBox ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SelectedSource}"
+                    HorizontalAlignment="Stretch" automation:AutomationProperties.Name="日历来源">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:CalendarSourceOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}"
+                IsVisible="{Binding IsIcsSource}">
+            <TextBox Text="{Binding IcsPath, Mode=TwoWay}" PlaceholderText="选择或填写 .ics 文件路径"
+                     automation:AutomationProperties.Name=".ics 日历文件路径" />
+            <Button Grid.Column="1" Classes="secondary" Content="选择…" Command="{Binding BrowseIcsCommand}"
+                    automation:AutomationProperties.Name="选择 .ics 日历文件" />
+          </Grid>
+
+          <StackPanel Spacing="{DynamicResource SpacingXs}" IsVisible="{Binding IsCalDavSource}">
+            <TextBox Text="{Binding CalDavUrl, Mode=TwoWay}" PlaceholderText="https://caldav.example.com/calendars/user/"
+                     automation:AutomationProperties.Name="CalDAV 地址" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="{DynamicResource SpacingSm}">
+              <TextBox Text="{Binding CalDavUserName, Mode=TwoWay}" PlaceholderText="用户名"
+                       automation:AutomationProperties.Name="CalDAV 用户名" />
+              <TextBox Grid.Column="1" Text="{Binding CalDavPassword, Mode=TwoWay}" PasswordChar="*"
+                       PlaceholderText="密码（只写，不回显）"
+                       automation:AutomationProperties.Name="CalDAV 密码" />
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+              <TextBlock Text="{Binding PasswordStatusText}" VerticalAlignment="Center"
+                         FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+              <Button Classes="secondary" Content="删除已保存密码" Command="{Binding ClearPasswordCommand}"
+                      automation:AutomationProperties.Name="删除 CalDAV 密码" />
+            </StackPanel>
+          </StackPanel>
+
+          <WrapPanel>
+            <Button Classes="primary" Content="保存日历设置" Command="{Binding SaveCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="保存日历设置" />
+            <Button Classes="secondary" Content="立即同步" Command="{Binding SyncCommand}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="立即同步日历" />
+          </WrapPanel>
+          <TextBlock Text="{Binding SyncStatusText}" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                     Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Classes="liveStatus"
+                     IsVisible="{Binding HasStatus}" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

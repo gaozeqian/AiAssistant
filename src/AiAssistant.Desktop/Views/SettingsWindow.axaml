@@ -1,0 +1,80 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+        xmlns:automation="using:Avalonia.Automation"
+        xmlns:controls="using:AiAssistant.Desktop.Controls"
+        x:Class="AiAssistant.Desktop.Views.SettingsWindow"
+        x:DataType="vm:SettingsWindowViewModel"
+        Title="设置 — 时光"
+        Width="800"
+        Height="660"
+        MinWidth="700"
+        MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PageBackgroundBrush}"
+        FontFamily="{DynamicResource FontFamilyBody}"
+        automation:AutomationProperties.Name="设置窗口">
+  <Grid ColumnDefinitions="220,*">
+    <Border Background="{DynamicResource HeaderBackgroundBrush}"
+            BorderBrush="{DynamicResource HeaderBorderBrush}" BorderThickness="0,0,1,0"
+            Padding="14">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top">
+          <TextBlock Text="设置" FontSize="{DynamicResource FontSizePage}"
+                     FontWeight="SemiBold" Margin="6,4,6,12" />
+          <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                   PlaceholderText="搜索设置" Margin="0,0,0,8"
+                   automation:AutomationProperties.Name="搜索设置" />
+        </StackPanel>
+        <Grid>
+          <ListBox x:Name="CategoryList"
+                   ItemsSource="{Binding Categories}"
+                   SelectedIndex="{Binding SelectedCategoryIndex, Mode=OneWay}"
+                   SelectionChanged="OnCategorySelectionChanged"
+                   IsVisible="{Binding !IsSearching}"
+                   Background="Transparent" BorderThickness="0"
+                   Classes="nav"
+                   automation:AutomationProperties.Name="设置分类">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:SettingsCategoryItem">
+                <TextBlock Text="{Binding Title}" Padding="8,3" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <ListBox x:Name="SearchList"
+                   ItemsSource="{Binding SearchResults}"
+                   SelectedItem="{Binding SelectedSearchResult, Mode=TwoWay}"
+                   IsVisible="{Binding IsSearching}"
+                   Background="Transparent" BorderThickness="0"
+                   Classes="nav"
+                   automation:AutomationProperties.Name="设置搜索结果">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:SettingsSearchResult">
+                <StackPanel Margin="8,4" Spacing="1">
+                  <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding CategoryTitle}" Classes="muted"
+                             FontSize="{DynamicResource FontSizeCaption}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </DockPanel>
+    </Border>
+    <Grid Grid.Column="1" RowDefinitions="Auto,*">
+      <controls:PageHeader Grid.Row="0" Margin="24,18,24,0"
+                           Title="{Binding CurrentCategoryTitle}"
+                           Subtitle="{Binding CurrentCategoryDescription}">
+        <controls:PageHeader.Actions>
+          <Border Classes="accentBadge" VerticalAlignment="Center"
+                  IsVisible="{Binding SelectedCategory.RestartRequired}">
+            <TextBlock Text="重启后生效" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold"
+                       Foreground="{DynamicResource BadgeForegroundBrush}" />
+          </Border>
+        </controls:PageHeader.Actions>
+      </controls:PageHeader>
+      <ContentControl x:Name="CategoryHost" Grid.Row="1" Margin="24,14,24,20" />
+    </Grid>
+  </Grid>
+</Window>

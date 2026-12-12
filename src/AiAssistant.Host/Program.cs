@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using AiAssistant.Application.Diagnostics;
 using AiAssistant.Core.Configuration;
+using AiAssistant.Desktop.UiState;
 using AiAssistant.Host.Commands;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -87,7 +88,8 @@ public static class Program
                     runtime.InstanceSocketPath,
                     runtime.IsSystemTraySupported,
                     ShowWindowOnStart: CliSupport.HasOption(args, "--show-window") || showReportsOnStart,
-                    ShowReportsOnStart: showReportsOnStart);
+                    ShowReportsOnStart: showReportsOnStart,
+                    UiStateStore: new DesktopUiStateStore(runtime.DataDirectory));
                 return OperatingSystem.IsLinux() && runtime.LinuxBackendState is { } linuxBackend
                     ? CliSupport.StartLinuxDesktop(linuxBackend, args, launchContext)
                     : BuildAvaloniaApp(launchContext).StartWithClassicDesktopLifetime(args);
