@@ -197,8 +197,8 @@ else
 fi
 
 version_prefix="$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' Directory.Build.props | head -1)"
-readme_version="$(sed -n 's/^版本 `\([^`]*\)`.*/\1/p' README.md | head -1)"
-roadmap_version="$(sed -n 's/^- 版本 `\([^`]*\)`.*/\1/p' docs/release/roadmap.md | head -1)"
+readme_version="$(sed -n "s/^版本 \`\([^\`]*\)\`.*/\1/p" README.md | head -1)"
+roadmap_version="$(sed -n "s/^- 版本 \`\([^\`]*\)\`.*/\1/p" docs/release/roadmap.md | head -1)"
 changelog_version="$(grep -E '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | head -1 | sed -E 's/^## \[([^]]+)\].*/\1/')"
 if [[ -n "$version_prefix" && "$readme_version" == "$version_prefix" && "$roadmap_version" == "$version_prefix" && "$changelog_version" == "$version_prefix" ]]; then
   pass "R4 README/roadmap/CHANGELOG 版本与 VersionPrefix ($version_prefix) 一致"
