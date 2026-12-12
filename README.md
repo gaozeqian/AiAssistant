@@ -81,7 +81,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --report-ra
 
 ## 当前状态
 
-版本 `0.2.1`。**0.2.0 为断代升级**：存储 schema 重新设计，0.1.x 数据目录需先用 0.1.13 备份并移走；升级说明见 [发布与部署](docs/release/release-and-deployment.md)。构建、测试与文档体系继续收口，当前测试与验收基线见 [路线图](docs/release/roadmap.md)。
+版本 `0.2.2`。**0.2.0 为断代升级**：存储 schema 重新设计，0.1.x 数据目录需先用 0.1.13 备份并移走；升级说明见 [发布与部署](docs/release/release-and-deployment.md)。构建、测试与文档体系继续收口，当前测试与验收基线见 [路线图](docs/release/roadmap.md)。
 
 ## 隐私与许可
 
