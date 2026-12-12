@@ -12,7 +12,7 @@
 | macOS | `~/Library/Application Support/AiAssistant` |
 | Linux | `~/.local/share/AiAssistant` |
 
-覆盖：`AIASSISTANT_DATA_DIRECTORY`。目录内存放加密数据库、系统密钥库引用、媒体库、向量索引、语音日志、`models.json`、`report-schedule.json`（日报定时设置）、`retention.json`（保留与容量策略）、`preferences.json`（桌面偏好）与 `ui-state.json`（窗口与页面状态）。
+覆盖：`AIASSISTANT_DATA_DIRECTORY`。目录内存放加密数据库、系统密钥库引用、媒体库、向量索引、语音日志、`models.json`、`report-schedule.json`（日报/周报定时设置）、`retention.json`（保留与容量策略）、`preferences.json`（桌面偏好）与 `ui-state.json`（窗口与页面状态）。
 
 ### 桌面偏好
 
@@ -38,24 +38,27 @@
 | 数据库 | SQLite3MC 加密；master key 由系统密钥库保护 |
 | 媒体 | AES-GCM；默认保留 30 天，每小时扫描一次过期媒体；可设置存储上限，超限时从最旧媒体开始擦除 |
 | 命令音频 | 默认不落盘；开启后默认保留 7 天（1–365） |
-| 日报 | 每日 00:30（可在「日报与周报」工作区修改）或应用启动时检查前一天：无日报且有活动记录时生成；已有日报但生成后又有活动记录时自动追加新版本 |
+| 自动报告 | 每日 18:30 生成当天日报、每周五 18:30 生成本周周报（可在「日报与周报」工作区修改，自动周报默认开启）；应用启动时补生成错过的当天日报并检查前一天：无活动不生成；已有日报但生成后又有活动记录时自动追加新版本 |
 
 保留天数与存储上限在「设置 → 数据与存储」的「保留与清理」卡片中设置，保存到 `<数据目录>/retention.json` 并立即生效；只有该卡片显示具体数值，诊断窗口与语音分类只提示按此设置擦除，避免设置变更后各页显示不一致。
 
 数据删除、备份与恢复见 [运维指南](../guides/operations.md)。
 
-### 日报定时设置
+### 自动报告定时设置
 
-桌面端「日报与周报」工作区的「自动日报」卡片保存到 `<数据目录>/report-schedule.json`：
+桌面端「日报与周报」工作区的「自动日报」与「自动周报」卡片共用 `<数据目录>/report-schedule.json`：
 
 ```json
 {
-  "time": "00:30",
-  "enabled": true
+  "time": "18:30",
+  "enabled": true,
+  "weeklyEnabled": true,
+  "weeklyDay": "Friday",
+  "weeklyTime": "18:30"
 }
 ```
 
-`time` 为本地时间 `HH:mm`，检查目标固定为前一天。删除该文件后会回退到 `AIASSISTANT_REPORT_TIME` / `AIASSISTANT_REPORT_DISABLE_SCHEDULE` 的初始值。
+`time` 为日报的本地时间 `HH:mm`，检查目标为当天；`weeklyDay` / `weeklyTime` 为自动周报的星期与时间，到点生成该星期所在的那一周（周一至周日）。删除该文件后，日报时间回退到 `AIASSISTANT_REPORT_TIME`，`AIASSISTANT_REPORT_DISABLE_SCHEDULE=true` 同时关闭日报与周报的自动生成；周报默认周五 18:30、开启。
 
 ## 3. `models.json`
 

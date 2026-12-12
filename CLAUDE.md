@@ -106,7 +106,7 @@ Host（唯一组合根）
 - **macOS 原生**：Swift Helper 承载 ScreenCaptureKit / AVFoundation / Accessibility / FSEvents；托管侧只经版本化 AF_UNIX JSON IPC 调用，协议变更必须升版本并保持向后兼容（[ADR-0005](docs/adr/0005-macos-swift-helper-ipc.md)）。
 - **Linux**：默认 Wayland（xdg-desktop-portal + PipeWire），失败回退 X11；能力缺失只降级相关功能（[ADR-0006](docs/adr/0006-linux-wayland-default-and-degradation.md)）。
 - **时间**：生产代码只能通过 `IClock` 取时，禁止 `DateTime.Now/UtcNow` 等；统一 UTC 时刻 + 本地日期 + 时区（[ADR-0009](docs/adr/0009-utc-local-date-timezone-model.md)）。
-- **报告**：任务持久化且幂等，启动时恢复中断任务；每天 00:30（可配置）或启动时检查前一天；日报按版本追加而非覆盖（[ADR-0010](docs/adr/0010-idempotent-jobs-and-report-versioning.md)、[ADR-0011](docs/adr/0011-previous-day-report-schedule.md)）。
+- **报告**：任务持久化且幂等，启动时恢复中断任务；默认每天 18:30（可配置）生成当天日报、每周五 18:30（可配置）生成本周周报；启动时补生成错过的日报并检查前一天；日报按版本追加而非覆盖（[ADR-0010](docs/adr/0010-idempotent-jobs-and-report-versioning.md)、[ADR-0012](docs/adr/0012-same-day-daily-and-friday-weekly-schedule.md)）。
 - **采集**：截帧事件驱动——前台窗口切换必截、无障碍文本变化补帧、文本稳定时按最大间隔补帧、键鼠空闲只留文本心跳。无障碍文本优先，取不到才回退 OCR。暂停会清空待处理队列，恢复后不补采。
 - **模型**：所有端点统一 OpenAI 兼容协议（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）；三档 `LocalOffline` / `CorporateIntranet` / `PublicCloud`；安装后不带任何默认模型；公网端点必须显式同意；loopback 绕过系统代理；密钥只写不读。
 - **本地 MCP**：默认关闭，仅监听 `127.0.0.1`（默认端口 47831），Bearer 令牌 + Origin/Host 白名单 + 限流，六个只读工具；浏览器标签页写入是同一监听器的独立路由 `/ingest/browser-tab`。

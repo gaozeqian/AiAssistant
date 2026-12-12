@@ -778,7 +778,7 @@ public sealed class ReportWorkerTests
         var runner = new FakeRunner();
         var events = new FakeEventRepository(
             [Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero))]);
-        // 00:10 is before the 00:30 scheduled time, so only the startup check can enqueue.
+        // 00:10 is before the 18:30 scheduled time, so only the startup check can enqueue.
         var clock = new FixedClock(new DateTimeOffset(2026, 11, 20, 0, 10, 0, TimeSpan.Zero));
         var worker = CreateWorker(queue, runner, new InMemoryReportRepository(), events, clock);
 
@@ -854,13 +854,14 @@ public sealed class ReportWorkerTests
     }
 
     [Fact]
-    public async Task Worker_ScheduledCheck_TargetsPreviousDayAtConfiguredTime()
+    public async Task Worker_ScheduledCheck_TargetsTodayAtConfiguredTime()
     {
         var queue = new FakeReportQueue();
         var runner = new FakeRunner();
+        var today = new DateOnly(2026, 11, 20);
         var events = new FakeEventRepository(
-            [Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero))]);
-        var clock = new FixedClock(new DateTimeOffset(2026, 11, 20, 0, 30, 0, TimeSpan.Zero));
+            [Event("e1", new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero))]);
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 20, 18, 30, 0, TimeSpan.Zero));
         var worker = CreateWorker(
             queue,
             runner,
@@ -878,8 +879,32 @@ public sealed class ReportWorkerTests
         await worker.DisposeAsync();
 
         var job = Assert.Single(queue.Jobs);
-        Assert.Equal(TargetDate, job.TargetDate);
+        Assert.Equal(today, job.TargetDate);
         Assert.Equal(ReportTriggerSource.ScheduledDaily, job.TriggerSource);
+    }
+
+    [Fact]
+    public async Task Worker_StartupAfterConfiguredTime_QueuesYesterdayAndToday()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var events = new FakeEventRepository(
+        [
+            Event("e1", new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero)),
+            Event("e2", new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero))
+        ]);
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 20, 19, 0, 0, TimeSpan.Zero));
+        var worker = CreateWorker(queue, runner, new InMemoryReportRepository(), events, clock);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => queue.Jobs.Count >= 2 && runner.Calls >= 2 &&
+            queue.Jobs.All(job => job.Status is ReportJobStatus.Completed or ReportJobStatus.SkippedAlreadyExists));
+        await worker.DisposeAsync();
+
+        Assert.Equal(2, queue.Jobs.Count);
+        Assert.Contains(queue.Jobs, job => job.TargetDate == new DateOnly(2026, 11, 19));
+        Assert.Contains(queue.Jobs, job => job.TargetDate == new DateOnly(2026, 11, 20));
+        Assert.All(queue.Jobs, job => Assert.Equal(ReportTriggerSource.StartupCatchUp, job.TriggerSource));
     }
 
     [Fact]
@@ -941,6 +966,86 @@ public sealed class ReportWorkerTests
         Assert.Equal(new DateOnly(2026, 11, 23), job.TargetDate);
         Assert.Equal(ReportTriggerSource.StartupCatchUp, job.TriggerSource);
         Assert.Equal(ReportJobStatus.Completed, job.Status);
+    }
+
+    [Fact]
+    public async Task Worker_StartupCatchUp_OnFridayEvening_QueuesCurrentWeek()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 27, 19, 0, 0, TimeSpan.Zero));
+        var weeklyRepository = new InMemoryWeeklyRepository();
+        var weekly = new WeeklyReportUseCase(
+            new RangeReportUseCase(new FakeRangeReportService(), clock),
+            weeklyRepository,
+            clock);
+        var events = new FakeEventRepository(
+            [Event("e1", new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero))]);
+        var worker = CreateWorker(
+            queue,
+            runner,
+            new InMemoryReportRepository(),
+            events,
+            clock,
+            settings: new ReportScheduleSettings(
+                new TimeOnly(18, 30),
+                Enabled: true,
+                WeeklyEnabled: true,
+                DayOfWeek.Friday,
+                new TimeOnly(18, 30)),
+            weekly: weekly);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => weeklyRepository.Reports.Count > 0);
+        await worker.DisposeAsync();
+
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(ReportJobKind.Weekly, job.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 23), job.TargetDate);
+        Assert.Equal(ReportTriggerSource.StartupCatchUp, job.TriggerSource);
+        Assert.Equal(ReportJobStatus.Completed, job.Status);
+    }
+
+    [Fact]
+    public async Task Worker_ScheduledWeeklyOnFriday_TargetsCurrentWeek()
+    {
+        var queue = new FakeReportQueue();
+        var runner = new FakeRunner();
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 27, 18, 30, 0, TimeSpan.Zero));
+        var weeklyRepository = new InMemoryWeeklyRepository();
+        var weekly = new WeeklyReportUseCase(
+            new RangeReportUseCase(new FakeRangeReportService(), clock),
+            weeklyRepository,
+            clock);
+        var events = new FakeEventRepository(
+            [Event("e1", new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero))]);
+        var worker = CreateWorker(
+            queue,
+            runner,
+            new InMemoryReportRepository(),
+            events,
+            clock,
+            new ReportScheduleOptions
+            {
+                EnableStartupCatchUp = false,
+                PollInterval = TimeSpan.FromMilliseconds(10)
+            },
+            settings: new ReportScheduleSettings(
+                new TimeOnly(18, 30),
+                Enabled: false,
+                WeeklyEnabled: true,
+                DayOfWeek.Friday,
+                new TimeOnly(18, 30)),
+            weekly: weekly);
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => weeklyRepository.Reports.Count > 0);
+        await worker.DisposeAsync();
+
+        var job = Assert.Single(queue.Jobs);
+        Assert.Equal(ReportJobKind.Weekly, job.Kind);
+        Assert.Equal(new DateOnly(2026, 11, 23), job.TargetDate);
+        Assert.Equal(ReportTriggerSource.ScheduledWeekly, job.TriggerSource);
     }
 
     [Fact]

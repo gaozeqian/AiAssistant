@@ -3,7 +3,7 @@ using AiAssistant.Application.Ports;
 namespace AiAssistant.Application.UseCases;
 
 /// <summary>
-/// Reads and updates the automatic daily-report schedule. Validation stays in the application layer
+/// Reads and updates the automatic report schedule. Validation stays in the application layer
 /// so both the desktop UI and future callers share the same rules.
 /// </summary>
 public sealed class ReportScheduleSettingsUseCase(IReportScheduleSettingsStore store)

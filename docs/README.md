@@ -29,7 +29,8 @@
 | [adr/0008-meai-gateway-and-tier-decorators.md](adr/0008-meai-gateway-and-tier-decorators.md) | M.E.AI 网关与三档策略装饰器 | accepted |
 | [adr/0009-utc-local-date-timezone-model.md](adr/0009-utc-local-date-timezone-model.md) | UTC + 本地日期 + 时区模型 | accepted |
 | [adr/0010-idempotent-jobs-and-report-versioning.md](adr/0010-idempotent-jobs-and-report-versioning.md) | 幂等任务与日报版本 | accepted |
-| [adr/0011-previous-day-report-schedule.md](adr/0011-previous-day-report-schedule.md) | 前一天日报的自动检查与版本追加 | accepted |
+| [adr/0011-previous-day-report-schedule.md](adr/0011-previous-day-report-schedule.md) | 前一天日报的自动检查与版本追加 | superseded |
+| [adr/0012-same-day-daily-and-friday-weekly-schedule.md](adr/0012-same-day-daily-and-friday-weekly-schedule.md) | 当天日报与周五周报的自动生成规则 | accepted |
 
 ## 开发规范
 

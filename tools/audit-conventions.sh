@@ -176,10 +176,10 @@ else
 fi
 
 doc_count="$(find docs -name '*.md' | wc -l | tr -d ' ')"
-if [[ "$doc_count" -le 27 ]]; then
-  pass "文档收敛为 $doc_count 篇（≤27）"
+if [[ "$doc_count" -le 28 ]]; then
+  pass "文档收敛为 $doc_count 篇（≤28）"
 else
-  fail "文档数量反弹：${doc_count}（应 ≤27）"
+  fail "文档数量反弹：${doc_count}（应 ≤28）"
 fi
 
 stale_doc_dirs="$(find docs -maxdepth 1 -type d \( -name 'archive' -o -name 'status' -o -name 'testing' -o -name 'compliance' \) 2>/dev/null || true)"

@@ -6,7 +6,7 @@ using AiAssistant.Core.Configuration;
 namespace AiAssistant.Scheduler;
 
 /// <summary>
-/// Persists the daily-report schedule as a small JSON document in the user data directory.
+/// Persists the daily/weekly report schedule as a small JSON document in the user data directory.
 /// The UI is the primary editor; the environment variables remain a fallback for headless/CLI
 /// launches that have never saved settings through the UI.
 /// </summary>
@@ -105,7 +105,7 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
                 return false;
             }
 
-            // 旧版本文件没有周报字段：缺失时按"关闭 + 周日 18:00"补齐，不覆盖已有值。
+            // 旧版本文件没有周报字段：缺失时按新的默认值（开启 + 周五 18:30）补齐，不覆盖已有值。
             var weeklyTime = TimeOnly.TryParseExact(
                 document.WeeklyTime ?? DefaultWeeklyTime,
                 TimeFormats,
@@ -116,12 +116,12 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
                 : TimeOnly.ParseExact(DefaultWeeklyTime, "HH:mm", CultureInfo.InvariantCulture);
             var weeklyDay = Enum.TryParse<DayOfWeek>(document.WeeklyDay, ignoreCase: true, out var parsedDay)
                 ? parsedDay
-                : DayOfWeek.Sunday;
+                : ReportScheduleSettings.Default.WeeklyDay;
 
             settings = new ReportScheduleSettings(
                 time,
                 document.Enabled,
-                document.WeeklyEnabled,
+                document.WeeklyEnabled ?? ReportScheduleSettings.Default.WeeklyEnabled,
                 weeklyDay,
                 weeklyTime);
             return true;
@@ -149,17 +149,17 @@ public sealed class ReportScheduleSettingsStore : IReportScheduleSettingsStore
         return new ReportScheduleSettings(
             time,
             !disabled,
-            ReportScheduleSettings.Default.WeeklyEnabled,
+            ReportScheduleSettings.Default.WeeklyEnabled && !disabled,
             ReportScheduleSettings.Default.WeeklyDay,
             ReportScheduleSettings.Default.WeeklyLocalTime);
     }
 
-    private const string DefaultWeeklyTime = "18:00";
+    private const string DefaultWeeklyTime = "18:30";
 
     private sealed record ReportScheduleDocument(
         string Time,
         bool Enabled,
-        bool WeeklyEnabled = false,
+        bool? WeeklyEnabled = null,
         string? WeeklyDay = null,
         string? WeeklyTime = null);
 }

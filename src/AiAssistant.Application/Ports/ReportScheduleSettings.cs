@@ -1,8 +1,9 @@
 namespace AiAssistant.Application.Ports;
 
 /// <summary>
-/// Automatic daily-report policy. The time is local wall-clock time; the worker always evaluates
-/// the previous local date so a midnight run has a complete day to summarize.
+/// Automatic report policy. Times are local wall-clock times. The daily schedule targets the current
+/// local date; startup catch-up also completes the previous local date. The weekly schedule targets
+/// the week (Monday–Sunday) containing the trigger day.
 /// </summary>
 public sealed record ReportScheduleSettings(
     TimeOnly DailyLocalTime,
@@ -11,9 +12,9 @@ public sealed record ReportScheduleSettings(
     DayOfWeek WeeklyDay = DayOfWeek.Sunday,
     TimeOnly WeeklyLocalTime = default)
 {
-    /// <summary>Default: daily check at 00:30; weekly check Sunday 18:00, disabled.</summary>
+    /// <summary>Default: daily report at 18:30; weekly report Friday 18:30, both enabled.</summary>
     public static readonly ReportScheduleSettings Default =
-        new(new TimeOnly(0, 30), Enabled: true, WeeklyEnabled: false, DayOfWeek.Sunday, new TimeOnly(18, 0));
+        new(new TimeOnly(18, 30), Enabled: true, WeeklyEnabled: true, DayOfWeek.Friday, new TimeOnly(18, 30));
 }
 
 /// <summary>

@@ -85,14 +85,14 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private bool _suppressPresentationUpdates;
     private bool _isDailyScheduleExpanded;
     private bool _isWeeklyScheduleExpanded;
-    private bool _weeklyScheduleEnabled;
-    private WeekdayOption _weeklyScheduleDay = WeekdayOption.All[6];
+    private bool _weeklyScheduleEnabled = true;
+    private WeekdayOption _weeklyScheduleDay = WeekdayOption.All[4];
     private TimeSpan? _weeklyScheduleTime;
     private string _weeklyScheduleStatus = string.Empty;
     private TimeSpan? _savedScheduleTime;
     private bool _savedScheduleEnabled = true;
-    private bool _savedWeeklyScheduleEnabled;
-    private DayOfWeek _savedWeeklyScheduleDay = DayOfWeek.Sunday;
+    private bool _savedWeeklyScheduleEnabled = true;
+    private DayOfWeek _savedWeeklyScheduleDay = DayOfWeek.Friday;
     private TimeSpan? _savedWeeklyScheduleTime;
     private double _progressPulseValue;
     private bool _isGenerating;
@@ -776,7 +776,7 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
 
     public bool HasScheduleSettings => _scheduleSettings is not null;
 
-    /// <summary>Local wall-clock time for the automatic previous-day check.</summary>
+    /// <summary>Local wall-clock time for the automatic same-day report.</summary>
     public TimeSpan? ScheduleTime
     {
         get => _scheduleTime;

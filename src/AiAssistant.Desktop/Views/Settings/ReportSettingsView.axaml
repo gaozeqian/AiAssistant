@@ -62,7 +62,7 @@
       <Border Classes="pageCard">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="自动生成" Classes="sectionTitle" />
-          <TextBlock Text="到点自动生成；应用启动时也会检查前一天的日报。" Classes="helper" />
+          <TextBlock Text="到点自动生成；应用启动时会补生成错过的日报。" Classes="helper" />
           <!-- 3. 自动生成：日报按天、周报按周，共用同一个设置文件。 -->
           <Expander x:Name="DailyScheduleExpander" HorizontalAlignment="Stretch"
                     automation:AutomationProperties.Name="自动日报设置"
@@ -87,7 +87,7 @@
                             ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
                             automation:AutomationProperties.Name="自动日报检查时间" />
               </StackPanel>
-              <TextBlock Text="启动时检查前一天；有新活动时追加版本。"
+              <TextBlock Text="到点生成当天日报；启动时检查前一天，有新活动时追加版本。"
                          FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding ScheduleStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
@@ -136,7 +136,7 @@
                             ClockIdentifier="24HourClock" MinuteIncrement="1" HorizontalAlignment="Stretch"
                             automation:AutomationProperties.Name="自动周报时间" />
               </StackPanel>
-              <TextBlock Text="到点自动生成上一周的周报，无活动则跳过。"
+              <TextBlock Text="到点自动生成本周周报，无活动则跳过。"
                          FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding WeeklyScheduleStatus}" FontSize="{DynamicResource FontSizeCaption}"

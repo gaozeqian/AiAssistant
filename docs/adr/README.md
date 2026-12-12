@@ -18,6 +18,7 @@
 | [0008](0008-meai-gateway-and-tier-decorators.md) | M.E.AI 统一网关与三档策略装饰器 |
 | [0009](0009-utc-local-date-timezone-model.md) | UTC 时刻 + 本地日期 + 时区的混合时间模型 |
 | [0010](0010-idempotent-jobs-and-report-versioning.md) | 任务持久幂等、启动补偿与版本化日报 |
-| [0011](0011-previous-day-report-schedule.md) | 前一天日报的自动检查与版本追加 |
+| [0011](0011-previous-day-report-schedule.md) | 前一天日报的自动检查与版本追加（已被 0012 取代） |
+| [0012](0012-same-day-daily-and-friday-weekly-schedule.md) | 当天日报与周五周报的自动生成规则 |
 
 旧决策**不修改**，用新 ADR 取代；被取代的决策在正文标注状态。
