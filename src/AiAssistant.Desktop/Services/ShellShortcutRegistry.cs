@@ -29,10 +29,10 @@ public static class ShellShortcutRegistry
     public const string Hide = "shell.hide";
     public const string Quit = "shell.quit";
 
-    public static IReadOnlyList<ShellShortcut> Build(bool isMacOS)
+    public static IReadOnlyList<ShellShortcut> Build(bool isMac)
     {
-        var modifier = isMacOS ? KeyModifiers.Meta : KeyModifiers.Control;
-        var prefix = isMacOS ? "⌘" : "Ctrl+";
+        var modifier = isMac ? KeyModifiers.Meta : KeyModifiers.Control;
+        var prefix = isMac ? "⌘" : "Ctrl+";
 
         ShellShortcut WithModifier(string id, Key key, string display, string description) =>
             new(id, display, new KeyGesture(key, modifier), description);
