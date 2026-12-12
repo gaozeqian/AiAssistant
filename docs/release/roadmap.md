@@ -6,7 +6,7 @@
 
 ## 1. 当前状态（2026-12-12）
 
-- 版本 `0.2.0`；0.2.0 为断代升级：存储 schema 重新设计（单一基线 `schema_info` v20、统一 `reports` 表、表名/列名整理），0.1.x 数据库与可移植备份不再迁移；同时移除两个弃用语音变量、`models.json` schema 1/2、旧 `ui-state` 序号与 RapidOCR 旧构建参数。
+- 版本 `0.2.1`；0.2.0 为断代升级：存储 schema 重新设计（单一基线 `schema_info` v20、统一 `reports` 表、表名/列名整理），0.1.x 数据库与可移植备份不再迁移；同时移除两个弃用语音变量、`models.json` schema 1/2、旧 `ui-state` 序号与 RapidOCR 旧构建参数。
 - 核心链路闭环：采集 → 加密存储 → 检索 → 日报/问答 → 导出；本地语音与只读 MCP 可用。
 - 0.1.x 已完成的全栈标准化、桌面 UI 重构与采集覆盖见 [CHANGELOG](../../CHANGELOG.md) 的 0.1.x 条目，本文件只保留当前状态与待办。
 
@@ -20,9 +20,9 @@ bash tools/audit-conventions.sh
 python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 ```
 
-- 当前测试：740 例（735 通过 / 5 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、真实浸泡、Linux portal）。桌面端 219 例。
-- 架构测试 13 项，审计 57 项；SBOM CycloneDX 1.6 校验通过（147 个组件、141 条依赖，许可证白名单 100%）。
-- 真实窗口 UI E2E：Windows 11 实测 39 步、0 失败、1 跳过（语音资产缺失），覆盖首启、时间线、检索问答、日报/周报/区间、会议、项目、日历、MCP、设置九分类、诊断五标签、加密备份与删除确认；报告与截图在 `artifacts/test-results/e2e/ui-20261212-125850/`。macOS/Linux 截图评审仍待对应交互桌面补跑。
+- 当前测试：749 例（739 通过 / 10 跳过），0 失败；受限环境用例显式 Skip（macOS 真机 Helper、Windows 专属互操作、真实浸泡、Linux portal）。桌面端 226 例。
+- 架构测试 13 项，审计 57 项；SBOM CycloneDX 1.6 校验通过（143 个组件、137 条依赖，许可证白名单 100%）。
+- 真实窗口 UI E2E：macOS 27.2.1 实测 68 步、0 失败、0 跳过，覆盖首启、时间线、检索问答、日报/周报/区间、会议、项目、日历、MCP、设置九分类、诊断五标签、加密备份、备份恢复与删除确认；报告与截图在 `artifacts/test-results/e2e/ui-20261212-205214/`。Windows/Linux 截图评审仍待对应交互桌面补跑。
 - macOS Swift 构建/测试/`--smoke-check` 由 macOS CI 与本地 `build/native/mac-helper.sh` 验证。
 
 ## 3. 待办路线
@@ -31,7 +31,7 @@ python3 -B build/sbom/generate-sbom.py --verify --check-manifest
 
 - [ ] 在 macOS CI 跑通 `MacHelperTests` 与真机 TCC 用例；保留失败诊断产物。
 - [ ] 用正式 CA/Developer ID 凭据完成一次全链路签名、公证与安装验收。
-- [ ] 在干净 Windows/macOS/Linux 环境验证安装、升级、回滚、卸载与数据保留；0.2.0 必须覆盖「0.1.13 备份 → 移走数据目录 → 0.2.0 新库启动」。
+- [ ] 在干净 Windows/macOS/Linux 环境验证安装、升级、回滚、卸载与数据保留；0.2.x 必须覆盖「0.1.13 备份 → 移走数据目录 → 0.2.x 新库启动」。
 - [ ] 为覆盖率设置基线阈值（先记录，再逐步提高），避免只上传不建门禁。
 
 ### P1（质量与可用性）

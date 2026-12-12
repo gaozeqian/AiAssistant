@@ -118,7 +118,7 @@ public static class Program
             {
                 var notification = new Desktop.DesktopNotificationService();
                 notification
-                    .NotifyAsync(new DesktopNotification("时光 0.2.0 需要新的数据目录", ex.Message))
+                    .NotifyAsync(new DesktopNotification("时光需要新的数据目录", ex.Message))
                     .WaitAsync(TimeSpan.FromSeconds(3))
                     .GetAwaiter()
                     .GetResult();

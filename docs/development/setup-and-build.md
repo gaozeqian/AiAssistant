@@ -1,6 +1,6 @@
 # 环境搭建、构建与调试
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：SDK、构建入口、脚本或平台前置变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：SDK、构建入口、脚本或平台前置变化时
 
 ## 1. 先决条件
 
@@ -73,7 +73,7 @@ git status --ignored --porcelain   # 确认源码树无逃逸产物
 ```bash
 # Windows（先 portable，再 MSI 复用同一 publish 载荷）
 pwsh build/package/package-windows.ps1 -SkipModelBundle -DevSelfSigned
-pwsh build/package/package-windows-msi.ps1 -Version 0.2.0 -DevSelfSigned -CertificatePath <cer>
+pwsh build/package/package-windows-msi.ps1 -Version 0.2.1 -DevSelfSigned -CertificatePath <cer>
 
 # macOS
 bash build/package/package-macos.sh --skip-sign --skip-models
