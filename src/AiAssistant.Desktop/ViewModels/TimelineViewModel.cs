@@ -4,6 +4,8 @@ using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.Exceptions;
+using AiAssistant.Desktop.Dialogs;
+using AiAssistant.Desktop.Services;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -52,17 +54,26 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     private string _projectCorrectionStatus = string.Empty;
     private bool _disposed;
     private double _progressPulseValue;
+    private bool _needsModelSetup;
+
+    /// <summary>Set by the shell after construction so deep links use one shared hub.</summary>
+    public ShellNavigationHub? Navigation { get; set; }
+
+    /// <summary>Confirmations for delete/merge/exclude; null in unit tests keeps the two-click fallback.</summary>
+    public IDialogService? DialogService { get; set; }
 
     public TimelineViewModel(
         TimelineUseCase timeline,
         IUserPreferencesAdmin? preferences = null,
         CaptureControlUseCase? capture = null,
-        ProjectCorrectionUseCase? projectCorrection = null)
+        ProjectCorrectionUseCase? projectCorrection = null,
+        ShellNavigationHub? navigation = null)
     {
         _timeline = timeline ?? throw new ArgumentNullException(nameof(timeline));
         _preferences = preferences;
         _capture = capture;
         _projectCorrection = projectCorrection;
+        Navigation = navigation;
         _previewLoader = new TimelinePreviewLoader(_timeline);
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
@@ -74,6 +85,9 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
         ExcludeSelectedAppCommand = new AsyncRelayCommand(ExcludeSelectedAppAsync, CanMutateSelectedEvent);
         ToggleMeetingMarkerCommand = new AsyncRelayCommand(ToggleMeetingMarkerAsync, () => CanToggleMeetingMarker);
         OpenReportsCommand = new RelayCommand(() => ReportRefreshRequested?.Invoke(this, EventArgs.Empty));
+        ConfigureModelCommand = new RelayCommand(
+            () => Navigation?.RequestSettings(SettingsCategory.Model),
+            () => NeedsModelSetup);
         AssignProjectCommand = new AsyncRelayCommand(AssignProjectAsync, CanAssignProject);
         ClearProjectCommand = new AsyncRelayCommand(ClearProjectAsync, () => HasSelectedEvent && _projectCorrection is not null && !IsMutating);
         AppFilterOptions.Add(AppFilterOption.All);
@@ -153,6 +167,28 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand ToggleMeetingMarkerCommand { get; }
 
     public IRelayCommand OpenReportsCommand { get; }
+
+    /// <summary>Opens the settings window on the model category; visible only in the missing-model state.</summary>
+    public IRelayCommand ConfigureModelCommand { get; }
+
+    /// <summary>True when no model endpoint is configured, so the empty state leads to setup.</summary>
+    public bool NeedsModelSetup
+    {
+        get => _needsModelSetup;
+        private set
+        {
+            if (SetProperty(ref _needsModelSetup, value))
+            {
+                OnPropertyChanged(nameof(IsModelConfigured));
+                ConfigureModelCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool IsModelConfigured => !NeedsModelSetup;
+
+    /// <summary>Pushed by the shell when the shared model configuration changes.</summary>
+    public void SetModelSetupState(bool needsSetup) => NeedsModelSetup = needsSetup;
 
     /// <summary>Raised after a correction so the shell can jump to the reports page.</summary>
     public event EventHandler? ReportRefreshRequested;
@@ -1031,7 +1067,26 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (!IsDeleteArmed)
+        var item = SelectedEvent;
+        if (DialogService is { } dialogs)
+        {
+            var confirmed = await dialogs.ConfirmAsync(
+                new DialogConfirmRequest(
+                    "删除活动记录",
+                    $"将删除「{item.AppName} · {item.TimeText}」这条记录；删除只在本地生效，可在本页撤销。",
+                    ConfirmText: "删除",
+                    CancelText: "取消",
+                    Destructive: true,
+                    DefaultConfirm: false),
+                CancellationToken.None);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            IsDeleteArmed = false;
+        }
+        else if (!IsDeleteArmed)
         {
             IsMergeArmed = false;
             IsDeleteArmed = true;
@@ -1039,7 +1094,6 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var item = SelectedEvent;
         IsMutating = true;
         try
         {
@@ -1127,7 +1181,25 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (!IsMergeArmed)
+        if (DialogService is { } dialogs)
+        {
+            var confirmed = await dialogs.ConfirmAsync(
+                new DialogConfirmRequest(
+                    "合并相邻记录",
+                    $"将把 {plan.Sources.Count} 条相邻的「{plan.MergedEvent.AppName}」记录合并为一条；原记录与媒体不删除，合并后可撤销。",
+                    ConfirmText: "合并",
+                    CancelText: "取消",
+                    Destructive: false,
+                    DefaultConfirm: true),
+                CancellationToken.None);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            IsMergeArmed = false;
+        }
+        else if (!IsMergeArmed)
         {
             IsDeleteArmed = false;
             IsExcludeArmed = false;
@@ -1227,7 +1299,26 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (!IsExcludeArmed)
+        var app = SelectedEvent.AppName;
+        if (DialogService is { } dialogs)
+        {
+            var confirmed = await dialogs.ConfirmAsync(
+                new DialogConfirmRequest(
+                    "排除此应用",
+                    $"排除「{app}」后，后续采集会跳过该应用；可在「设置 → 采集与隐私」中撤销。",
+                    ConfirmText: "排除应用",
+                    CancelText: "取消",
+                    Destructive: true,
+                    DefaultConfirm: false),
+                CancellationToken.None);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            IsExcludeArmed = false;
+        }
+        else if (!IsExcludeArmed)
         {
             IsMergeArmed = false;
             IsExcludeArmed = true;
@@ -1241,7 +1332,6 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var app = SelectedEvent.AppName;
         IsMutating = true;
         try
         {
@@ -1253,7 +1343,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             await _preferences.SetCaptureBlacklistAsync(patterns, CancellationToken.None);
             await _capture.UpdateBlacklistAsync(patterns, CancellationToken.None);
             IsExcludeArmed = false;
-            StatusMessage = $"已排除 {app}：后续采集会跳过该应用；可在「隐私与控制」页撤销。";
+            StatusMessage = $"已排除 {app}：后续采集会跳过该应用；可在「设置 → 采集与隐私」中撤销。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or AiAssistantDomainException)
         {

@@ -1,0 +1,57 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             xmlns:workspaces="using:AiAssistant.Desktop.Views.Workspaces"
+             xmlns:controls="using:AiAssistant.Desktop.Controls"
+             x:Class="AiAssistant.Desktop.Views.Workspaces.ReportsView"
+             x:DataType="vm:ReportsViewModel">
+  <!--
+    报告页由四块组成，这里的 Grid 只负责两栏与窄屏布局：
+      ReportsGenerateView  左栏：日报/周报/区间开关、日期、模板、生成操作、自动生成与版本列表；
+      ReportsDailyView / ReportsWeeklyView / ReportsRangeView  右栏正文，同一时间只显示一个。
+    四个视图的 DataContext 都是 ReportsViewModel，彼此不互相引用。
+  -->
+  <Grid RowDefinitions="Auto,*">
+    <controls:PageHeader Grid.Row="0" Title="日报与周报"
+                         Subtitle="生成、版本与证据回链；模板、自动生成与分类覆盖在设置中。">
+      <controls:PageHeader.Actions>
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+          <Button Classes="secondary" Content="{Binding DiffButtonText}"
+                  Command="{Binding ToggleDiffCommand}" IsVisible="{Binding ShowDailyView}"
+                  IsEnabled="{Binding CanCompareVersions}"
+                  automation:AutomationProperties.Name="对比日报历史版本" />
+          <Button Classes="secondary" Content="复制 Markdown"
+                  Command="{Binding CopyMarkdownCommand}"
+                  automation:AutomationProperties.Name="复制当前报告 Markdown" />
+        </StackPanel>
+      </controls:PageHeader.Actions>
+    </controls:PageHeader>
+  <Grid x:Name="LayoutGrid" Grid.Row="1" Tag="reports" ColumnDefinitions="360,4,*" Margin="0,12,0,0">
+    <workspaces:ReportsGenerateView Grid.Column="0" />
+
+    <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                  Background="Transparent" ResizeDirection="Columns"
+                  automation:AutomationProperties.Name="调整报告列表宽度" />
+
+    <Border Grid.Column="2" Classes="pageCard"
+            Padding="{DynamicResource SpaceXl}">
+      <Grid RowDefinitions="Auto,*">
+          <StackPanel Spacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="{Binding ContentTitle}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding VersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding ShowDailyView}" />
+            <TextBlock Text="{Binding WeeklyVersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding IsWeeklyView}" />
+            <TextBlock Text="{Binding RangeVersionText}" Foreground="{DynamicResource MutedBrush}"
+                       IsVisible="{Binding IsRangeView}" />
+          </StackPanel>
+
+        <workspaces:ReportsDailyView Grid.Row="1" Margin="0,12,0,0" IsVisible="{Binding ShowDailyView}" />
+        <workspaces:ReportsWeeklyView Grid.Row="1" Margin="0,12,0,0" IsVisible="{Binding IsWeeklyView}" />
+        <workspaces:ReportsRangeView Grid.Row="1" Margin="0,12,0,0" IsVisible="{Binding IsRangeView}" />
+      </Grid>
+    </Border>
+  </Grid>
+  </Grid>
+</UserControl>

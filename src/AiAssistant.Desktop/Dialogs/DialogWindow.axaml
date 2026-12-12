@@ -1,0 +1,32 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:AiAssistant.Desktop.Dialogs"
+        xmlns:automation="using:Avalonia.Automation"
+        x:Class="AiAssistant.Desktop.Dialogs.DialogWindow"
+        x:DataType="vm:DialogConfirmRequest"
+        Title="{Binding Title}"
+        Width="460"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource CardBackgroundBrush}"
+        KeyboardNavigation.TabNavigation="Cycle"
+        automation:AutomationProperties.Name="{Binding Title}">
+  <StackPanel Margin="{DynamicResource SpaceXl}" Spacing="{DynamicResource SpacingLg}">
+    <StackPanel Spacing="{DynamicResource SpacingXs}">
+      <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold"
+                 TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Message}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
+                 Foreground="{DynamicResource TextPrimaryBrush}" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource SpacingSm}">
+      <Button x:Name="CancelButton" Content="{Binding CancelText}" IsCancel="True"
+              Classes="secondary" Click="OnCancel"
+              automation:AutomationProperties.Name="{Binding CancelText}" />
+      <Button x:Name="ConfirmButton" Content="{Binding ConfirmText}" IsDefault="True"
+              Classes="primary" Classes.danger="{Binding Destructive}" Click="OnConfirm"
+              automation:AutomationProperties.Name="{Binding ConfirmText}" />
+    </StackPanel>
+  </StackPanel>
+</Window>

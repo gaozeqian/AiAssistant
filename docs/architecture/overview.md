@@ -1,6 +1,6 @@
 # 架构总览
 
-> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：模块边界、依赖规则、运行时组合或安全边界变化时
 
 本文件合并原 `design.md` 与 `implementation.md`，是架构层唯一事实源；具体决策依据见 [ADR 索引](../adr/README.md)。
 
@@ -46,7 +46,7 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 | `AiAssistant.Export` | 报告图表与结构化文档的 Markdown/SVG/PNG/PDF/JSON 导出、中文字体回退 |
 | `AiAssistant.LocalApi` | 只读 Loopback MCP（HTTP/JSON-RPC/SSE） |
 | `AiAssistant.Platform.Windows/macOS/Linux` | 平台采集、权限、自启与能力矩阵；三者互不引用 |
-| `AiAssistant.Desktop` | Avalonia 12 视图、ViewModel、导航与主题 |
+| `AiAssistant.Desktop` | Avalonia 12 四工作区、独立设置/诊断窗口、视图模型、导航、主题与桌面状态 |
 | `AiAssistant.Host` | 组合根、DI、CLI 命令路由与生命周期；唯一可引用全部模块 |
 
 依赖矩阵由 `tests/AiAssistant.Architecture.Tests` 自动校验：Core 禁止项目/包依赖；Application 不得引用实现；平台工程不得互引或引用 Storage/Desktop/Host；Desktop 不引用平台适配器；只有 Host 可作为组合根引用全部模块。
@@ -59,6 +59,8 @@ Scheduler / Export / LocalApi  ← 适配器与能力实现
 - CLI 命令位于 `src/AiAssistant.Host/Commands/`，按历史优先级排列；`Program.cs` 保持 ≤150 行。
 - `DesktopLaunchContext` 以不可变记录向 `ShellApp` 注入 ViewModel 工厂、托盘能力、单实例激活（macOS/Linux socket、Windows 命名信号量 + 管道）、启动时显示窗口标志与可选 UI E2E 钩子，消除静态可变状态。
 - 首启向导由 `AppRuntime` 注入 Shell：首次运行的采集启动推迟到隐私步骤确认或跳过；向导状态保存在 `preferences.json`，模型保存延迟到向导完成后的重启生效。
+- `ShellApp` 是窗口所有者：单个主窗口、按需创建的设置/诊断/关于窗口；窗口几何、最后工作区/分类/标签、分隔条与侧栏状态写入 `<数据目录>/ui-state.json`。设置与诊断单实例、非模态，`Esc` 关闭不停止采集。
+- 桌面 ViewModel 由 `AppRuntime` 构造一次并在主窗口、设置窗口与状态栏之间共享，避免同一设置出现分叉；设置分类的保存/放弃/重启语义由窗口统一协调。
 - `tools/AiAssistant.Diagnostics.Host` 编译基准与 UI 自驱动代码，产品程序集不引用这些实现。
 
 ## 5. 数据与安全边界

@@ -181,59 +181,27 @@ func tab(_ name: String) {
 // ── 场景 1：时间线页加载可以看到活动记录 ──
 check("时间线页显示「活动记录」", waitText(win, "活动记录"))
 
-// ── 场景 2：隐私与控制 → 暂停/恢复采集 ──
-tab("隐私与控制")
-check("隐私页显示「采集状态」", waitText(win, "采集状态"))
+// ── 场景 2：状态栏暂停/恢复采集 ──
+check("状态栏显示「正在本机采集」", waitText(win, "正在本机采集"))
 _ = tap("暂停采集", in: r)
-check("暂停后横幅显示「已暂停」", waitText(win, "已暂停"))
+check("暂停后状态栏显示「已暂停」", waitText(win, "已暂停"))
 _ = tap("恢复采集", in: r)
-check("恢复后横幅显示「正在本机采集」", waitText(win, "正在本机采集"))
+check("恢复后状态栏显示「正在本机采集」", waitText(win, "正在本机采集"))
 
-// ── 场景 3：语音页 → 启用/关闭语音 ──
-_ = tapExact("语音", in: r)
-Thread.sleep(forTimeInterval: 0.8)
-check("语音页显示「本地语音命令」", waitText(win, "本地语音命令"))
-let voiceOcr = ocrAll(r)
-check("唤醒词模型已安装（无缺失提示）",
-      !voiceOcr.contains { $0.contains("model assets are not installed") })
-if ProcessInfo.processInfo.environment["PERSONA_DEBUG"] == "1" {
-    print("  [语音页 OCR] " + voiceOcr.joined(separator: " | "))
-}
-_ = tapExact("启用语音", in: r) || tap("启用", in: r)
-// 真人断言：点击后按钮文案应切换（启用语音→关闭语音）；模型资产缺失时状态会停在休眠，
-// 所以断言按钮切换而非状态文字。
-// 模型资产缺失时启用会被降级拒绝（按钮不切换、显示模型缺失提示），两种都是合理响应。
-let afterEnable = ocrAll(r)
-check("点击「启用语音」后有响应（按钮切换或模型缺失提示）",
-      afterEnable.contains { $0.contains("关闭语音") || $0.contains("model assets") || $0.contains("正在聆听") })
-_ = tapExact("关闭语音", in: r) || tap("关闭", in: r) || tapExact("启用语音", in: r)
-check("关闭后恢复「启用语音」按钮", ocrHas("启用语音", in: r))
+// 语音设置已迁入独立设置窗口；主窗口只显示状态栏语音状态。
 
 // ── 场景 4：检索与问答 → 输入关键词并检索 ──
 tab("检索与问答")
-check("检索页显示「证据检索与问答」", waitText(win, "证据检索与问答"))
+check("检索页显示「证据与回答」", waitText(win, "证据与回答"))
 
 // ── 场景 5：日报页 → 生成日报 ──
-tab("日报")
-check("日报页显示「日报与站会」", waitText(win, "日报与站会"))
-_ = tap("生成日报", in: r)
+tab("日报与周报")
+check("日报页显示「日报与周报」", waitText(win, "日报与周报"))
+_ = tap("生成", in: r)
 check("生成日报后出现版本记录", waitText(win, "版本") || waitText(win, "日报正文"))
 
-// ── 场景 6：数据与导出 ──
-tab("数据与导出")
-check("数据页显示「删除本地数据」", waitText(win, "删除本地数据"))
-
-// ── 场景 7：本地诊断 → 重新检查 ──
-tab("本地诊断")
-check("诊断页显示「系统健康」", waitText(win, "系统健康"))
-_ = tap("重新检查", in: r)
-check("重新检查后显示「本机模型网关」", waitText(win, "本机模型网关"))
-check("诊断页显示「模型配置」编辑区", ocrHas("模型配置", in: r))
-check("模型配置分对话/Embedding 两块，各含来源/模型名/Base URL",
-      ocrHas("对话模型", in: r) && ocrHas("Embedding 模型", in: r) && ocrHas("Base URL", in: r))
-
-// ── 场景 8：主题按钮文案应为「可切换到的模式」（当前深色 → 显示浅色模式）──
-check("主题按钮显示可切换模式（浅色模式）", ocrHas("浅色模式", in: r) || waitText(win, "浅色模式"))
+// 设置窗口（数据/分类/诊断/关于）与主题切换由产品内 --ui-e2e 和 headless 用例覆盖；
+// 本脚本定位为真实窗口 OCR 冒烟，不再切换独立窗口。
 
 print("结果：\(pass) 通过 / \(fail) 失败")
 kill(appPid, SIGTERM)

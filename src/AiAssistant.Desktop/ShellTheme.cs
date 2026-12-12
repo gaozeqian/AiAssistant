@@ -24,6 +24,14 @@ public static class ShellTheme
         // 是为了同时覆盖下拉列表、菜单等不在窗口视觉树里的弹出层。
         var typography = new Uri("avares://AiAssistant.Desktop/Styles/DefaultTypography.axaml");
         application.Styles.Add(new StyleInclude(typography) { Source = typography });
+        // ShellStyles is application-level so the main, settings and diagnostics windows share the
+        // same control themes; it used to be included by MainWindow and never reached child windows.
+        var shellStyles = new Uri("avares://AiAssistant.Desktop/Styles/ShellStyles.axaml");
+        application.Styles.Add(new StyleInclude(shellStyles) { Source = shellStyles });
+        var components = new Uri("avares://AiAssistant.Desktop/Styles/Components.axaml");
+        application.Styles.Add(new StyleInclude(components) { Source = components });
+        var icons = new Uri("avares://AiAssistant.Desktop/Styles/Icons.axaml");
+        application.Resources.MergedDictionaries.Add(new ResourceInclude(icons) { Source = icons });
         ApplyPalette(application, IsHighContrast(application.PlatformSettings));
         // 令牌与主题无关，放在应用级资源里，XAML 通过 {DynamicResource FontSizeBody} 等引用。
         // 系统开启"减少动效"时时长令牌归零，Transition/Animation 立即完成。
@@ -129,6 +137,11 @@ public static class ShellTheme
         Add("SubtleCardBrush", background);
         Add("PlaceholderBrush", background);
         Add("DividerBrush", foreground);
+        Add("FocusRingBrush", foreground);
+        Add("InfoForegroundBrush", foreground);
+        Add("InfoBackgroundBrush", background);
+        Add("StatusBarBackgroundBrush", background);
+        Add("StatusBarBorderBrush", foreground);
         Add("SuccessForegroundBrush", foreground);
         Add("SuccessBackgroundBrush", background);
         Add("DangerForegroundBrush", foreground);
@@ -203,6 +216,11 @@ public static class ShellTheme
             Add("SubtleCardBrush", "#F3F3F3");
             Add("PlaceholderBrush", "#E5E5E5");
             Add("DividerBrush", "#D4D4D4");
+            Add("FocusRingBrush", "#005A9E");
+            Add("InfoForegroundBrush", "#005A9E");
+            Add("InfoBackgroundBrush", "#D6EBFF");
+            Add("StatusBarBackgroundBrush", "#EEEEEE");
+            Add("StatusBarBorderBrush", "#D4D4D4");
             // #22863A on #E6F4EA is 4.07:1, below AA for the long assurance paragraphs this colors.
             Add("SuccessForegroundBrush", "#1B6E2E");
             Add("SuccessBackgroundBrush", "#E6F4EA");
@@ -249,6 +267,11 @@ public static class ShellTheme
             Add("SubtleCardBrush", "#252526");
             Add("PlaceholderBrush", "#2D2D2D");
             Add("DividerBrush", "#3C3C3C");
+            Add("FocusRingBrush", "#4CA6E8");
+            Add("InfoForegroundBrush", "#7CC4F5");
+            Add("InfoBackgroundBrush", "#123B63");
+            Add("StatusBarBackgroundBrush", "#1F1F1F");
+            Add("StatusBarBorderBrush", "#2D2D2D");
             Add("SuccessForegroundBrush", "#89D185");
             Add("SuccessBackgroundBrush", "#1E3B2A");
             Add("DangerForegroundBrush", "#F48771");

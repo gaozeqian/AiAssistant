@@ -1,6 +1,6 @@
 # 文档索引
 
-> **状态**：living ｜ **最后更新**：2026-11-23 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：文档增删、目录调整或索引结构变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：文档增删、目录调整或索引结构变化时
 
 本文件是**唯一文档入口**：仓库内所有文档从本文件 ≤2 跳可达。新增文档请先挂到对应分类并附一行说明与状态。
 
@@ -35,6 +35,7 @@
 | 文档 | 说明 | 状态 |
 |---|---|---|
 | [development/conventions-and-artifacts.md](development/conventions-and-artifacts.md) | 目录职责、零源码树污染、`artifacts/` 树与命名 | living |
+| [development/desktop-ui-guidelines.md](development/desktop-ui-guidelines.md) | 桌面信息架构、设计令牌、快捷键、设置语义与评审清单 | living |
 | [development/testing-and-benchmarks.md](development/testing-and-benchmarks.md) | 测试金字塔、Trait 分层、黄金集与评测 | living |
 
 ## 参考

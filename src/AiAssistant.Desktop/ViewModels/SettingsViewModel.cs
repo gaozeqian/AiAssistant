@@ -161,12 +161,28 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
             if (SetProperty(ref _mcpPort, value))
             {
                 OnPropertyChanged(nameof(HasUnsavedChanges));
+                OnPropertyChanged(nameof(HasUnsavedMcpChanges));
             }
         }
     }
 
     /// <summary>Model form or MCP port edited but not saved.</summary>
-    public bool HasUnsavedChanges => McpPort != _savedMcpPort || ModelConfig.HasUnsavedChanges;
+    public bool HasUnsavedChanges => HasUnsavedModelChanges || HasUnsavedMcpChanges;
+
+    /// <summary>Model category dirty state; MCP is a separate settings category.</summary>
+    public bool HasUnsavedModelChanges => ModelConfig.HasUnsavedChanges;
+
+    /// <summary>MCP category dirty state; model edits must not block switching the MCP category.</summary>
+    public bool HasUnsavedMcpChanges => McpPort != _savedMcpPort;
+
+    /// <summary>Restores the port field to the last saved value.</summary>
+    public void DiscardMcpPort()
+    {
+        McpPort = _savedMcpPort;
+        McpPortStatusMessage = string.Empty;
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+        OnPropertyChanged(nameof(HasUnsavedMcpChanges));
+    }
 
     private void OnModelConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -274,6 +290,7 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
             McpPort = _userPreferences.Current.McpPort;
             _savedMcpPort = McpPort;
             OnPropertyChanged(nameof(HasUnsavedChanges));
+            OnPropertyChanged(nameof(HasUnsavedMcpChanges));
             McpPortStatusMessage = "端口已保存，正在重启应用…";
             // The live options still describe the startup resolution, so state the post-save truth
             // instead of re-deriving from a snapshot that has not been rebuilt yet.

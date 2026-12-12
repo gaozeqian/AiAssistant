@@ -30,10 +30,8 @@ public sealed partial class DesktopViewModelTests
     public Task PrimaryButton_PointerOverPaintsAccentHoverBrush() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Capture; // 隐私与控制：有 primary 按钮
+        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
         await WaitUntilAsync(() => PrimaryButton(window) is not null);
 
         var button = PrimaryButton(window);
@@ -65,17 +63,15 @@ public sealed partial class DesktopViewModelTests
         window.Show();
         await shell.InitializeAsync();
 
-        // 右侧详情保留完整空态，左侧列表只留一行「暂无记录」，两者不再重复同一句文案。
-        var emptyText = window.GetVisualDescendants().OfType<TextBlock>()
-            .First(block => block.Text == "暂无记录"
-                && block.GetVisualAncestors().OfType<DockPanel>().Any());
-        var emptyPanel = emptyText.GetVisualAncestors().OfType<StackPanel>().First();
-        Assert.True(emptyPanel.IsVisible);
+        // 空态由共享 EmptyState 渲染；列表与详情各有一个，事件出现后都必须让位。
+        var empty = Assert.IsType<AiAssistant.Desktop.Controls.EmptyState>(
+            ByAutomationName<Control>(window, "时间线列表空态"));
+        Assert.True(empty.IsVisible);
 
         var timestamp = ((IClock)new SystemClock()).Now();
         shell.Timeline.Events.Add(new TimelineEventItem(CreateEvent("only-row", timestamp)));
-        await WaitUntilAsync(() => !emptyPanel.IsVisible);
-        Assert.False(emptyPanel.IsVisible);
+        await WaitUntilAsync(() => !empty.IsVisible);
+        Assert.False(empty.IsVisible);
         window.Close();
     });
 
@@ -118,7 +114,7 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Search;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
         await WaitUntilAsync(() => AnswerBlock(window, search.Answer) is not null);
 
         var answer = AnswerBlock(window, search.Answer);
@@ -129,23 +125,47 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task Exit_RequiresSecondClick() => RunInHeadlessSession(async () =>
+    public Task Quit_RequiresConfirmationAndKeepsRunningWhenCancelled() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
         var raised = 0;
         shell.ExitRequested += (_, _) => raised++;
 
-        shell.RequestExitCommand.Execute(null);
+        // No dialog service: a headless/mis-wired host must not quit silently.
+        await shell.RequestQuitCommand.ExecuteAsync(null);
         Assert.False(shell.IsExitRequested);
         Assert.Equal(0, raised);
-        Assert.True(shell.IsExitArmed);
-        Assert.Equal("确认退出", shell.ExitButtonText);
 
-        shell.RequestExitCommand.Execute(null);
+        var cancelled = new FakeDialogService(confirm: false);
+        shell.DialogService = cancelled;
+        await shell.RequestQuitCommand.ExecuteAsync(null);
+        Assert.False(shell.IsExitRequested);
+        Assert.Equal(0, raised);
+        Assert.Equal(1, cancelled.ConfirmCount);
+
+        var confirmed = new FakeDialogService(confirm: true);
+        shell.DialogService = confirmed;
+        await shell.RequestQuitCommand.ExecuteAsync(null);
         Assert.True(shell.IsExitRequested);
         Assert.Equal(1, raised);
-        Assert.False(shell.IsExitArmed);
-        await Task.CompletedTask;
+        Assert.True(confirmed.LastRequest?.Destructive);
+    });
+
+    [Fact]
+    public Task DesignTokens_AreRegisteredForBothThemes() => RunInHeadlessSession(() =>
+    {
+        Assert.Equal(13d, Avalonia.Application.Current!.Resources["FontSizeBody"]);
+        Assert.Equal(12d, Avalonia.Application.Current.Resources["FontSizeCaption"]);
+        Assert.Equal(16d, Avalonia.Application.Current.Resources["FontSizeTitle"]);
+        Assert.Equal(22d, Avalonia.Application.Current.Resources["FontSizePage"]);
+        Assert.Equal(new Thickness(24), Avalonia.Application.Current.Resources["SpaceXl"]);
+        Assert.Equal(new CornerRadius(10), Avalonia.Application.Current.Resources["RadiusMd"]);
+        // 按钮内边距此前是五组魔法值，现在全部走令牌。
+        Assert.Equal(new Thickness(16, 9), Avalonia.Application.Current.Resources["ButtonPadding"]);
+        Assert.Equal(new Thickness(14, 8), Avalonia.Application.Current.Resources["ButtonPaddingSecondary"]);
+        Assert.Equal(new Thickness(6, 6), Avalonia.Application.Current.Resources["ButtonPaddingCompact"]);
+        Assert.IsType<TimeSpan>(Avalonia.Application.Current.Resources["DurationBase"]);
+        return Task.CompletedTask;
     });
 
     [Fact]
@@ -164,23 +184,6 @@ public sealed partial class DesktopViewModelTests
         Assert.True(value >= 94.9, $"progress never approached the ceiling: {value}");
     }
 
-
-    [Fact]
-    public Task DesignTokens_AreRegisteredForBothThemes() => RunInHeadlessSession(() =>
-    {
-        Assert.Equal(12d, Avalonia.Application.Current!.Resources["FontSizeBody"]);
-        Assert.Equal(11d, Avalonia.Application.Current.Resources["FontSizeCaption"]);
-        Assert.Equal(15d, Avalonia.Application.Current.Resources["FontSizeTitle"]);
-        Assert.Equal(20d, Avalonia.Application.Current.Resources["FontSizePage"]);
-        Assert.Equal(new Thickness(24), Avalonia.Application.Current.Resources["SpaceXl"]);
-        Assert.Equal(new CornerRadius(10), Avalonia.Application.Current.Resources["RadiusMd"]);
-        // 按钮内边距此前是五组魔法值，现在全部走令牌。
-        Assert.Equal(new Thickness(16, 9), Avalonia.Application.Current.Resources["ButtonPadding"]);
-        Assert.Equal(new Thickness(14, 8), Avalonia.Application.Current.Resources["ButtonPaddingSecondary"]);
-        Assert.Equal(new Thickness(6, 6), Avalonia.Application.Current.Resources["ButtonPaddingCompact"]);
-        Assert.IsType<TimeSpan>(Avalonia.Application.Current.Resources["DurationBase"]);
-        return Task.CompletedTask;
-    });
 
     [Fact]
     public void DesignTokens_ReducedMotionZeroesDurations()
@@ -210,10 +213,8 @@ public sealed partial class DesktopViewModelTests
     public Task DangerButton_PointerOverUsesDangerBackground() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Data;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Data);
         await WaitUntilAsync(() => DangerButton(window) is not null);
 
         var button = DangerButton(window);
@@ -256,12 +257,12 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Search;
-        await WaitUntilAsync(() => EmptyEvidenceHint(window) is not null);
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
+        await WaitUntilAsync(() => ByAutomationName<Control>(window, "证据空态") is not null);
 
-        var hint = EmptyEvidenceHint(window);
-        Assert.NotNull(hint);
-        Assert.True(hint!.IsVisible);
+        var hint = Assert.IsType<AiAssistant.Desktop.Controls.EmptyState>(
+            ByAutomationName<Control>(window, "证据空态"));
+        Assert.True(hint.IsVisible);
 
         search.Query = "迁移";
         await search.SearchCommand.ExecuteAsync(null);
@@ -277,7 +278,7 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Reports;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
         await WaitUntilAsync(() => shell.Reports.ShowDailyView);
 
         Assert.Equal("日报正文", shell.Reports.ContentTitle);
@@ -570,10 +571,8 @@ public sealed partial class DesktopViewModelTests
     public Task Reports_ScheduleEditorBindsAndCollapsesOnModeSwitch() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Reports);
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Reports;
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Expander>()
             .Any(item => item.Name == "DailyScheduleExpander"));
 
@@ -615,10 +614,9 @@ public sealed partial class DesktopViewModelTests
                 TempArtifactDirectory.CreatePath("diagnostics-log-tone")));
 
         await diagnostics.RefreshCommand.ExecuteAsync(null);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        var window = CreateDiagnosticsWindow(shell);
+        window.GetVisualDescendants().OfType<Views.Diagnostics.DiagnosticsView>().Single().SelectTab(3);
         await WaitUntilAsync(() => TextBlockWithText(window, "警告") is not null);
 
         var variant = Avalonia.Application.Current!.ActualThemeVariant;
@@ -662,10 +660,9 @@ public sealed partial class DesktopViewModelTests
                 TempArtifactDirectory.CreatePath("diagnostics-log-columns")));
 
         await diagnostics.RefreshCommand.ExecuteAsync(null);
-        var window = new MainWindow { DataContext = shell };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Diagnostics;
+        var window = CreateDiagnosticsWindow(shell);
+        window.GetVisualDescendants().OfType<Views.Diagnostics.DiagnosticsView>().Single().SelectTab(3);
         await WaitUntilAsync(() => TextBlockWithText(window, "消息") is not null);
         window.UpdateLayout();
 
@@ -739,10 +736,10 @@ public sealed partial class DesktopViewModelTests
     public Task Timeline_SidebarShrinksInCompactWidth() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
+        var window = new MainWindow { DataContext = shell, Width = 1500, Height = 800 };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Timeline;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
         await WaitUntilAsync(() => LayoutGrid(window) is not null);
 
         var grid = LayoutGrid(window)!;
@@ -752,7 +749,7 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => Math.Abs(grid.ColumnDefinitions[0].Width.Value - 300) < 1);
         Assert.Equal(300, grid.ColumnDefinitions[0].Width.Value, 1);
 
-        window.Width = 1240;
+        window.Width = 1500;
         await WaitUntilAsync(() => Math.Abs(grid.ColumnDefinitions[0].Width.Value - 360) < 1);
         window.Close();
     });
@@ -761,10 +758,8 @@ public sealed partial class DesktopViewModelTests
     public Task Privacy_StacksCardColumnsInCompactWidth() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell, Width = 1240, Height = 800 };
-        window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Capture;
+        var window = CreateSettingsWindow(shell, SettingsCategory.Capture, width: 1600, height: 900);
         await WaitUntilAsync(() => Named<Border>(window, "CardPrivacy") is not null);
 
         var capture = Named<Border>(window, "CardCapture")!;
@@ -786,7 +781,7 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal(2, Grid.GetRow(transparency));
         Assert.Equal(1, Grid.GetColumnSpan(transparency));
 
-        window.Width = 1240;
+        window.Width = 1600;
         await WaitUntilAsync(() => Grid.GetRow(privacy) == 0);
         Assert.Equal(1, Grid.GetColumn(privacy));
         Assert.Equal(1, Grid.GetRow(transparency));
@@ -794,26 +789,20 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public async Task Shell_WarnsBeforeDroppingUnsavedEditsOnTabSwitch()
+    public async Task Shell_SwitchingWorkspacesKeepsSettingsEditsInTheirCategory()
     {
         using var shell = CreateShell();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Capture;
-        Assert.False(shell.Capture.HasUnsavedChanges);
 
         shell.Capture.BlacklistText = "私人银行网银";
         Assert.True(shell.Capture.HasUnsavedChanges);
 
-        // 第一次切换被拦下：页面不动，给出提示。
-        shell.SelectedSectionIndex = ShellSection.Timeline;
-        Assert.Equal(ShellSection.Capture, shell.SelectedSectionIndex);
-        Assert.True(shell.IsSectionSwitchWarningVisible);
-        Assert.Contains("未保存", shell.SectionSwitchWarning, StringComparison.Ordinal);
-
-        // 同一个目标再切一次才真正放弃修改。
-        shell.SelectedSectionIndex = ShellSection.Timeline;
-        Assert.Equal(ShellSection.Timeline, shell.SelectedSectionIndex);
-        Assert.False(shell.IsSectionSwitchWarningVisible);
+        // Settings are no longer a main-window page; switching workspaces must not discard edits
+        // stored in the settings category. The settings window owns the save/discard prompt.
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
+        Assert.True(shell.Capture.HasUnsavedChanges);
+        Assert.Contains(shell.SettingsWindow!.Categories, category => category.Key == SettingsCategory.Capture);
     }
 
     [Fact]
@@ -935,10 +924,10 @@ public sealed partial class DesktopViewModelTests
     public Task Reports_MarkdownBodyFillsReadingArea() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = new MainWindow { DataContext = shell, Width = 1600, Height = 900 };
+        var window = new MainWindow { DataContext = shell, Width = 1800, Height = 900 };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Reports;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().Any());
 
         var body = window.GetVisualDescendants().OfType<Markdown.Avalonia.MarkdownScrollViewer>().First();
@@ -948,19 +937,17 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public async Task Shell_ProgrammaticNavigationSkipsUnsavedGuard()
+    public async Task Shell_ProgrammaticNavigationStillWorksWithSettingsEditsPending()
     {
         using var shell = CreateShell();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Capture;
         shell.Capture.BlacklistText += Environment.NewLine + "测试关键字";
         Assert.True(shell.Capture.HasUnsavedChanges);
 
-        // 语音命令 / 深链走 ShowReports：意图已经明确，不能被守卫拦成"说了没反应"。
+        // 语音命令 / 深链走 ShowReports：意图已经明确，不应被设置窗口里的未保存状态拦住。
         shell.ShowReports();
 
-        Assert.Equal(ShellSection.Reports, shell.SelectedSectionIndex);
-        Assert.False(shell.IsSectionSwitchWarningVisible);
+        Assert.Equal((int)WorkspaceKind.Reports, shell.SelectedWorkspaceIndex);
     }
 
     [Fact]
@@ -970,7 +957,7 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Reports;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "更多报告操作"));
 

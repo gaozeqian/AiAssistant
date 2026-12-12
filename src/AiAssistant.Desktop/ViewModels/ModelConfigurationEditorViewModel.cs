@@ -92,6 +92,37 @@ public sealed class ModelConfigurationEditorViewModel : ObservableObject, IUnsav
     /// </summary>
     public bool HasUnsavedChanges => !string.Equals(Snapshot(), _savedSnapshot, StringComparison.Ordinal);
 
+    /// <summary>Restores every editable field to the last persisted configuration.</summary>
+    public void DiscardChanges()
+    {
+        if (_modelConfiguration is null)
+        {
+            return;
+        }
+
+        var view = _modelConfiguration.Current;
+        ChatBaseUrl = view.Chat.BaseUrl;
+        ChatModel = view.Chat.Model;
+        ChatTier = TierOptions.First(option => option.Value == view.Chat.Tier);
+        ChatThink = view.Chat.Think;
+        ChatThinkingLevel = ThinkingLevelOptions.FirstOrDefault(option =>
+                                 option.Value == (view.Chat.ThinkingLevel ?? "low"))
+                             ?? ThinkingLevelOptions[0];
+        ChatApiKey = string.Empty;
+        ClearChatApiKey = false;
+        EmbeddingEnabled = !string.IsNullOrWhiteSpace(view.Embedding.Model);
+        EmbeddingBaseUrl = view.Embedding.BaseUrl;
+        EmbeddingModel = view.Embedding.Model;
+        EmbeddingTier = TierOptions.First(option => option.Value == view.Embedding.Tier);
+        EmbeddingApiKey = string.Empty;
+        ClearEmbeddingApiKey = false;
+        UseChatEndpointForEmbedding = !EmbeddingEnabled || SameEndpoint(view.Chat, view.Embedding);
+        SelectedPreset = FindPreset(view.Chat.Tier, view.Chat.BaseUrl);
+        IsModelConfigured = view.IsConfigured;
+        _savedSnapshot = Snapshot();
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
     /// <summary>Any property change can affect the form, so the dirty flag is re-evaluated centrally.</summary>
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {

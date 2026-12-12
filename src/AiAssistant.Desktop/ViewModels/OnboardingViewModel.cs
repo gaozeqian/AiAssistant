@@ -268,7 +268,7 @@ public sealed class OnboardingViewModel : ObservableObject
         }
     }
 
-    public string RetentionSummary { get; } = "媒体默认保留 30 天，可在「数据与导出 → 保留与清理」中调整。";
+    public string RetentionSummary { get; } = "媒体默认保留 30 天，可在「设置 → 数据与存储 → 保留与清理」中调整。";
 
     public string CompletionSummary => ModelConfig.HasPendingRestart
         ? "模型已保存，完成时会重启应用以生效。采集已开始。"
@@ -343,7 +343,7 @@ public sealed class OnboardingViewModel : ObservableObject
             kind,
             kind == CapabilityKind.FileActivity ? CapabilityStatus.Unavailable : CapabilityStatus.PermissionRequired,
             kind == CapabilityKind.FileActivity ? "尚未配置白名单目录。" : "尚未读取到平台能力。",
-            kind == CapabilityKind.FileActivity ? "可在下一步或「隐私与控制」页添加目录。" : "请重新检查。");
+            kind == CapabilityKind.FileActivity ? "可在下一步或「设置 → 采集与隐私」中添加目录。" : "请重新检查。");
 
         var action = CapabilityActionResolver.Resolve(capability);
         var actionLabel = action is not null && CapabilityActionResolver.IsAvailable(action)

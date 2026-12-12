@@ -4,6 +4,8 @@ using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using AiAssistant.Desktop.Dialogs;
+using AiAssistant.Desktop.UiState;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using AiAssistant.Testing.Common;
@@ -91,34 +93,33 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task MainWindow_ExposesAccessibleTabNamesAndAccelerators() => RunInHeadlessSession(async () =>
+    public Task MainWindow_ExposesWorkspaceNavigationAndAccelerators() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TabItem>().Count() == 9);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ListBoxItem>().Count() == 4);
 
-        var tabs = window.GetVisualDescendants().OfType<TabItem>().ToArray();
-        Assert.Equal(9, tabs.Length);
+        var items = window.GetVisualDescendants().OfType<ListBoxItem>().ToArray();
+        Assert.Equal(4, items.Length);
         Assert.Equal(
-            new[] { "时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断", "会议" },
-            tabs.Select(tab => AutomationProperties.GetName(tab)).ToArray());
-        Assert.All(tabs, tab =>
-        {
-            var accelerator = AutomationProperties.GetAcceleratorKey(tab);
-            Assert.True(accelerator?.StartsWith("Ctrl+", StringComparison.Ordinal) == true, $"missing accelerator for {tab.Header}");
-        });
+            new[] { "时间线", "检索与问答", "日报与周报", "会议" },
+            items.Select(item => AutomationProperties.GetName(item)).ToArray());
+        Assert.Equal(
+            new[] { "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4" },
+            items.Select(item => AutomationProperties.GetAcceleratorKey(item)).ToArray());
 
-        var tabControl = window.GetVisualDescendants().OfType<TabControl>().Single();
-        Assert.Equal("主导航", AutomationProperties.GetName(tabControl));
+        var navigation = window.GetVisualDescendants().OfType<ListBox>()
+            .Single(list => AutomationProperties.GetName(list) == "主导航");
+        Assert.Equal(4, navigation.ItemCount);
         window.Close();
     });
 
     [Fact]
     public Task MainWindow_PrimaryControlsExposeAutomationNames() => RunInHeadlessSession(async () =>
     {
-        using var shell = CreateShell();
+        using var shell = CreateFullShell();
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
@@ -127,24 +128,26 @@ public sealed partial class DesktopViewModelTests
         Assert.Contains("搜索应用、标题或正文", Names(window));
         Assert.Contains("刷新时间线", Names(window));
 
-        shell.SelectedSectionIndex = ShellSection.Search;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
         await WaitUntilAsync(() => Names(window).Contains("基于证据提问"));
         Assert.Contains("检索关键词或问题", Names(window));
         Assert.Contains("检索证据", Names(window));
         Assert.Contains("基于证据提问", Names(window));
 
-        shell.SelectedSectionIndex = ShellSection.Voice;
-        await WaitUntilAsync(() => Names(window).Contains("记录命令音频"));
-        Assert.Contains("记录命令音频", Names(window));
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Voice);
+        await WaitUntilAsync(() => Names(settings).Contains("记录命令音频"));
+        Assert.Contains("记录命令音频", Names(settings));
+        settings.Close();
 
-        shell.SelectedSectionIndex = ShellSection.Diagnostics;
-        await WaitUntilAsync(() => Names(window).Contains("重新检查平台能力"));
-        Assert.Contains("重新检查平台能力", Names(window));
+        var diagnostics = CreateDiagnosticsWindow(shell);
+        await WaitUntilAsync(() => Names(diagnostics).Contains("重新检查平台能力"));
+        Assert.Contains("重新检查平台能力", Names(diagnostics));
+        diagnostics.Close();
         window.Close();
     });
 
     [Fact]
-    public Task Window_KeyboardShortcutsSwitchTabs() => RunInHeadlessSession(async () =>
+    public Task Window_KeyboardShortcutsSwitchWorkspaces() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
         var window = new MainWindow { DataContext = shell };
@@ -152,18 +155,18 @@ public sealed partial class DesktopViewModelTests
         await shell.InitializeAsync();
         window.Activate();
 
-        Assert.Equal(0, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         window.KeyPress(Key.D2, RawInputModifiers.Control, PhysicalKey.Digit2, "2");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == 1);
-        Assert.Equal(1, shell.SelectedSectionIndex);
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search);
+        Assert.Equal((int)WorkspaceKind.Search, shell.SelectedWorkspaceIndex);
 
-        window.KeyPress(Key.D7, RawInputModifiers.Control, PhysicalKey.Digit7, "7");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == 6);
-        Assert.Equal(6, shell.SelectedSectionIndex);
+        window.KeyPress(Key.D3, RawInputModifiers.Control, PhysicalKey.Digit3, "3");
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Reports);
+        Assert.Equal((int)WorkspaceKind.Reports, shell.SelectedWorkspaceIndex);
 
         window.KeyPress(Key.F, RawInputModifiers.Control, PhysicalKey.F, "f");
-        await WaitUntilAsync(() => shell.SelectedSectionIndex == 1);
-        Assert.Equal(1, shell.SelectedSectionIndex);
+        await WaitUntilAsync(() => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search);
+        Assert.Equal((int)WorkspaceKind.Search, shell.SelectedWorkspaceIndex);
         window.Close();
     });
 
@@ -195,20 +198,19 @@ public sealed partial class DesktopViewModelTests
 
 
     [Fact]
-    public Task Shell_SectionShortcutsSwitchTabsAndRejectOutOfRange() => RunInHeadlessSession(async () =>
+    public Task Shell_WorkspaceShortcutsSwitchAndRejectOutOfRange() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell(out _);
         await shell.InitializeAsync();
 
-        shell.SelectSectionCommand.Execute("4");
-        Assert.Equal(4, shell.SelectedSectionIndex);
+        shell.SelectWorkspaceCommand.Execute("2");
+        Assert.Equal((int)WorkspaceKind.Reports, shell.SelectedWorkspaceIndex);
 
-        // 设置页新增后，最后一个合法位置是「本地诊断」= 7。
-        shell.SelectSectionCommand.Execute("7");
-        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
+        shell.SelectWorkspaceCommand.Execute("0");
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
 
-        shell.SelectSectionCommand.Execute("9");
-        Assert.Equal(ShellSection.Diagnostics, shell.SelectedSectionIndex);
+        shell.SelectWorkspaceCommand.Execute("9");
+        Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
 
         await shell.RefreshCurrentCommand.ExecuteAsync(null);
     });
@@ -235,6 +237,39 @@ public sealed partial class DesktopViewModelTests
     });
 
     private static ShellViewModel CreateShell() => CreateShell(out _);
+
+    private static SettingsWindow CreateSettingsWindow(
+        ShellViewModel shell,
+        SettingsCategory category,
+        double width = 760,
+        double height = 640)
+    {
+        Assert.NotNull(shell.SettingsWindow);
+        shell.SettingsWindow.SelectCategory(category);
+        var window = new SettingsWindow
+        {
+            DataContext = shell.SettingsWindow,
+            Width = width,
+            Height = height
+        };
+        window.Show();
+        return window;
+    }
+
+    private static DiagnosticsWindow CreateDiagnosticsWindow(
+        ShellViewModel shell,
+        double width = 960,
+        double height = 720)
+    {
+        var window = new DiagnosticsWindow
+        {
+            DataContext = shell.Diagnostics,
+            Width = width,
+            Height = height
+        };
+        window.Show();
+        return window;
+    }
 
     private static ShellViewModel CreateShell(MeetingsViewModel? meetings) => CreateShell(out _, meetings);
 
@@ -265,6 +300,86 @@ public sealed partial class DesktopViewModelTests
             data: data,
             meetings: meetings);
     }
+
+    [Fact]
+    public Task MainWindow_RestoresWindowStateAndRememberedSection() => RunInHeadlessSession(async () =>
+    {
+        using var directory = new TempArtifactDirectory("window-state");
+        var store = new DesktopUiStateStore(directory.Path);
+        store.Save(new DesktopUiState(
+            new WindowPlacement(40, 50, 1000, 700),
+            LastSectionIndex: (int)WorkspaceKind.Reports));
+
+        using var shell = CreateShell();
+        var window = new MainWindow
+        {
+            DataContext = shell,
+            UiStateStore = store,
+            InitialUiState = store.Load()
+        };
+        window.Show();
+        await shell.InitializeAsync();
+
+        Assert.Equal(1000, window.Width);
+        Assert.Equal(700, window.Height);
+
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+        window.Close();
+
+        var saved = store.Load();
+        Assert.Equal((int)WorkspaceKind.Reports, saved.LastSectionIndex);
+        Assert.NotNull(saved.MainWindow);
+        Assert.Equal(1000, saved.MainWindow!.Width);
+        Assert.Equal(700, saved.MainWindow.Height);
+    });
+
+    [Fact]
+    public Task DialogWindow_FocusesTheSafeActionAndEscapeCancels() => RunInHeadlessSession(async () =>
+    {
+        var dialog = new DialogWindow
+        {
+            DataContext = new DialogConfirmRequest(
+                "退出时光",
+                "退出会停止采集与后台任务。确定要退出吗？",
+                ConfirmText: "退出",
+                CancelText: "取消",
+                Destructive: true,
+                DefaultConfirm: false)
+        };
+        dialog.Show();
+        await WaitUntilAsync(() => dialog.IsVisible);
+        Dispatcher.UIThread.RunJobs();
+
+        var cancel = dialog.FindControl<Button>("CancelButton");
+        Assert.NotNull(cancel);
+        Assert.Same(cancel, dialog.FocusManager?.GetFocusedElement());
+
+        dialog.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, "Escape");
+        await WaitUntilAsync(() => !dialog.IsVisible);
+    });
+
+    [Fact]
+    public Task DialogWindow_FocusesThePrimaryActionWhenItIsTheDefault() => RunInHeadlessSession(async () =>
+    {
+        var dialog = new DialogWindow
+        {
+            DataContext = new DialogConfirmRequest(
+                "保存设置",
+                "设置已保存，是否立即重启？",
+                ConfirmText: "立即重启",
+                CancelText: "稍后",
+                Destructive: false,
+                DefaultConfirm: true)
+        };
+        dialog.Show();
+        await WaitUntilAsync(() => dialog.IsVisible);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Same(
+            dialog.FindControl<Button>("ConfirmButton"),
+            dialog.FocusManager?.GetFocusedElement());
+        dialog.Close(false);
+    });
 
     // xunit.v3 下每次 StartNew + Dispose 会话会因 Dispatcher 停止等待而挂起；
     // 改为程序集级共享会话，生命周期由测试宿主进程统一回收。

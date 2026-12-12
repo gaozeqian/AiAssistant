@@ -63,7 +63,9 @@ internal sealed class UserPreferencesAdmin : IUserPreferencesAdmin, IDisposable
 
     public async Task SetThemeAsync(string? theme, CancellationToken ct = default)
     {
-        var normalized = theme is "light" or "dark" ? theme : null;
+        // "system" is an explicit choice: it must survive a restart even when AIASSISTANT_THEME is
+        // present, so the shell can tell "follow the OS" apart from "the user never chose".
+        var normalized = theme is "light" or "dark" or "system" ? theme : null;
         await UpdateAsync(data => data with { Theme = normalized }, ct);
     }
 

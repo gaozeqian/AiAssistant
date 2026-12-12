@@ -14,7 +14,7 @@
             Margin="32" Padding="{DynamicResource SpaceXl}"
             MaxWidth="980" MaxHeight="720"
             HorizontalAlignment="Center" VerticalAlignment="Center">
-      <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="{DynamicResource SpacingMd}">
+      <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="{DynamicResource SpacingMd}">
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel Spacing="{DynamicResource SpacingXs}">
             <TextBlock Text="开始使用时光" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" />
@@ -26,11 +26,19 @@
                   automation:AutomationProperties.Name="跳过首启设置" />
         </Grid>
 
-        <TextBlock Grid.Row="1" Text="{Binding StatusMessage}" Classes="liveStatus"
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="{DynamicResource SpacingLg}"
+                    automation:AutomationProperties.Name="首启步骤">
+          <TextBlock Text="1 权限" Classes="stepLabel" Classes.current="{Binding IsPermissionsStep}" />
+          <TextBlock Text="2 模型" Classes="stepLabel" Classes.current="{Binding IsModelStep}" />
+          <TextBlock Text="3 隐私" Classes="stepLabel" Classes.current="{Binding IsPrivacyStep}" />
+          <TextBlock Text="4 完成" Classes="stepLabel" Classes.current="{Binding IsDoneStep}" />
+        </StackPanel>
+
+        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Classes="liveStatus"
                    Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
                    IsVisible="{Binding HasStatus}" />
 
-        <ScrollViewer Grid.Row="2">
+        <ScrollViewer Grid.Row="3">
           <StackPanel Spacing="{DynamicResource SpacingMd}">
             <!-- 1. 权限 -->
             <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsPermissionsStep}">
@@ -68,7 +76,7 @@
 
             <!-- 2. 模型 -->
             <StackPanel Spacing="{DynamicResource SpacingSm}" IsVisible="{Binding IsModelStep}">
-              <TextBlock Text="安装包不带默认模型。可选一个本机运行时或填公网/内网端点；也可以稍后在设置页配置。"
+              <TextBlock Text="安装包不带默认模型。可选一个本机运行时或填公网/内网端点；也可以稍后在设置窗口的「模型与端点」中配置。"
                          TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
               <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
                       Padding="{DynamicResource SpaceMd}">
@@ -177,7 +185,7 @@
                   <TextBlock Text="{Binding CaptureScopeSummary}" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding BlacklistSummary}" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding RetentionSummary}" TextWrapping="Wrap" />
-                  <TextBlock Text="白名单目录、黑名单与暂停入口在「隐私与控制」页；完成后采集才开始。"
+                  <TextBlock Text="白名单目录、黑名单与暂停入口在「设置 → 采集与隐私」；完成后采集才开始。"
                              Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
@@ -223,7 +231,7 @@
           </StackPanel>
         </ScrollViewer>
 
-        <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto">
+        <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto">
           <Button Classes="secondary" Content="上一步" Command="{Binding BackCommand}"
                   IsVisible="{Binding CanGoBack}" />
           <Button Grid.Column="2" Classes="primary" Content="{Binding NextButtonText}" Command="{Binding NextCommand}"

@@ -256,6 +256,17 @@ public sealed class VoiceControlViewModel : ObservableObject, IUnsavedChangesSou
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
 
+    /// <summary>Restores the last persisted engine choice and Whisper path, dropping unsaved edits.</summary>
+    public void DiscardChanges()
+    {
+        SelectedAsrEngine = AsrEngineOptions.FirstOrDefault(option =>
+                             string.Equals(option.Value, _savedAsrEngineValue, StringComparison.OrdinalIgnoreCase))
+                         ?? AsrEngineOptions[0];
+        WhisperModelPath = _savedWhisperModelPath;
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+        VoiceSettingsStatusMessage = "已放弃未保存的修改";
+    }
+
     /// <summary>Loads the persisted command history; called by the shell once the window exists.</summary>
     public Task InitializeAsync() => InitializeCoreAsync();
 
@@ -518,7 +529,7 @@ public sealed class VoiceControlViewModel : ObservableObject, IUnsavedChangesSou
         string.IsNullOrWhiteSpace(WhisperModelPath) ? null : WhisperModelPath.Trim();
 
     private static string DescribeCommandAudio(bool enabled) => enabled
-        ? "命令音频已开启：唤醒后的命令音频会以 AES-GCM 加密保存，按「数据与导出 → 保留与清理」中的保留期自动擦除；可在下方记录中重听。"
+        ? "命令音频已开启：唤醒后的命令音频会以 AES-GCM 加密保存，按「设置 → 数据与存储 → 保留与清理」中的保留期自动擦除；可在下方记录中重听。"
         : "命令音频仅驻留内存，不落盘。";
 
     private async Task RefreshHistoryAsync()

@@ -32,6 +32,23 @@ public sealed class UserPreferencesAdminTests
     }
 
     [Fact]
+    public async Task SetThemeAsync_PersistsExplicitSystemChoice()
+    {
+        using var directory = new TempArtifactDirectory("preferences-theme-system");
+        var admin = CreateAdmin(directory, new UserPreferencesData(), out _, out _);
+
+        await admin.SetThemeAsync("system", CancellationToken.None);
+
+        Assert.Equal("system", admin.Current.Theme);
+        var reloaded = CreateAdmin(
+            directory,
+            new UserPreferencesStore(directory.Path).Load(),
+            out _,
+            out _);
+        Assert.Equal("system", reloaded.Current.Theme);
+    }
+
+    [Fact]
     public async Task ConcurrentSetters_DoNotLoseEachOthersChoices()
     {
         using var directory = new TempArtifactDirectory("preferences-admin");

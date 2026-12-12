@@ -27,13 +27,13 @@
   <h1>AiAssistant 标签页采集</h1>
   <p class="hint">
     只上报标签页标题与去掉查询串、锚点的 URL。不上报页面正文、截图或 Cookie。
-    需要先在 AiAssistant「本地诊断」中开启本地端点并复制令牌。
+    需要先在 AiAssistant「设置 → 本地 MCP」中开启本地端点并复制令牌。
   </p>
 
   <label><input type="checkbox" id="enabled" /> 启用标签页采集</label>
 
   <label for="token">访问令牌</label>
-  <input type="text" id="token" placeholder="在 AiAssistant「本地诊断 → 显示令牌」复制" autocomplete="off" spellcheck="false" />
+  <input type="text" id="token" placeholder="在 AiAssistant「设置 → 本地 MCP → 显示令牌」复制" autocomplete="off" spellcheck="false" />
 
   <label for="port">本地端口</label>
   <input type="number" id="port" min="1" max="65535" />

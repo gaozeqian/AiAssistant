@@ -26,6 +26,7 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
     private bool _isBusy;
     private double _progressPulseValue;
     private bool _disposed;
+    private bool _isAnswerExpanded = true;
     private EvidenceQaAnswer? _lastAnswer;
     private readonly ProgressPulseController _progressPulse;
 
@@ -44,6 +45,8 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
         SearchCommand = new AsyncRelayCommand(SearchAsync);
         AskCommand = new AsyncRelayCommand(AskAsync);
         ExportAnswerCommand = new AsyncRelayCommand(ExportAnswerAsync);
+        CopyAnswerCommand = new AsyncRelayCommand(CopyAnswerAsync, () => HasAnswer);
+        ToggleAnswerCommand = new RelayCommand(() => IsAnswerExpanded = !IsAnswerExpanded);
         // 空态跟着"有没有证据"走，而不是"有没有选中"。
         Evidence.CollectionChanged += (_, _) =>
         {
@@ -65,6 +68,13 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
     public IAsyncRelayCommand AskCommand { get; }
 
     public IAsyncRelayCommand ExportAnswerCommand { get; }
+
+    public IAsyncRelayCommand CopyAnswerCommand { get; }
+
+    public IRelayCommand ToggleAnswerCommand { get; }
+
+    /// <summary>Clipboard sink wired by the shell; null keeps copy unavailable instead of throwing.</summary>
+    public Func<string, Task>? ClipboardWriter { get; set; }
 
     public event EventHandler<EvidenceNavigationRequest>? NavigationRequested;
 
@@ -91,6 +101,20 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
         get => _answer;
         private set => SetProperty(ref _answer, value);
     }
+
+    public bool IsAnswerExpanded
+    {
+        get => _isAnswerExpanded;
+        set
+        {
+            if (SetProperty(ref _isAnswerExpanded, value))
+            {
+                OnPropertyChanged(nameof(AnswerToggleText));
+            }
+        }
+    }
+
+    public string AnswerToggleText => IsAnswerExpanded ? "收起回答" : "展开回答";
 
     public string AnswerMeta
     {
@@ -198,6 +222,7 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
                 CultureInfo.InvariantCulture,
                 $"模型 {answer.ModelId} · 引用 {(answer.CitedEvidenceIds.Count == 0 ? "无" : string.Join(",", answer.CitedEvidenceIds))} · {(answer.Degraded ? $"降级：{answer.DegradedReason}" : "证据充分")}");
             OnPropertyChanged(nameof(HasAnswer));
+            CopyAnswerCommand.NotifyCanExecuteChanged();
             Evidence.Clear();
             foreach (var item in answer.Evidence)
             {
@@ -208,6 +233,33 @@ public sealed class SearchViewModel : ObservableObject, IDisposable
                 ? "答案已附证据，点击证据可跳转到时间线。"
                 : "没有可用证据，已明确降级而不是生成推测性回答。";
         });
+    }
+
+    private async Task CopyAnswerAsync()
+    {
+        if (_lastAnswer is null)
+        {
+            return;
+        }
+
+        if (ClipboardWriter is null)
+        {
+            StatusMessage = "当前环境无法访问剪贴板；请改用「导出问答」。";
+            return;
+        }
+
+        try
+        {
+            await ClipboardWriter(_lastAnswer.Answer);
+            StatusMessage = "回答已复制到剪贴板。";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            AiAssistant.Application.Diagnostics.SuppressedExceptionLog.Trace(
+                "Desktop.SearchViewModel.CopyAnswer",
+                ex);
+            StatusMessage = "复制失败；请改用「导出问答」。";
+        }
     }
 
     private async Task ExportAnswerAsync()

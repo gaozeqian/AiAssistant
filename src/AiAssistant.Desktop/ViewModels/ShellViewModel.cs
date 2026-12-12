@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Globalization;
 using AiAssistant.Application.Ports;
+using AiAssistant.Desktop.Dialogs;
+using AiAssistant.Desktop.Services;
 using Avalonia;
 using Avalonia.Platform;
 using Avalonia.Styling;
@@ -15,18 +17,14 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     private readonly IUserPreferencesAdmin? _preferences;
     // 必须写全 Avalonia.Application：本文件同时 using AiAssistant.Application.Ports，短名会被解析成那个命名空间。
     private readonly IPlatformSettings? _platformSettings = Avalonia.Application.Current?.PlatformSettings;
-    private int _selectedSectionIndex;
+    private int _selectedWorkspaceIndex;
     private string _captureStatus = "本机加密存储";
     private readonly VoiceNavigationHub? _voiceNavigation;
-    private bool _exitArmed;
+    private readonly ShellNavigationHub _navigationHub;
     private bool _trayNoticeVisible;
     private bool _isShortcutHelpVisible;
     private bool _isOnboardingVisible;
-    private bool _suppressSectionGuard;
-    private string _sectionSwitchWarning = string.Empty;
-    private int _pendingSectionIndex = -1;
-    private CancellationTokenSource? _sectionArmCts;
-    private CancellationTokenSource? _exitArmCts;
+    private bool _sidebarCollapsed;
 
     public ShellViewModel(
         TimelineViewModel timeline,
@@ -40,7 +38,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         IUserPreferencesAdmin? preferences = null,
         OnboardingViewModel? onboarding = null,
         MeetingsViewModel? meetings = null,
-        SettingsViewModel? settings = null)
+        SettingsViewModel? settings = null,
+        ShellNavigationHub? navigationHub = null,
+        string? dataDirectory = null)
     {
         _preferences = preferences;
         Onboarding = onboarding;
@@ -53,14 +53,37 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Search = search;
         Data = data;
         Meetings = meetings;
+        GeneralSettings = new GeneralSettingsViewModel(
+            _preferences,
+            dataDirectory,
+            ApplyThemeChoice,
+            () => IsShortcutHelpVisible = true,
+            () => _ = OpenOnboardingAsync());
+        SettingsWindow = new SettingsWindowViewModel(Settings, Capture, Voice, Data, Reports, GeneralSettings);
         _voiceNavigation = voiceNavigation;
+        _navigationHub = navigationHub ?? new ShellNavigationHub();
+        // Workspace view models created by tests or alternate hosts may not have received the hub
+        // in their constructors; the shell is the single owner and pushes the same instance to all.
+        Timeline.Navigation = _navigationHub;
+        Reports.Navigation = _navigationHub;
+        if (Meetings is not null)
+        {
+            Meetings.Navigation = _navigationHub;
+        }
+        Diagnostics.Navigation = _navigationHub;
         // 窗口级快捷键与深链按钮在覆盖整个窗口的层打开时不可用：Ctrl+数字 / Ctrl+F / F5 不应作用于
         // 遮罩背后的页面，首启向导期间也不应再叠一层快捷键帮助。F1 与 Esc 仍用于关闭已打开的帮助。
-        SelectSectionCommand = new RelayCommand<string>(SelectSection, _ => !IsWindowModalOpen);
+        SelectWorkspaceCommand = new RelayCommand<string>(SelectWorkspace, _ => !IsWindowModalOpen);
         ShowSearchCommand = new RelayCommand(ShowSearch, () => !IsWindowModalOpen);
         RefreshCurrentCommand = new AsyncRelayCommand(RefreshCurrentAsync, () => !IsWindowModalOpen);
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
-        RequestExitCommand = new RelayCommand(RequestExit);
+        RequestQuitCommand = new AsyncRelayCommand(RequestQuitAsync);
+        OpenSettingsCommand = new RelayCommand(() => ShowSettings(LastSettingsCategory));
+        OpenModelSettingsCommand = new RelayCommand(() => ShowSettings(SettingsCategory.Model));
+        OpenDiagnosticsCommand = new RelayCommand(ShowDiagnostics);
+        OpenAboutCommand = new RelayCommand(() => AboutRequested?.Invoke());
+        HideWindowCommand = new RelayCommand(() => HideRequested?.Invoke());
+        ToggleSidebarCommand = new RelayCommand(() => IsSidebarCollapsed = !IsSidebarCollapsed);
         DismissTrayNoticeCommand = new RelayCommand(DismissTrayNotice);
         OpenOnboardingCommand = new AsyncRelayCommand(OpenOnboardingAsync, () => Onboarding is not null);
         ToggleShortcutHelpCommand = new RelayCommand(
@@ -71,12 +94,17 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         // 用户确认过一次后才回到托盘常驻启动，避免首次运行看起来"什么都没发生"。
         _trayNoticeVisible = IsFirstRun;
 
+        _navigationHub.WorkspaceRequested += OnWorkspaceRequested;
+        _navigationHub.SettingsRequested += OnSettingsRequested;
+        _navigationHub.DiagnosticsRequested += OnDiagnosticsRequested;
+        _navigationHub.ShortcutsRequested += OnShortcutsRequested;
+        _navigationHub.QuitRequested += OnQuitRequested;
+
         if (_platformSettings is not null)
         {
             _platformSettings.ColorValuesChanged += OnPlatformColorValuesChanged;
         }
         Capture.StateChanged += OnCaptureStateChanged;
-        Capture.RestartRequested += OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged += OnReportJobsChanged;
         Reports.InsightNavigationRequested += OnInsightNavigationRequested;
         Reports.EvidenceNavigationRequested += OnEvidenceNavigationRequested;
@@ -90,6 +118,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
 
         Settings.OnboardingRequested += OnOnboardingRequested;
+        Timeline.SetModelSetupState(NeedsModelSetup);
         CaptureStatus = Capture.CaptureStateText;
         if (_voiceNavigation is not null)
         {
@@ -108,20 +137,15 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
             Meetings.EvidenceNavigationRequested += OnEvidenceNavigationRequested;
         }
 
-        Settings.ModelConfig.RestartRequested += OnRestartRequested;
         Settings.ModelConfig.PropertyChanged += OnModelConfigPropertyChanged;
         Diagnostics.PropertyChanged += OnDiagnosticsPropertyChanged;
         Diagnostics.VoicePageRequested += OnVoicePageRequested;
-        // Both restart-bound settings (voice engine, local MCP port) use the same flow as the model
-        // configuration: save, then relaunch so the change is actually in effect.
-        Settings.RestartRequested += OnRestartBoundSettingSaved;
-        if (Voice is not null)
-        {
-            Voice.RestartRequested += OnRestartBoundSettingSaved;
-        }
-
+        // Restart-bound settings now go through the settings window's save/discard prompt instead
+        // of relaunching the process on save.
+        SettingsWindow.RestartRequested += OnRestartRequested;
         if (Data is not null)
         {
+            // Restore is explicit in the data page; restart only after the user confirms.
             Data.RestartRequested += OnDataRestartRequested;
         }
     }
@@ -138,9 +162,17 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     public SettingsViewModel Settings { get; }
 
+    /// <summary>The independent settings window's view model, always constructed by the shell.</summary>
+    public SettingsWindowViewModel SettingsWindow { get; }
+
+    /// <summary>Immediate general settings: theme, startup and data directory.</summary>
+    public GeneralSettingsViewModel GeneralSettings { get; }
+
     public ReportsViewModel Reports { get; }
 
     public VoiceControlViewModel? Voice { get; }
+
+    public bool HasVoice => Voice is not null;
 
     public SearchViewModel? Search { get; }
 
@@ -151,6 +183,59 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public OnboardingViewModel? Onboarding { get; }
 
     public bool HasOnboarding => Onboarding is not null;
+
+    /// <summary>Raised when the settings window should be shown or activated.</summary>
+    public event Action<SettingsCategory>? SettingsRequested;
+
+    /// <summary>Raised when the diagnostics window should be shown or activated.</summary>
+    public event Action? DiagnosticsRequested;
+
+    /// <summary>Raised by Ctrl+W / menu so the window can hide without stopping capture.</summary>
+    public event Action? HideRequested;
+
+    public int SelectedWorkspaceIndex
+    {
+        get => _selectedWorkspaceIndex;
+        set
+        {
+            var clamped = Math.Clamp(value, 0, 3);
+            if (clamped == _selectedWorkspaceIndex)
+            {
+                return;
+            }
+
+            _selectedWorkspaceIndex = clamped;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedWorkspaceKind));
+            OnPropertyChanged(nameof(CurrentWorkspace));
+        }
+    }
+
+    public WorkspaceKind SelectedWorkspaceKind => (WorkspaceKind)_selectedWorkspaceIndex;
+
+    /// <summary>The DataContext for the content host; DataTemplates in MainWindow pick the view.</summary>
+    public object CurrentWorkspace => SelectedWorkspaceKind switch
+    {
+        WorkspaceKind.Search when Search is not null => Search,
+        WorkspaceKind.Reports => Reports,
+        WorkspaceKind.Meetings when Meetings is not null => Meetings,
+        _ => Timeline,
+    };
+
+    public bool IsSidebarCollapsed
+    {
+        get => _sidebarCollapsed;
+        set
+        {
+            if (SetProperty(ref _sidebarCollapsed, value))
+            {
+                OnPropertyChanged(nameof(SidebarWidth));
+            }
+        }
+    }
+
+    /// <summary>232 expanded / 64 collapsed; MainWindow binds the sidebar Border.Width to this.</summary>
+    public double SidebarWidth => IsSidebarCollapsed ? DesignTokens.Space.SidebarCollapsed : DesignTokens.Space.Sidebar;
 
     public bool IsOnboardingVisible
     {
@@ -180,7 +265,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     public IAsyncRelayCommand OpenOnboardingCommand { get; }
 
-    public IRelayCommand<string> SelectSectionCommand { get; }
+    public IRelayCommand<string> SelectWorkspaceCommand { get; }
 
     public IRelayCommand ShowSearchCommand { get; }
 
@@ -188,7 +273,47 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     public IRelayCommand ToggleThemeCommand { get; }
 
-    public IRelayCommand RequestExitCommand { get; }
+    public IRelayCommand OpenSettingsCommand { get; }
+
+    /// <summary>Status-bar model warning opens the settings window on the model category.</summary>
+    public IRelayCommand OpenModelSettingsCommand { get; }
+
+    public IRelayCommand OpenDiagnosticsCommand { get; }
+
+    public IRelayCommand OpenAboutCommand { get; }
+
+    /// <summary>Raised when the user asks for the about box; ShellApp owns the window.</summary>
+    public event Action? AboutRequested;
+
+    /// <summary>Last category chosen; menu/tray reopen there, explicit deep links still override.</summary>
+    public SettingsCategory LastSettingsCategory { get; set; } = SettingsCategory.General;
+
+    public IRelayCommand HideWindowCommand { get; }
+
+    public IRelayCommand ToggleSidebarCommand { get; }
+
+    /// <summary>
+    /// Explicit quit. Asks the attached <see cref="IDialogService"/> to confirm because quitting
+    /// stops capture; without a dialog service (headless tests) it stays in the app.
+    /// </summary>
+    public IAsyncRelayCommand RequestQuitCommand { get; }
+
+    private IDialogService? _dialogService;
+
+    /// <summary>Attached by <c>ShellApp</c> once the main window exists; tests may inject a fake.</summary>
+    public IDialogService? DialogService
+    {
+        get => _dialogService;
+        set
+        {
+            _dialogService = value;
+            Timeline.DialogService = value;
+            if (Data is not null)
+            {
+                Data.DialogService = value;
+            }
+        }
+    }
 
     /// <summary>Dismisses the first-run "closing hides to tray" notice and remembers the choice.</summary>
     public IRelayCommand DismissTrayNoticeCommand { get; }
@@ -218,7 +343,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// <summary>Commands whose availability depends on <see cref="IsWindowModalOpen"/> re-evaluate here.</summary>
     private void NotifyShortcutCommands()
     {
-        SelectSectionCommand.NotifyCanExecuteChanged();
+        SelectWorkspaceCommand.NotifyCanExecuteChanged();
         ShowSearchCommand.NotifyCanExecuteChanged();
         RefreshCurrentCommand.NotifyCanExecuteChanged();
         ToggleShortcutHelpCommand.NotifyCanExecuteChanged();
@@ -261,11 +386,34 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     /// <summary>Product version in the header so users and support can identify the build.</summary>
     public string VersionText { get; } = AppVersion.Display;
 
+    /// <summary>macOS uses the native application menu instead of the in-window ☰ button.</summary>
+    public bool ShowsAppMenuButton { get; } = !OperatingSystem.IsMacOS();
+
     private void ToggleTheme()
     {
-        ThemeVariant = ThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
-        PersistTheme(ThemeVariant);
+        var next = ThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
+        ThemeVariant = next;
+        PersistTheme(next);
+        GeneralSettings.SyncTheme(next == ThemeVariant.Dark ? ThemeChoice.Dark : ThemeChoice.Light);
     }
+
+    /// <summary>Applies an explicit system/light/dark choice from the settings window.</summary>
+    private void ApplyThemeChoice(ThemeChoice choice)
+    {
+        var preference = ThemeService.ToPreference(choice);
+        ThemeVariant = ThemeService.Resolve(
+            preference,
+            environment: null,
+            OsThemeVariant(),
+            ShellTheme.IsHighContrast(_platformSettings));
+        _ = PersistThemeAsync(preference);
+        GeneralSettings.SyncTheme(choice);
+    }
+
+    private ThemeVariant OsThemeVariant() =>
+        _platformSettings?.GetColorValues().ThemeVariant == PlatformThemeVariant.Dark
+            ? ThemeVariant.Dark
+            : ThemeVariant.Light;
 
     private void PersistTheme(ThemeVariant variant)
     {
@@ -279,9 +427,15 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private async Task PersistThemeAsync(string theme)
     {
+        var preferences = _preferences;
+        if (preferences is null)
+        {
+            return;
+        }
+
         try
         {
-            await _preferences!.SetThemeAsync(theme, CancellationToken.None);
+            await preferences.SetThemeAsync(theme, CancellationToken.None);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -290,99 +444,6 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
                 "Desktop.ShellViewModel.PersistThemeAsync",
                 ex);
         }
-    }
-
-    public int SelectedSectionIndex
-    {
-        get => _selectedSectionIndex;
-        set
-        {
-            if (value == _selectedSectionIndex)
-            {
-                return;
-            }
-
-            // 离开一个"显式保存"的页面时先拦一次：整段白名单、保留期或模型表单不该被一次切页静默丢弃。
-            // 与「退出」按钮同一种语义——同一个目标再切一次才真正放弃。
-            // 程序化跳转（语音命令、"定位到时间线"、按钮深链）不走这道闸：用户已经用另一种方式
-            // 表达了意图，再拦一次只会让"说打开日报却没反应"。
-            if (!_suppressSectionGuard &&
-                UnsavedSourceFor(_selectedSectionIndex)?.HasUnsavedChanges is true &&
-                _pendingSectionIndex != value)
-            {
-                // 拦截后控件与视图模型会对不上，由 MainWindow 负责把标签栏拉回当前页。
-                ArmSectionSwitch(value);
-                return;
-            }
-
-            CancelSectionSwitch();
-            SetProperty(ref _selectedSectionIndex, value);
-        }
-    }
-
-    /// <summary>Shown above the tab strip when leaving a page would drop unsaved edits.</summary>
-    public string SectionSwitchWarning
-    {
-        get => _sectionSwitchWarning;
-        private set
-        {
-            if (SetProperty(ref _sectionSwitchWarning, value))
-            {
-                OnPropertyChanged(nameof(IsSectionSwitchWarningVisible));
-            }
-        }
-    }
-
-    public bool IsSectionSwitchWarningVisible => _sectionSwitchWarning.Length > 0;
-
-    private static readonly string[] SectionNames =
-        ["时间线", "检索与问答", "日报/周报", "隐私与控制", "语音", "数据与导出", "设置", "本地诊断", "会议"];
-
-    private IUnsavedChangesSource? UnsavedSourceFor(int section) => section switch
-    {
-        ShellSection.Capture => Capture,
-        ShellSection.Voice => Voice,
-        ShellSection.Data => Data,
-        ShellSection.Settings => Settings,
-        _ => null
-    };
-
-    private void ArmSectionSwitch(int target)
-    {
-        _pendingSectionIndex = target;
-        SectionSwitchWarning =
-            $"「{SectionNames[_selectedSectionIndex]}」有未保存的修改。请先保存；若确定放弃，再切换一次即可丢弃这些修改。";
-
-        _sectionArmCts?.Cancel();
-        _sectionArmCts?.Dispose();
-        _sectionArmCts = new CancellationTokenSource();
-        _ = ResetSectionArmAsync(_sectionArmCts.Token);
-    }
-
-    private async Task ResetSectionArmAsync(CancellationToken ct)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(5), ct);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-
-        if (!ct.IsCancellationRequested)
-        {
-            Dispatcher.UIThread.Post(CancelSectionSwitch);
-        }
-    }
-
-    private void CancelSectionSwitch()
-    {
-        _pendingSectionIndex = -1;
-        _sectionArmCts?.Cancel();
-        _sectionArmCts?.Dispose();
-        _sectionArmCts = null;
-        SectionSwitchWarning = string.Empty;
     }
 
     public string CaptureStatus
@@ -503,66 +564,44 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     public bool IsExitRequested { get; set; }
 
-    /// <summary>True while the exit button waits for the second, confirming click.</summary>
-    public bool IsExitArmed => _exitArmed;
-
-    /// <summary>Header button label; changes to 「确认退出」 while armed.</summary>
-    public string ExitButtonText => _exitArmed ? "确认退出" : "退出";
-
     /// <summary>
-    /// Explicit exit affordance; closing the window only hides it. Exiting stops capture, so the
-    /// first click only arms the button — a second click within five seconds confirms. The control's
-    /// AutomationProperties.Name stays 「退出应用」 so headless assertions and screen readers keep working.
+    /// Quit is a destructive action: it stops capture and background jobs. The confirmation belongs
+    /// in a modal dialog, not in a second click on the same button; without a dialog service the app
+    /// stays running so a mis-wired host cannot close it silently.
     /// </summary>
-    public void RequestExit()
+    public async Task RequestQuitAsync()
     {
-        if (!_exitArmed)
+        if (IsExitRequested)
         {
-            _exitArmed = true;
-            OnPropertyChanged(nameof(IsExitArmed));
-            OnPropertyChanged(nameof(ExitButtonText));
-            _exitArmCts?.Cancel();
-            _exitArmCts?.Dispose();
-            _exitArmCts = new CancellationTokenSource();
-            _ = ResetExitArmAsync(_exitArmCts.Token);
             return;
         }
 
-        CancelExitArm();
+        var dialogs = DialogService;
+        if (dialogs is null)
+        {
+            return;
+        }
+
+        var message = SettingsWindow.HasUnsavedChanges
+            ? "退出会停止采集与后台任务，并丢弃设置窗口中未保存的修改。确定要退出吗？"
+            : "退出会停止采集与后台任务。确定要退出吗？";
+        var confirmed = await dialogs.ConfirmAsync(
+            new DialogConfirmRequest(
+                Title: "退出时光",
+                Message: message,
+                ConfirmText: "退出",
+                CancelText: "取消",
+                Destructive: true,
+                DefaultConfirm: false),
+            CancellationToken.None);
+
+        if (!confirmed)
+        {
+            return;
+        }
+
         IsExitRequested = true;
         ExitRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    private async Task ResetExitArmAsync(CancellationToken ct)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(5), ct);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-
-        if (!ct.IsCancellationRequested)
-        {
-            Dispatcher.UIThread.Post(CancelExitArm);
-        }
-    }
-
-    private void CancelExitArm()
-    {
-        _exitArmCts?.Cancel();
-        _exitArmCts?.Dispose();
-        _exitArmCts = null;
-        if (!_exitArmed)
-        {
-            return;
-        }
-
-        _exitArmed = false;
-        OnPropertyChanged(nameof(IsExitArmed));
-        OnPropertyChanged(nameof(ExitButtonText));
     }
 
     public async Task InitializeAsync()
@@ -582,60 +621,53 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void ShowTimeline() => NavigateTo(ShellSection.Timeline);
+    public void ShowTimeline() => SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
 
     public void ShowSearch()
     {
-        NavigateTo(ShellSection.Search);
+        SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
         // Ctrl+F 只切页、不聚焦输入框的话，用户还得再点一下才能打字。
         SearchFocusRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    public void ShowVoice() => NavigateTo(ShellSection.Voice);
+    public void ShowReports() => SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
 
-    public void ShowDiagnostics() => NavigateTo(ShellSection.Diagnostics);
+    public void ShowMeetings() => SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
 
-    public void ShowReports() => NavigateTo(ShellSection.Reports);
+    /// <summary>Voice is configuration now, not a workspace; open the settings window on that category.</summary>
+    public void ShowVoice() => ShowSettings(SettingsCategory.Voice);
 
-    /// <summary>
-    /// Jumps to a section on the user's behalf (voice command, deep link, button). Skips the
-    /// unsaved-changes gate: the intent is already explicit, and blocking it would look like a dead
-    /// command. The edits stay in the view model, so returning to the page still shows them.
-    /// </summary>
-    private void NavigateTo(int section)
+    /// <summary>Diagnostics is an independent window owned by <c>ShellApp</c>.</summary>
+    public void ShowDiagnostics() => DiagnosticsRequested?.Invoke();
+
+    /// <summary>Opens/activates the settings window and selects the requested category.</summary>
+    public void ShowSettings(SettingsCategory category)
     {
-        _suppressSectionGuard = true;
-        try
-        {
-            SelectedSectionIndex = section;
-        }
-        finally
-        {
-            _suppressSectionGuard = false;
-        }
+        LastSettingsCategory = category;
+        SettingsWindow.SelectCategory(category);
+        SettingsRequested?.Invoke(category);
     }
 
-    private void SelectSection(string? value)
+    private void SelectWorkspace(string? value)
     {
-        var lastSection = Meetings is null ? ShellSection.Diagnostics : ShellSection.Meetings;
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) &&
-            index >= ShellSection.Timeline && index <= lastSection)
+            index is >= (int)WorkspaceKind.Timeline and <= (int)WorkspaceKind.Meetings)
         {
-            SelectedSectionIndex = index;
+            SelectedWorkspaceIndex = index;
         }
     }
 
     private async Task RefreshCurrentAsync()
     {
-        switch (SelectedSectionIndex)
+        switch (SelectedWorkspaceKind)
         {
-            case ShellSection.Diagnostics:
-                await Diagnostics.RefreshCommand.ExecuteAsync(null);
+            case WorkspaceKind.Search when Search?.SearchCommand.CanExecute(null) == true:
+                await Search.SearchCommand.ExecuteAsync(null);
                 break;
-            case ShellSection.Reports:
+            case WorkspaceKind.Reports:
                 await Reports.RefreshCommand.ExecuteAsync(null);
                 break;
-            case ShellSection.Meetings when Meetings is not null:
+            case WorkspaceKind.Meetings when Meetings is not null:
                 await Meetings.RefreshCommand.ExecuteAsync(null);
                 break;
             default:
@@ -647,17 +679,15 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         Capture.StateChanged -= OnCaptureStateChanged;
-        Capture.RestartRequested -= OnRestartBoundSettingSaved;
         Reports.ReportJobsChanged -= OnReportJobsChanged;
         Reports.InsightNavigationRequested -= OnInsightNavigationRequested;
         Reports.EvidenceNavigationRequested -= OnEvidenceNavigationRequested;
         Timeline.ReportRefreshRequested -= OnTimelineReportRefreshRequested;
-        _exitArmCts?.Cancel();
-        _exitArmCts?.Dispose();
-        _exitArmCts = null;
-        _sectionArmCts?.Cancel();
-        _sectionArmCts?.Dispose();
-        _sectionArmCts = null;
+        _navigationHub.WorkspaceRequested -= OnWorkspaceRequested;
+        _navigationHub.SettingsRequested -= OnSettingsRequested;
+        _navigationHub.DiagnosticsRequested -= OnDiagnosticsRequested;
+        _navigationHub.ShortcutsRequested -= OnShortcutsRequested;
+        _navigationHub.QuitRequested -= OnQuitRequested;
         if (_voiceNavigation is not null)
         {
             _voiceNavigation.TimelineRequested -= OnTimelineRequested;
@@ -683,6 +713,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
 
         Settings.ModelConfig.PropertyChanged -= OnModelConfigPropertyChanged;
+        SettingsWindow.RestartRequested -= OnRestartRequested;
         Settings.RestartRequested -= OnRestartBoundSettingSaved;
         Settings.OnboardingRequested -= OnOnboardingRequested;
         Diagnostics.PropertyChanged -= OnDiagnosticsPropertyChanged;
@@ -696,6 +727,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         {
             Data.RestartRequested -= OnDataRestartRequested;
         }
+
 
         if (Onboarding is not null)
         {
@@ -725,12 +757,11 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void OnInsightNavigationRequested(object? sender, InsightTimelineRequest request)
     {
-        NavigateTo(ShellSection.Timeline);
+        ShowTimeline();
         _ = Timeline.NavigateToDateAsync(request.Date, request.AppName, request.Source);
     }
 
-    private void OnTimelineReportRefreshRequested(object? sender, EventArgs e) =>
-        NavigateTo(ShellSection.Reports);
+    private void OnTimelineReportRefreshRequested(object? sender, EventArgs e) => ShowReports();
 
     private async Task OpenOnboardingAsync()
     {
@@ -755,7 +786,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         IsOnboardingVisible = false;
         if (e.OpenReports)
         {
-            NavigateTo(ShellSection.Reports);
+            ShowReports();
         }
     }
 
@@ -776,6 +807,9 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(NeedsModelSetup));
             OnPropertyChanged(nameof(IsModelConfigured));
+            // Workspace views own their empty states now; push the shared model readiness instead of
+            // making them reach back into the shell through a parent-DataContext cast.
+            Timeline.SetModelSetupState(NeedsModelSetup);
         }
 
         OnPropertyChanged(nameof(DataBoundaryStatus));
@@ -786,11 +820,24 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
 
     private void OnReportsRequested(object? sender, EventArgs e) => RunOnUiThread(ShowReports);
 
-    private void OnVoicePageRequested(object? sender, EventArgs e) => RunOnUiThread(ShowVoice);
+    private void OnVoicePageRequested(object? sender, EventArgs e) =>
+        RunOnUiThread(() => ShowSettings(SettingsCategory.Voice));
+
+    private void OnWorkspaceRequested(WorkspaceKind kind) =>
+        RunOnUiThread(() => SelectedWorkspaceIndex = (int)kind);
+
+    private void OnSettingsRequested(SettingsCategory category) =>
+        RunOnUiThread(() => ShowSettings(category));
+
+    private void OnDiagnosticsRequested() => RunOnUiThread(ShowDiagnostics);
+
+    private void OnShortcutsRequested() => RunOnUiThread(() => IsShortcutHelpVisible = true);
+
+    private void OnQuitRequested() => RunOnUiThread(() => _ = RequestQuitAsync());
 
     private void OnEvidenceNavigationRequested(object? sender, EvidenceNavigationRequest request)
     {
-        NavigateTo(ShellSection.Timeline);
+        ShowTimeline();
         _ = NavigateTimelineAsync(request);
     }
 
@@ -823,11 +870,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void OnExitRequested(object? sender, EventArgs e) => RunOnUiThread(() =>
-    {
-        IsExitRequested = true;
-        ExitRequested?.Invoke(this, EventArgs.Empty);
-    });
+    private void OnExitRequested(object? sender, EventArgs e) =>
+        RunOnUiThread(() => _ = RequestQuitAsync());
 
     private void OnRestartRequested() => RestartRequested?.Invoke();
 

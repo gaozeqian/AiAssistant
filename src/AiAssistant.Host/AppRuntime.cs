@@ -6,6 +6,7 @@ using AiAssistant.Capture;
 using AiAssistant.Core.Configuration;
 using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
+using AiAssistant.Desktop.Services;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Export;
 using AiAssistant.LocalApi;
@@ -83,6 +84,9 @@ public sealed class AppRuntime : IAsyncDisposable
 
     /// <summary>Socket the running GUI listens on so a second launch can show its hidden window.</summary>
     public string InstanceSocketPath => Path.Combine(_dataDirectory, "instance.sock");
+
+    /// <summary>Root for preference/sidecar files that the desktop host owns (e.g. ui-state.json).</summary>
+    public string DataDirectory => _dataDirectory;
 
     public LinuxDisplayBackendState? LinuxBackendState { get; private set; }
 
@@ -817,6 +821,7 @@ public sealed class AppRuntime : IAsyncDisposable
     public ShellViewModel CreateShellViewModel()
     {
         var preferences = _services.GetRequiredService<IUserPreferencesAdmin>();
+        var navigation = new ShellNavigationHub();
         var captureControl = _services.GetRequiredService<CaptureControlUseCase>();
         var capture = new CaptureControlViewModel(
             captureControl,
@@ -839,7 +844,8 @@ public sealed class AppRuntime : IAsyncDisposable
             Path.Combine(_dataDirectory, "reports"),
             Services.Clock,
             CreateRuntimeDiagnosticsSummary(),
-            _services.GetService<IRuntimeResourceProbe>());
+            _services.GetService<IRuntimeResourceProbe>(),
+            navigation);
         var onboarding = new OnboardingViewModel(
             preferences,
             _services.GetService<ICapabilityProvider>(),
@@ -847,12 +853,29 @@ public sealed class AppRuntime : IAsyncDisposable
             settings.ModelConfig,
             StartCaptureAsync,
             _services.GetService<ILocalModelAdvisor>());
+        var voice = new VoiceControlViewModel(
+            _services.GetRequiredService<IVoiceSession>(),
+            _services.GetRequiredService<IVoiceCommandLog>(),
+            _services.GetRequiredService<ICommandAudioPlayer>(),
+            preferences,
+            Services.Clock);
+        var data = new DataManagementViewModel(
+            _services.GetRequiredService<IDataDeletionService>(),
+            Services.Clock,
+            _services.GetRequiredService<IDatabaseMaintenanceService>(),
+            _services.GetRequiredService<IRetentionService>(),
+            _services.GetRequiredService<RetentionSettingsUseCase>());
+        var meetings = new MeetingsViewModel(
+            _services.GetRequiredService<IMeetingReviewService>(),
+            Services.Clock,
+            navigation);
         return new ShellViewModel(
             new TimelineViewModel(
                 _services.GetRequiredService<TimelineUseCase>(),
                 preferences,
                 captureControl,
-                _services.GetRequiredService<ProjectCorrectionUseCase>()),
+                _services.GetRequiredService<ProjectCorrectionUseCase>(),
+                navigation),
             capture,
             diagnostics,
             new ReportsViewModel(
@@ -864,30 +887,21 @@ public sealed class AppRuntime : IAsyncDisposable
                 _services.GetRequiredService<WeeklyReportUseCase>(),
                 _services.GetRequiredService<IReportProgressSource>(),
                 _services.GetRequiredService<IDesktopNotificationService>(),
-                preferences),
-            new VoiceControlViewModel(
-                _services.GetRequiredService<IVoiceSession>(),
-                _services.GetRequiredService<IVoiceCommandLog>(),
-                _services.GetRequiredService<ICommandAudioPlayer>(),
                 preferences,
-                Services.Clock),
+                navigation),
+            voice,
             _services.GetRequiredService<VoiceNavigationHub>(),
             new SearchViewModel(
                 _services.GetRequiredService<EvidenceSearchUseCase>(),
                 Path.Combine(_dataDirectory, "reports"),
                 Services.Clock),
-            new DataManagementViewModel(
-                _services.GetRequiredService<IDataDeletionService>(),
-                Services.Clock,
-                _services.GetRequiredService<IDatabaseMaintenanceService>(),
-                _services.GetRequiredService<IRetentionService>(),
-                _services.GetRequiredService<RetentionSettingsUseCase>()),
+            data,
             preferences,
             onboarding,
-            new MeetingsViewModel(
-                _services.GetRequiredService<IMeetingReviewService>(),
-                Services.Clock),
-            settings);
+            meetings,
+            settings,
+            navigation,
+            dataDirectory: _dataDirectory);
     }
 
     public async ValueTask DisposeAsync()

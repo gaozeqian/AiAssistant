@@ -94,7 +94,11 @@ public interface IUserPreferencesAdmin
 {
     UserPreferencesSnapshot Current { get; }
 
-    /// <summary>Persists a <c>light</c>/<c>dark</c> choice; any other value clears it (follow the OS).</summary>
+    /// <summary>
+    /// Persists a <c>light</c>/<c>dark</c> choice or the explicit <c>system</c> choice; any other
+    /// value clears the saved preference. <c>system</c> means "follow the OS" and still wins over
+    /// the environment seed, which only applies when the user has never chosen.
+    /// </summary>
     Task SetThemeAsync(string? theme, CancellationToken ct = default);
 
     /// <summary>

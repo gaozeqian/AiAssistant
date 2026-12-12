@@ -1,6 +1,6 @@
 # 测试体系与评测
 
-> **状态**：living ｜ **最后更新**：2026-12-11 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：测试工程、Trait、黄金集、评测入口或 CI 分层变化时
 
 ## 1. 测试金字塔与工程拓扑
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 单元 | `Core.Tests`、`Application.Tests`、`Capture.Tests`、`Processing.Tests`、`Voice.Tests`、`Storage.Tests`、`Models.Tests`、`Report.Tests` | 领域、用例、编解码、存储、模型、报告链 |
 | 契约/集成 | `LocalApi.Tests`、`Platform.Tests`、`Host.Tests` | MCP 协议与鉴权、三平台契约、DI/CLI/退出码 |
-| UI | `Desktop.Tests` | Avalonia Headless、ViewModel、无障碍名与快捷键；`E2E_` 前缀用例驱动真实 `MainWindow`（按键、点击、UIA Peer），覆盖布局、无障碍名称、焦点、字号令牌与异常路径；不引用任何 `Platform.*` |
+| UI | `Desktop.Tests` | Avalonia Headless、ViewModel、无障碍名与快捷键；`E2E_` 前缀用例驱动真实 `MainWindow`（按键、点击、UIA Peer），覆盖 4 工作区、设置 9 分类、诊断 5 标签、空态、对话框、窗口状态、布局、焦点、字号令牌与异常路径；不引用任何 `Platform.*` |
 | 浸泡 | `Soak.Tests` | 加速多日与真实时钟浸泡 |
 | 架构 | `Architecture.Tests` | 依赖矩阵、内部暴露面、测试工程登记、静默 `return` 拦截 |
 | 共享基建 | `Testing.Common` | `FakeClock`、`TempArtifactDirectory`、`ProcessEnvironmentScope`、`AsyncAssert`（非测试程序集） |
@@ -102,7 +102,7 @@ dotnet run --project tools/AiAssistant.Diagnostics.Host -c Release -- \
 
 会议验收 manifest 含 `meetings`（id/date/app/title/transcripts）与 `nonMeetings`（id/date/events）；会议转录可用 AMI Meeting Corpus（CC BY 4.0）等公开真实会议语料，窗口包装为受控证据。报告写入 `artifacts/test-results/meeting-acceptance/`，会议摘要需未降级且 3–5 条结论、每条有证据，非会议不得检出片段；≥8/10 摘要且 ≤1/10 误报时退出码 0。
 
-`--ui-e2e` 只在 Debug 构建启用：它把 `AIASSISTANT_DATA_DIRECTORY` 指向 `artifacts/tmp/ui-e2e/<id>`，写入隔离的本机模型配置并种入时间线、N5 合并/删除、N7 周报、N8 区间与 N9 会议数据，然后驱动真实 Avalonia 窗口跑 N1–N10 与回归路径。每一步截图与 `report.md` 写入 `artifacts/test-results/e2e/`。本机模型不可用时模型相关步骤会失败，不会伪造结果。
+`--ui-e2e` 只在 Debug 构建启用：它把 `AIASSISTANT_DATA_DIRECTORY` 指向 `artifacts/tmp/ui-e2e/<id>`，写入隔离的本机模型配置并种入时间线、N5 合并/删除、N7 周报、N8 区间与 N9 会议数据，然后驱动真实 Avalonia 窗口跑 N1–N10、设置九分类、诊断五标签、关于窗口、确认对话框与回归路径。每一步截图与 `report.md` 写入 `artifacts/test-results/e2e/`。本机模型不可用时模型相关步骤会失败，不会伪造结果。Windows 11 基线：27 步、0 失败、1 跳过（语音资产缺失），截图/报告见 `artifacts/test-results/e2e/ui-20261212-091305/`。
 
 检索索引单测：`tests/AiAssistant.Storage.Tests/N3SearchIndexTests.cs` 覆盖 FTS5 中文子串/2 字回退、`vec0` 日期/应用过滤、删除清理、未索引 backlog、checkpoint 存取、软删除/合并与暂存重建；`AiAssistant.Models.Tests` 覆盖 >1000 条分页、`EventIndexWorker`、checkpoint 续跑、模型/维度变化的 staging 重建与启动续跑；真实 embedding 仍由 `--benchmark-retrieval` 覆盖，10 万事件 LIKE 成本由 `--benchmark-search-100k` 覆盖。
 

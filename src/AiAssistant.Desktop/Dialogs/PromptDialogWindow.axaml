@@ -1,0 +1,55 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:AiAssistant.Desktop.Dialogs"
+        xmlns:automation="using:Avalonia.Automation"
+        x:Class="AiAssistant.Desktop.Dialogs.PromptDialogWindow"
+        x:DataType="vm:PromptDialogViewModel"
+        Title="{Binding Title}"
+        Width="500"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource CardBackgroundBrush}"
+        KeyboardNavigation.TabNavigation="Cycle"
+        automation:AutomationProperties.Name="{Binding Title}">
+  <StackPanel Margin="{DynamicResource SpaceXl}" Spacing="{DynamicResource SpacingLg}">
+    <StackPanel Spacing="{DynamicResource SpacingXs}">
+      <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold"
+                 TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Message}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
+                 Foreground="{DynamicResource TextPrimaryBrush}" />
+    </StackPanel>
+
+    <StackPanel Spacing="{DynamicResource SpacingXs}">
+      <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+        <TextBox x:Name="InputBox" Text="{Binding Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                 PlaceholderText="{Binding Placeholder}" IsReadOnly="{Binding IsReadOnly}"
+                 FontFamily="{DynamicResource FontFamilyMono}"
+                 automation:AutomationProperties.Name="{Binding Label}" />
+        <Button Grid.Column="1" Classes="secondary" Content="复制" Click="OnCopy"
+                IsVisible="{Binding IsReadOnly}"
+                automation:AutomationProperties.Name="复制输入内容" />
+      </Grid>
+      <CheckBox Content="{Binding AcknowledgementText}" IsChecked="{Binding Acknowledged, Mode=TwoWay}"
+                IsVisible="{Binding HasAcknowledgement}"
+                automation:AutomationProperties.Name="确认已保存备份密钥" />
+      <TextBlock Text="{Binding ValidationText}" IsVisible="{Binding ShowValidation}"
+                 FontSize="{DynamicResource FontSizeCaption}"
+                 Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap"
+                 automation:AutomationProperties.Name="输入校验提示"
+                 automation:AutomationProperties.LiveSetting="Polite" />
+    </StackPanel>
+
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource SpacingSm}">
+      <Button x:Name="CancelButton" Content="{Binding CancelText}" IsCancel="True"
+              Classes="secondary" Click="OnCancel"
+              automation:AutomationProperties.Name="{Binding CancelText}" />
+      <Button x:Name="ConfirmButton" Content="{Binding ConfirmText}" IsDefault="True"
+              IsEnabled="{Binding CanConfirm}"
+              Classes="primary" Classes.danger="{Binding Destructive}" Click="OnConfirm"
+              automation:AutomationProperties.Name="{Binding ConfirmText}" />
+    </StackPanel>
+  </StackPanel>
+</Window>

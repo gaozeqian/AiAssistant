@@ -1,0 +1,50 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Diagnostics.DiagnosticsCapabilitiesView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+        <StackPanel Spacing="{DynamicResource SpacingMd}">
+          <TextBlock Text="平台能力" Classes="cardTitle" />
+          <!-- 表头标为列头（IsColumnHeader）：伪表格没有 Grid 语义，屏幕阅读器至少能报出"列"。 -->
+          <Grid ColumnDefinitions="130,85,*,260,120">
+            <TextBlock Text="能力" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="说明" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="处理建议" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="4" Text="操作" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+          </Grid>
+          <ItemsControl ItemsSource="{Binding Capabilities}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:CapabilityItem">
+                <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1" Padding="0,9">
+                  <Grid ColumnDefinitions="130,85,*,260,120">
+                    <TextBlock Text="{Binding KindText}" FontWeight="SemiBold" />
+                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="status"
+                               Classes.attention="{Binding NeedsAttention}" />
+                    <TextBlock Grid.Column="2" Text="{Binding Summary}" TextWrapping="Wrap" Margin="8,0" />
+                    <TextBlock Grid.Column="3" Text="{Binding RemediationHint}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                    <Button Grid.Column="4" Classes="secondary" Content="{Binding ActionLabel}"
+                            Command="{Binding ActionCommand}" CommandParameter="{Binding Action}"
+                            IsVisible="{Binding NeedsAction}" Padding="10,6" FontSize="{DynamicResource FontSizeBody}"
+                            Margin="2,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Text="尚未读取到平台能力。点击右上角「重新检查」。"
+                     Classes="muted" Margin="0,4,0,0" IsVisible="{Binding !HasCapabilities}" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

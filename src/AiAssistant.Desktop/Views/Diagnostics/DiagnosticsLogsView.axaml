@@ -1,0 +1,88 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Diagnostics.DiagnosticsLogsView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <UserControl.Styles>
+    <!--
+      日志级别：默认正文色，调试/跟踪弱化，警告与错误上语义色。强调色只留给可交互元素，
+      级别与类别都是静态文本，不能再借蓝色表达重点（会被读成链接）。
+      级别文字本身（信息/警告/错误）始终显示，颜色只是附加提示。
+    -->
+    <Style Selector="TextBlock.logLevel">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.verbose">
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.warning">
+      <Setter Property="Foreground" Value="{DynamicResource WarningForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.logLevel.error">
+      <Setter Property="Foreground" Value="{DynamicResource DangerForegroundBrush}" />
+    </Style>
+    <!-- 类别是元数据不是链接：等宽 + 次级色，靠字形而不是颜色区分。 -->
+    <Style Selector="TextBlock.logCategory">
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
+      <Setter Property="FontFamily" Value="{DynamicResource FontFamilyMono}" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+        <!--
+          表头与数据行各自是一张 Grid，Auto 列按各自内容算宽度，两边的列起点对不上。
+          SharedSizeGroup 让同一作用域内同名列取最大值：表头与每一行都落在同一列宽上，
+          同时保留 Auto 的自然宽度（固定 120px 在 200% 文字下会把 12-04 18:39:09 截掉一半）。
+        -->
+        <StackPanel Spacing="{DynamicResource SpacingMd}" Grid.IsSharedSizeScope="True">
+          <TextBlock Text="最近脱敏结构化日志" Classes="cardTitle" />
+          <Grid ColumnSpacing="{DynamicResource SpacingSm}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" SharedSizeGroup="LogTime" />
+              <ColumnDefinition Width="90" SharedSizeGroup="LogLevel" />
+              <ColumnDefinition Width="Auto" SharedSizeGroup="LogCategory" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="级别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="类别" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="消息" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+          </Grid>
+          <ItemsControl ItemsSource="{Binding RecentLogs}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:DiagnosticLogItem">
+                <Grid ColumnSpacing="{DynamicResource SpacingSm}" Margin="0,4">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="LogTime" />
+                    <ColumnDefinition Width="90" SharedSizeGroup="LogLevel" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="LogCategory" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="{Binding TimeText}" FontFamily="{DynamicResource FontFamilyMono}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding LevelText}" Classes="logLevel"
+                             Classes.verbose="{Binding IsVerboseLevel}"
+                             Classes.warning="{Binding IsWarningLevel}"
+                             Classes.error="{Binding IsErrorLevel}" />
+                  <TextBlock Grid.Column="2" Text="{Binding CategoryText}" Classes="logCategory" />
+                  <TextBlock Grid.Column="3" Text="{Binding MessageText}" FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

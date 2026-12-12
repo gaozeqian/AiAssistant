@@ -4,7 +4,7 @@ using AiAssistant.Core.Domain;
 using AiAssistant.Core.ValueObjects;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
-using AiAssistant.Desktop.Views.Tabs;
+using AiAssistant.Desktop.Views.Workspaces;
 using Avalonia.VisualTree;
 
 namespace AiAssistant.Desktop.Tests;
@@ -141,9 +141,9 @@ public sealed partial class DesktopViewModelTests
         using var shell = CreateShell(meetings);
         await shell.InitializeAsync();
 
-        shell.SelectSectionCommand.Execute("8");
+        shell.SelectWorkspaceCommand.Execute("3");
 
-        Assert.Equal(ShellSection.Meetings, shell.SelectedSectionIndex);
+        Assert.Equal((int)WorkspaceKind.Meetings, shell.SelectedWorkspaceIndex);
         var listCalls = service.ListCalls;
         await shell.RefreshCurrentCommand.ExecuteAsync(null);
         Assert.Equal(listCalls + 1, service.ListCalls);
@@ -180,9 +180,9 @@ public sealed partial class DesktopViewModelTests
         var window = new MainWindow { DataContext = shell };
         window.Show();
         await shell.InitializeAsync();
-        shell.SelectedSectionIndex = ShellSection.Meetings;
+        shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
 
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<MeetingsTabView>().Any());
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<MeetingsView>().Any());
         var names = Names(window);
         Assert.Contains("会议日期", names);
         Assert.Contains("刷新会议片段", names);

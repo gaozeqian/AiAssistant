@@ -16,7 +16,7 @@
 
 ## 安装
 
-1. 在 AiAssistant「本地诊断」中开启本地端点（默认关闭），点击「显示令牌」复制 Bearer 令牌。
+1. 在 AiAssistant「设置 → 本地 MCP」中开启本地端点（默认关闭），在「本地 MCP 访问令牌」处点击「显示令牌」复制 Bearer 令牌。
 2. Chrome / Edge 打开 `chrome://extensions`，开启「开发者模式」，选择「加载已解压的扩展程序」，
    指向本目录 `tools/browser-extension`。
 3. 打开扩展选项页，填入令牌与端口（默认 `47831`），勾选「启用标签页采集」，点击「发送测试」。

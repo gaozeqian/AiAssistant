@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:automation="using:Avalonia.Automation"
+             x:Class="AiAssistant.Desktop.Views.Diagnostics.DiagnosticsJobsView"
+             x:DataType="vm:DiagnosticsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+        <StackPanel Spacing="{DynamicResource SpacingMd}">
+          <TextBlock Text="最近后台任务" Classes="cardTitle" />
+          <TextBlock Text="{Binding RecentJobsSummary}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <Grid ColumnDefinitions="168,120,100,*">
+            <TextBlock Text="报告日期" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="1" Text="状态" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="2" Text="尝试" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+            <TextBlock Grid.Column="3" Text="创建时间" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                       automation:AutomationProperties.IsColumnHeader="True" />
+          </Grid>
+          <ItemsControl ItemsSource="{Binding RecentJobs}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ReportJobItem">
+                <Grid ColumnDefinitions="168,120,100,*" Margin="0,5">
+                  <TextBlock Text="{Binding DateText}" />
+                  <TextBlock Grid.Column="1" Text="{Binding StatusText}" />
+                  <TextBlock Grid.Column="2" Text="{Binding AttemptText}" />
+                  <TextBlock Grid.Column="3" Text="{Binding CreatedText}" Foreground="{DynamicResource MutedBrush}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
+using AiAssistant.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -14,6 +15,9 @@ public sealed class MeetingsViewModel : ObservableObject, IDisposable
 {
     private readonly IMeetingReviewService _meetings;
     private readonly IClock _clock;
+
+    /// <summary>Set by the shell after construction so deep links use one shared hub.</summary>
+    public ShellNavigationHub? Navigation { get; set; }
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _refreshCts;
     private CancellationTokenSource? _summaryCts;
@@ -27,15 +31,21 @@ public sealed class MeetingsViewModel : ObservableObject, IDisposable
     private bool _isSummarizing;
     private bool _disposed;
 
-    public MeetingsViewModel(IMeetingReviewService meetings, IClock clock)
+    public MeetingsViewModel(IMeetingReviewService meetings, IClock clock, ShellNavigationHub? navigation = null)
     {
         _meetings = meetings ?? throw new ArgumentNullException(nameof(meetings));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        Navigation = navigation;
         _selectedDate = new DateTimeOffset(_clock.LocalNow.Date, _clock.LocalNow.Offset);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync, () => !IsLoading);
         GenerateSummaryCommand = new AsyncRelayCommand(GenerateSummaryAsync, CanGenerateSummary);
+        ConfigureModelCommand = new RelayCommand(
+            () => Navigation?.RequestSettings(SettingsCategory.Model),
+            () => !CanSummarize);
         CanSummarize = _meetings.CanSummarize;
     }
+
+    public IRelayCommand ConfigureModelCommand { get; }
 
     public ObservableCollection<MeetingSliceItem> Meetings { get; } = [];
 

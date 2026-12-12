@@ -1,0 +1,13 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="AiAssistant.Desktop.Controls.EmptyState">
+  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460"
+              Spacing="{DynamicResource SpacingSm}">
+    <ContentPresenter x:Name="IconHost" HorizontalAlignment="Center" />
+    <TextBlock x:Name="TitleText" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold"
+               HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+    <TextBlock x:Name="DescriptionText" Classes="muted" HorizontalAlignment="Center"
+               TextAlignment="Center" TextWrapping="Wrap" />
+    <ContentPresenter x:Name="ActionHost" HorizontalAlignment="Center" Margin="0,4,0,0" />
+  </StackPanel>
+</UserControl>

@@ -47,7 +47,7 @@
 | `--list-model-secrets` | 列出密钥名（不显示值） |
 | `--delete-model-secret <名称> --confirm-delete-secret` | 删除密钥 |
 
-> 使用公网端点时，CLI 进程默认未授权：运行报告、问答、基准、探测或重建向量前需设置 `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true`。未授权时调用被策略拒绝并返回退出码 1；桌面端请在「设置 → 模型配置 → 公网模型授权」授权。
+> 使用公网端点时，CLI 进程默认未授权：运行报告、问答、基准、探测或重建向量前需设置 `AIASSISTANT_PUBLIC_CLOUD_CONSENT=true`。未授权时调用被策略拒绝并返回退出码 1；桌面端请在「设置 → 模型与端点 → 公网模型授权」授权。
 
 ## 5. 本地 MCP
 

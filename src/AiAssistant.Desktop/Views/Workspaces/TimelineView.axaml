@@ -1,0 +1,311 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AiAssistant.Desktop.ViewModels"
+             xmlns:domain="using:AiAssistant.Core.Domain"
+             xmlns:automation="using:Avalonia.Automation"
+             xmlns:controls="using:AiAssistant.Desktop.Controls"
+             x:Class="AiAssistant.Desktop.Views.Workspaces.TimelineView"
+             x:DataType="vm:TimelineViewModel">
+  <UserControl.KeyBindings>
+    <!-- 放大预览层上的 Esc：事件从焦点元素冒泡到这里，覆盖列表/缩略图/关闭按钮各种打开方式。 -->
+    <KeyBinding Gesture="Escape" Command="{Binding ClosePreviewZoomCommand}" />
+  </UserControl.KeyBindings>
+
+  <Panel>
+    <Grid RowDefinitions="Auto,*">
+    <controls:PageHeader Grid.Row="0" Title="时间线"
+                         Subtitle="前台窗口、文件与截帧的本地记录；选中后可回看证据。">
+      <controls:PageHeader.Actions>
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+          <ComboBox Width="210" ItemsSource="{Binding ActiveDates}" SelectedItem="{Binding SelectedDate}"
+                    HorizontalContentAlignment="Stretch"
+                    automation:AutomationProperties.Name="活动日期">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:TimelineDateItem">
+                <TextBlock Text="{Binding DisplayName}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <Button Classes="secondary" Command="{Binding RefreshCommand}" Content="刷新"
+                  automation:AutomationProperties.Name="刷新时间线" />
+        </StackPanel>
+      </controls:PageHeader.Actions>
+    </controls:PageHeader>
+    <Grid x:Name="LayoutGrid" Grid.Row="1" Tag="timeline"
+          ColumnDefinitions="360,4,*" Margin="0,12,0,0">
+      <Border Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceLg}">
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
+          <TextBlock Grid.Row="0" Text="活动记录" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold"
+                     Margin="0,0,0,10" />
+          <StackPanel Grid.Row="1" Spacing="8">
+            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索应用、标题或正文"
+                     automation:AutomationProperties.Name="搜索应用、标题或正文" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <ComboBox ItemsSource="{Binding AppFilterOptions}" SelectedItem="{Binding SelectedAppFilter}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="按应用筛选">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:AppFilterOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <ComboBox Grid.Column="1" ItemsSource="{Binding SourceFilterOptions}" SelectedItem="{Binding SelectedSourceFilter}"
+                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="按来源筛选">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SourceFilterOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+          </StackPanel>
+
+          <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="True">
+            <!-- 错误贴近操作区：放在卡片最底部时，实测会被状态行挤出可视区。 -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}"
+                    Padding="10,8" Margin="0,0,0,8" IsVisible="{Binding HasError}"
+                    Classes.appear="{Binding HasError}">
+              <TextBlock Text="{Binding ErrorMessage}" FontSize="{DynamicResource FontSizeBody}" Classes="liveError"
+                         Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap" />
+            </Border>
+            <Button DockPanel.Dock="Bottom" Classes="secondary" Command="{Binding LoadMoreCommand}"
+                    Content="加载更早的记录" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Margin="0,8,0,0" IsVisible="{Binding HasMore}" IsEnabled="{Binding !IsLoadingMore}"
+                    automation:AutomationProperties.Name="加载更早的活动记录" />
+            <Grid>
+              <ListBox x:Name="EventList" ItemsSource="{Binding Events}" SelectedItem="{Binding SelectedEvent}"
+                       Background="Transparent" BorderThickness="0"
+                       KeyDown="OnEventListKeyDown"
+                       automation:AutomationProperties.Name="活动记录列表"
+                       Classes.appear="{Binding !IsLoading}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:TimelineEventItem">
+                    <Border Padding="10,8" CornerRadius="{DynamicResource RadiusSm}" Margin="0,2">
+                      <!-- 时间列按自然宽度（Auto）：固定 76px 在 150%+ 文字缩放下会把 18:41:09 截成 18:4。 -->
+                      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto">
+                        <TextBlock Grid.RowSpan="3" Text="{Binding TimeText}" FontFamily="{DynamicResource FontFamilyMono}" FontSize="{DynamicResource FontSizeBody}"
+                                   Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,10,0" />
+                        <TextBlock Grid.Column="1" Text="{Binding AppName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <!-- 两行上限 + 省略号：固定 MaxHeight 会把长标题从中间硬切且不留提示。 -->
+                        <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Title}" TextWrapping="Wrap"
+                                   MaxLines="2" TextTrimming="CharacterEllipsis"
+                                   FontSize="{DynamicResource FontSizeBody}" Margin="0,3,0,0" />
+                        <TextBlock Grid.Column="1" Grid.Row="2" Text="{Binding SourceText}" FontSize="{DynamicResource FontSizeBody}"
+                                   Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <!-- 列表空态给出下一步，而不是只留一句“暂无记录”。 -->
+              <controls:EmptyState Title="暂无记录"
+                                   Description="换一个日期，或在设置中确认采集与文件白名单已开启。"
+                                   IsVisible="{Binding !HasEvents}"
+                                   automation:AutomationProperties.Name="时间线列表空态">
+                <controls:EmptyState.Action>
+                  <Button Classes="secondary" Content="刷新" Command="{Binding RefreshCommand}"
+                          automation:AutomationProperties.Name="刷新空态时间线" />
+                </controls:EmptyState.Action>
+              </controls:EmptyState>
+              <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" VerticalAlignment="Top" IsVisible="{Binding IsLoading}" />
+              <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" VerticalAlignment="Bottom" IsVisible="{Binding IsLoadingMore}" />
+            </Grid>
+          </DockPanel>
+
+          <TextBlock Grid.Row="3" Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeBody}" Margin="0,12,0,0"
+                     Classes="liveStatus" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    Background="Transparent" ResizeDirection="Columns"
+                    automation:AutomationProperties.Name="调整时间线列表宽度" />
+
+      <Border Grid.Column="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}">
+        <Grid RowDefinitions="Auto,*">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+            <StackPanel DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" IsVisible="{Binding $parent[Grid].DataContext.HasSelectedEvent}">
+              <TextBlock Text="{Binding AppName}" FontSize="{DynamicResource FontSizeLabel}" Foreground="{DynamicResource AccentTextBrush}" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding Title}" FontSize="{DynamicResource FontSizePage}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,4" />
+              <TextBlock Text="{Binding CapturedTimeText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Text="{Binding DurationText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                         IsVisible="{Binding HasDuration}" />
+              <TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}"
+                         IsVisible="{Binding HasDisplayText}" />
+            </StackPanel>
+            <Border Grid.Column="1" Classes="accentBadge" VerticalAlignment="Top">
+              <TextBlock Text="仅本机" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource BadgeForegroundBrush}"
+                       automation:AutomationProperties.Name="数据仅保存在本机" />
+            </Border>
+          </Grid>
+
+          <ScrollViewer x:Name="DetailScroll" Grid.Row="1" Margin="0,20,0,0" Focusable="True">
+            <StackPanel Spacing="{DynamicResource SpacingLg}">
+              <WrapPanel IsVisible="{Binding HasSelectedEvent}">
+                <Button Classes="secondary" Content="{Binding DeleteButtonText}"
+                        Command="{Binding DeleteSelectedEventCommand}"
+                        automation:AutomationProperties.Name="删除选中的活动记录" />
+                <Button Classes="secondary" Content="{Binding UndoDeleteText}"
+                        Command="{Binding UndoDeleteCommand}" IsVisible="{Binding CanUndoDelete}"
+                        automation:AutomationProperties.Name="撤销删除活动记录" />
+                <Button Classes="secondary" Content="{Binding MergeButtonText}"
+                        Command="{Binding MergeSelectedEventCommand}"
+                        automation:AutomationProperties.Name="合并选中的相邻活动记录" />
+                <Button Classes="secondary" Content="{Binding UndoMergeText}"
+                        Command="{Binding UndoMergeCommand}" IsVisible="{Binding CanUndoMerge}"
+                        automation:AutomationProperties.Name="撤销合并活动记录" />
+                <Button Classes="secondary" Content="{Binding ExcludeButtonText}"
+                        Command="{Binding ExcludeSelectedAppCommand}"
+                        automation:AutomationProperties.Name="排除选中事件的应用" />
+                <Button Classes="secondary" Content="{Binding MeetingMarkerButtonText}"
+                        Command="{Binding ToggleMeetingMarkerCommand}" IsVisible="{Binding ShowMeetingMarkerButton}"
+                        automation:AutomationProperties.Name="标记或取消会议片段" />
+                <Button Classes="secondary" Content="去日报页重新生成"
+                        Command="{Binding OpenReportsCommand}"
+                        automation:AutomationProperties.Name="去日报页重新生成" />
+              </WrapPanel>
+              <StackPanel IsVisible="{Binding HasSelectedEvent}" Spacing="{DynamicResource SpacingSm}">
+                <StackPanel IsVisible="{Binding HasProjectCorrection}" Spacing="{DynamicResource SpacingXs}">
+                  <TextBlock Text="项目归属" FontWeight="SemiBold" />
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+                    <ComboBox ItemsSource="{Binding ProjectOptions}" SelectedItem="{Binding SelectedProject}"
+                              HorizontalAlignment="Stretch" automation:AutomationProperties.Name="选择项目归属">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="domain:ProjectDefinition">
+                          <TextBlock Text="{Binding Name}" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Grid.Column="1" Classes="secondary" Content="保存归属"
+                            Command="{Binding AssignProjectCommand}"
+                            automation:AutomationProperties.Name="保存项目归属" />
+                    <Button Grid.Column="2" Classes="secondary" Content="清除"
+                            Command="{Binding ClearProjectCommand}"
+                            automation:AutomationProperties.Name="清除项目归属" />
+                  </Grid>
+                  <TextBlock Text="{Binding ProjectCorrectionStatus}" FontSize="{DynamicResource FontSizeCaption}"
+                             Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                             IsVisible="{Binding HasProjectCorrectionStatus}" />
+                  <TextBlock Text="用户更正优先于规则与模型；重新生成日报后生效。"
+                             FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+              <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasSelectedEvent}">
+                <StackPanel DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem" Spacing="{DynamicResource SpacingSm}">
+                  <TextBlock Text="活动内容" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding DetailText}" TextWrapping="Wrap" IsVisible="{Binding HasDetailText}" />
+                  <TextBlock Text="该事件没有提取文本或摘要。" Foreground="{DynamicResource MutedBrush}"
+                             IsVisible="{Binding !HasDetailText}" />
+                  <TextBlock Text="{Binding MergeInfoText}" Foreground="{DynamicResource MutedBrush}"
+                             FontSize="{DynamicResource FontSizeBody}" TextWrapping="Wrap"
+                             IsVisible="{Binding HasMergeInfo}" />
+                </StackPanel>
+              </Border>
+
+              <StackPanel IsVisible="{Binding HasSelectedEvent}" Spacing="{DynamicResource SpacingSm}">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="{DynamicResource SpacingXs}">
+                    <TextBlock Text="媒体预览" FontWeight="SemiBold" />
+                    <TextBlock DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem"
+                               Text="{Binding MediaSizeText}" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+                  </StackPanel>
+                  <!-- 键盘可达的放大入口；缩略图本身也支持点击放大。 -->
+                  <Button x:Name="PreviewZoomOpenButton" Grid.Column="1" Classes="secondary" Content="放大查看" VerticalAlignment="Center"
+                          Command="{Binding OpenPreviewZoomCommand}" IsVisible="{Binding HasPreview}"
+                          automation:AutomationProperties.Name="放大查看媒体预览" />
+                </Grid>
+                <Border Background="{DynamicResource PlaceholderBrush}" BorderBrush="{DynamicResource DividerBrush}"
+                        BorderThickness="1" CornerRadius="{DynamicResource RadiusSm}" MinHeight="180" ClipToBounds="True"
+                        Cursor="Hand" IsVisible="{Binding HasPreview}"
+                        PointerPressed="OnPreviewThumbnailPointerPressed"
+                        automation:AutomationProperties.Name="媒体预览缩略图">
+                  <Image Source="{Binding PreviewImage}" Stretch="Uniform" MaxHeight="500"
+                         RenderOptions.BitmapInterpolationMode="HighQuality" />
+                </Border>
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsPreviewLoading}" />
+                <Border Background="{DynamicResource WarningBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasPreviewError}">
+                  <TextBlock Text="{Binding PreviewError}" Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap" />
+                </Border>
+                <TextBlock Text="此事件没有关联媒体。" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding HasNoMedia}" />
+                <Border Background="{DynamicResource WarningBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}"
+                        IsVisible="{Binding SelectedEvent.HasSensitiveMediaText}">
+                  <TextBlock DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem"
+                             Text="{Binding SensitiveMediaText}"
+                             Foreground="{DynamicResource WarningForegroundBrush}" TextWrapping="Wrap"
+                             automation:AutomationProperties.Name="敏感截图处理说明" />
+                </Border>
+              </StackPanel>
+
+              <StackPanel IsVisible="{Binding ShowSelectionHint}" HorizontalAlignment="Center" Margin="0,100,0,0" Spacing="{DynamicResource SpacingSm}">
+                <TextBlock Text="选择左侧事件开始回看" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock Text="媒体只在选中时解密，明文不会写入临时文件" Foreground="{DynamicResource MutedBrush}" />
+              </StackPanel>
+
+              <controls:EmptyState Title="这一天还没有活动"
+                                   Description="换个日期，或在「设置 → 采集与隐私」确认采集已开启。"
+                                   IsVisible="{Binding !HasEvents}"
+                                   automation:AutomationProperties.Name="时间线详情空态">
+                <controls:EmptyState.Action>
+                  <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
+                    <Button Classes="primary" Content="配置模型" IsVisible="{Binding NeedsModelSetup}"
+                            Command="{Binding ConfigureModelCommand}"
+                            automation:AutomationProperties.Name="配置模型端点" />
+                    <Button Classes="secondary" Content="刷新" Command="{Binding RefreshCommand}"
+                            automation:AutomationProperties.Name="刷新空态时间线详情" />
+                  </StackPanel>
+                </controls:EmptyState.Action>
+              </controls:EmptyState>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+    </Grid>
+
+    <!--
+      放大预览层：盖住整个时间线页，把缩略图里被 MaxHeight=500 压小的画面铺到可用区域。
+      与缩略图共用同一个 Bitmap（VM 换选中项时 Dispose），这里只做渲染，不复制像素。
+    -->
+    <Border x:Name="PreviewZoomLayer" x:DataType="vm:TimelineViewModel"
+            IsVisible="{Binding IsPreviewZoomed}" Background="{DynamicResource PreviewOverlayBrush}"
+            KeyboardNavigation.TabNavigation="Cycle"
+            Padding="{DynamicResource SpaceLg}">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+          <StackPanel Spacing="{DynamicResource SpacingXs}">
+            <TextBlock Text="媒体预览 · 放大" FontWeight="SemiBold" FontSize="{DynamicResource FontSizeLabel}"
+                       Foreground="{DynamicResource OverlayTextBrush}" />
+            <TextBlock DataContext="{Binding SelectedEvent}" x:DataType="vm:TimelineEventItem"
+                       Text="{Binding MediaSizeText}" FontSize="{DynamicResource FontSizeBody}"
+                       Foreground="{DynamicResource OverlayMutedBrush}" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}" VerticalAlignment="Center">
+            <TextBlock x:Name="PreviewZoomReadout" Text="100%" VerticalAlignment="Center" FontSize="{DynamicResource FontSizeBody}"
+                       Foreground="{DynamicResource OverlayMutedBrush}"
+                       automation:AutomationProperties.Name="放大预览缩放比例" />
+            <Button x:Name="PreviewZoomCloseButton" Classes="overlayChip" Content="关闭"
+                    Command="{Binding ClosePreviewZoomCommand}"
+                    automation:AutomationProperties.Name="关闭放大预览" />
+          </StackPanel>
+        </Grid>
+
+        <!-- 缩放/平移由 code-behind 施加 RenderTransform，容器只负责裁掉溢出部分。 -->
+        <Border Grid.Row="1" x:Name="PreviewZoomViewport" ClipToBounds="True" Margin="0,12">
+          <Image x:Name="PreviewZoomImage" Source="{Binding PreviewImage}" Stretch="Uniform"
+                 RenderOptions.BitmapInterpolationMode="HighQuality"
+                 PointerWheelChanged="OnPreviewZoomPointerWheel"
+                 PointerPressed="OnPreviewZoomPointerPressed"
+                 PointerMoved="OnPreviewZoomPointerMoved"
+                 PointerReleased="OnPreviewZoomPointerReleased"
+                 PointerCaptureLost="OnPreviewZoomPointerCaptureLost"
+                 automation:AutomationProperties.Name="放大预览图像" />
+        </Border>
+
+        <TextBlock Grid.Row="2" HorizontalAlignment="Center" FontSize="{DynamicResource FontSizeCaption}"
+                   Foreground="{DynamicResource OverlayMutedBrush}"
+                   Text="滚轮缩放，放大后按住拖动可平移；Esc 或「关闭」退出" />
+      </Grid>
+    </Border>
+  </Panel>
+</UserControl>

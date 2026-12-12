@@ -27,6 +27,14 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     private ProjectRuleFieldOption _ruleField;
     private ProjectRuleMatchOption _ruleMatch;
     private string _statusMessage = "项目规则只影响报告归因，不改写原始活动。";
+    private string _savedProjectName = string.Empty;
+    private string _savedProjectDescription = string.Empty;
+    private bool _savedProjectArchived;
+    private string _savedRulePattern = string.Empty;
+    private int _savedRulePriority = 100;
+    private bool _savedRuleEnabled = true;
+    private ProjectRuleField _savedRuleField = ProjectRuleField.AppName;
+    private ProjectRuleMatch _savedRuleMatch = ProjectRuleMatch.Contains;
     private bool _isBusy;
 
     public ProjectSettingsViewModel(IProjectRepository? repository = null)
@@ -113,6 +121,7 @@ public sealed class ProjectSettingsViewModel : ObservableObject
             ProjectName = value?.Name ?? string.Empty;
             ProjectDescription = value?.Description ?? string.Empty;
             ProjectArchived = value?.Archived ?? false;
+            CaptureProjectBaseline();
             OnPropertyChanged(nameof(HasSelectedProject));
             RebuildRules();
             NotifyCommandStates();
@@ -120,6 +129,71 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     }
 
     public bool HasSelectedProject => SelectedProject is not null;
+
+    /// <summary>True when the selected project's draft differs from its saved row.</summary>
+    public bool HasProjectChanges => SelectedProject is not null &&
+        (ProjectName != _savedProjectName ||
+         ProjectDescription != _savedProjectDescription ||
+         ProjectArchived != _savedProjectArchived);
+
+    /// <summary>True when the selected rule's draft differs from its saved row.</summary>
+    public bool HasRuleChanges => SelectedRule is not null &&
+        (RulePattern != _savedRulePattern ||
+         RulePriority != _savedRulePriority ||
+         RuleEnabled != _savedRuleEnabled ||
+         RuleField.Kind != _savedRuleField ||
+         RuleMatch.Kind != _savedRuleMatch);
+
+    /// <summary>A typed name means the user has an unsaved new project draft.</summary>
+    public bool HasNewProjectChanges => !string.IsNullOrWhiteSpace(NewProjectName);
+
+    public bool HasUnsavedChanges => HasProjectChanges || HasRuleChanges || HasNewProjectChanges;
+
+    /// <summary>Drops project/rule drafts; the settings window uses this for 放弃修改.</summary>
+    public void DiscardChanges()
+    {
+        if (SelectedProject is { } project)
+        {
+            ProjectName = project.Name;
+            ProjectDescription = project.Description ?? string.Empty;
+            ProjectArchived = project.Archived;
+        }
+
+        if (SelectedRule is { } rule)
+        {
+            RulePattern = rule.Pattern;
+            RulePriority = rule.Priority;
+            RuleEnabled = rule.Enabled;
+            RuleField = FieldOptions.First(option => option.Kind == rule.Field);
+            RuleMatch = MatchOptions.First(option => option.Kind == rule.Match);
+        }
+
+        NewProjectName = string.Empty;
+        NewProjectDescription = string.Empty;
+        CaptureProjectBaseline();
+        CaptureRuleBaseline();
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    private void CaptureProjectBaseline()
+    {
+        _savedProjectName = ProjectName;
+        _savedProjectDescription = ProjectDescription;
+        _savedProjectArchived = ProjectArchived;
+        OnPropertyChanged(nameof(HasProjectChanges));
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    private void CaptureRuleBaseline()
+    {
+        _savedRulePattern = RulePattern;
+        _savedRulePriority = RulePriority;
+        _savedRuleEnabled = RuleEnabled;
+        _savedRuleField = RuleField.Kind;
+        _savedRuleMatch = RuleMatch.Kind;
+        OnPropertyChanged(nameof(HasRuleChanges));
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
 
     public ProjectRuleRow? SelectedRule
     {
@@ -140,6 +214,7 @@ public sealed class ProjectSettingsViewModel : ObservableObject
                 RuleMatch = MatchOptions.First(option => option.Kind == value.Match);
             }
 
+            CaptureRuleBaseline();
             NotifyCommandStates();
         }
     }
@@ -147,61 +222,130 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     public string NewProjectName
     {
         get => _newProjectName;
-        set => SetProperty(ref _newProjectName, value);
+        set
+        {
+            if (SetProperty(ref _newProjectName, value))
+            {
+                OnPropertyChanged(nameof(HasNewProjectChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string NewProjectDescription
     {
         get => _newProjectDescription;
-        set => SetProperty(ref _newProjectDescription, value);
+        set
+        {
+            if (SetProperty(ref _newProjectDescription, value))
+            {
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string ProjectName
     {
         get => _projectName;
-        set => SetProperty(ref _projectName, value);
+        set
+        {
+            if (SetProperty(ref _projectName, value))
+            {
+                OnPropertyChanged(nameof(HasProjectChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string ProjectDescription
     {
         get => _projectDescription;
-        set => SetProperty(ref _projectDescription, value);
+        set
+        {
+            if (SetProperty(ref _projectDescription, value))
+            {
+                OnPropertyChanged(nameof(HasProjectChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public bool ProjectArchived
     {
         get => _projectArchived;
-        set => SetProperty(ref _projectArchived, value);
+        set
+        {
+            if (SetProperty(ref _projectArchived, value))
+            {
+                OnPropertyChanged(nameof(HasProjectChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string RulePattern
     {
         get => _rulePattern;
-        set => SetProperty(ref _rulePattern, value);
+        set
+        {
+            if (SetProperty(ref _rulePattern, value))
+            {
+                OnPropertyChanged(nameof(HasRuleChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public int RulePriority
     {
         get => _rulePriority;
-        set => SetProperty(ref _rulePriority, value);
+        set
+        {
+            if (SetProperty(ref _rulePriority, value))
+            {
+                OnPropertyChanged(nameof(HasRuleChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public bool RuleEnabled
     {
         get => _ruleEnabled;
-        set => SetProperty(ref _ruleEnabled, value);
+        set
+        {
+            if (SetProperty(ref _ruleEnabled, value))
+            {
+                OnPropertyChanged(nameof(HasRuleChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public ProjectRuleFieldOption RuleField
     {
         get => _ruleField;
-        set => SetProperty(ref _ruleField, value);
+        set
+        {
+            if (SetProperty(ref _ruleField, value))
+            {
+                OnPropertyChanged(nameof(HasRuleChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public ProjectRuleMatchOption RuleMatch
     {
         get => _ruleMatch;
-        set => SetProperty(ref _ruleMatch, value);
+        set
+        {
+            if (SetProperty(ref _ruleMatch, value))
+            {
+                OnPropertyChanged(nameof(HasRuleChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
     }
 
     public string StatusMessage
@@ -227,6 +371,61 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         }
 
         await RefreshAsync();
+    }
+
+    /// <summary>Persists both drafts in one pass; used by the settings window's save prompt.</summary>
+    public async Task SaveChangesAsync()
+    {
+        if (_repository is null || IsBusy || !HasUnsavedChanges)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            if (HasNewProjectChanges)
+            {
+                await _repository.CreateProjectAsync(
+                    NewProjectName.Trim(),
+                    NewProjectDescription,
+                    CancellationToken.None);
+                NewProjectName = string.Empty;
+                NewProjectDescription = string.Empty;
+            }
+
+            if (HasProjectChanges && SelectedProject is { } project)
+            {
+                await _repository.UpdateProjectAsync(
+                    project.Id,
+                    ProjectName,
+                    ProjectDescription,
+                    ProjectArchived,
+                    CancellationToken.None);
+            }
+
+            if (HasRuleChanges && SelectedRule is { } rule)
+            {
+                await _repository.UpdateRuleAsync(
+                    rule.Id,
+                    RuleField.Kind,
+                    RuleMatch.Kind,
+                    RulePattern,
+                    RulePriority,
+                    RuleEnabled,
+                    CancellationToken.None);
+            }
+
+            await RefreshAfterActionAsync("项目与规则已保存。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
+        {
+            StatusMessage = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task RefreshAsync()

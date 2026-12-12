@@ -603,6 +603,25 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         CaptureSavedBaseline();
     }
 
+    /// <summary>Restores the last persisted blacklist and capture settings, dropping unsaved edits.</summary>
+    public void DiscardChanges()
+    {
+        BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
+        if (_preferences is not null)
+        {
+            ApplyCapturePreferences();
+        }
+        else
+        {
+            CaptureDirectoriesText = _savedCaptureDirectoriesText;
+            CaptureIdleSeconds = _savedCaptureIdleSeconds;
+            CaptureMaxFrameSeconds = _savedCaptureMaxFrameSeconds;
+        }
+
+        CaptureSavedBaseline();
+        BlacklistStatusMessage = "已放弃未保存的修改";
+    }
+
     /// <summary>Marks the current field values as persisted, clearing <see cref="HasUnsavedChanges"/>.</summary>
     private void CaptureSavedBaseline()
     {
