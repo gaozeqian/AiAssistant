@@ -48,11 +48,13 @@ MODELS="$ARTIFACTS_ROOT/cache/models"
 KWS_SRC="$MODELS/sherpa-kws/kws"
 ASR_SRC="$MODELS/sherpa-onnx-paraformer-zh-small-2024-03-09"
 TTS_SRC="$MODELS/sherpa-tts"
+VAD_SRC="$MODELS/sherpa-vad/silero_vad.onnx"
 OCR_SRC="$MODELS/rapidocr"
 
 for path in "$KWS_SRC" "$ASR_SRC"; do
   [[ -d "$path" ]] || { echo "缺少模型资产目录：${path}（请先下载 sherpa-onnx KWS / Paraformer 模型）" >&2; exit 1; }
 done
+[[ -f "$VAD_SRC" ]] || { echo "缺少 VAD 资产：${VAD_SRC}（请先下载 silero_vad_v5.onnx）" >&2; exit 1; }
 
 default_data_root() {
   case "$(uname -s)" in
@@ -72,6 +74,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "dry-run：将安装到 $DEST"
   echo "  - KWS（你好时光）：$KWS_SRC -> $DEST/kws/"
   echo "  - 命令 ASR（Paraformer zh）：$ASR_SRC/model.int8.onnx -> $DEST/"
+  echo "  - VAD（Silero）：$VAD_SRC -> $DEST/silero_vad.onnx"
   if [[ -f "$TTS_SRC/model.onnx" ]]; then
     echo "  - TTS（MeloTTS zh_en）：$TTS_SRC -> $DEST/tts/"
   fi
@@ -88,6 +91,7 @@ cp "$KWS_SRC/"decoder.onnx "$KWS_SRC/"encoder.onnx "$KWS_SRC/"joiner.onnx \
    "$KWS_SRC/"tokens.txt "$KWS_SRC/"keywords.txt "$DEST/kws/"
 cp "$ASR_SRC/model.int8.onnx" "$DEST/model.int8.onnx"
 cp "$ASR_SRC/tokens.txt" "$DEST/tokens.txt"
+cp "$VAD_SRC" "$DEST/silero_vad.onnx"
 
 if [[ -f "$TTS_SRC/model.onnx" ]]; then
   mkdir -p "$DEST/tts/dict"
@@ -109,6 +113,7 @@ fi
 echo "语音模型已安装到：$DEST"
 echo "  - KWS（你好时光）：$DEST/kws/"
 echo "  - 命令 ASR（Paraformer zh）：$DEST/model.int8.onnx"
+echo "  - VAD（Silero）：$DEST/silero_vad.onnx"
 if [[ -f "$DEST/tts/model.onnx" ]]; then
   echo "  - TTS（MeloTTS zh_en）：$DEST/tts/"
 fi
