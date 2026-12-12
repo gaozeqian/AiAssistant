@@ -1,4 +1,5 @@
 using AiAssistant.Core.Configuration;
+using AiAssistant.Core.Domain;
 
 namespace AiAssistant.Models;
 
@@ -15,6 +16,12 @@ public sealed class ModelGatewayOptions
     /// unconfigured installation, so this is never presented as a suggested value.
     /// </summary>
     public Uri BaseAddress { get; init; } = new(ModelDefaults.UnconfiguredPlaceholderBaseUrl);
+
+    /// <summary>
+    /// Placement of the endpoint. Loopback and intranet runtimes are operator-controlled and get
+    /// the thinking switch translated to <c>reasoning_effort</c>; public-cloud endpoints do not.
+    /// </summary>
+    public ModelEndpointTier Tier { get; init; } = ModelEndpointTier.LocalOffline;
 
     /// <summary>No built-in default: a model nobody chose must not be reported as configured.</summary>
     public string ChatModel { get; init; } = string.Empty;

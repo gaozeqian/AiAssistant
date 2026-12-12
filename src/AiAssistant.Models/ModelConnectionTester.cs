@@ -78,6 +78,7 @@ public sealed class ModelConnectionTester(
             // Construct the backend before the first request: it sets HttpClient properties
             // (timeout), which is only legal before the client is used.
             var chatBackend = new HttpModelBackend(chatHttp, CreateOptions(
+                chatTier,
                 chatBaseAddress,
                 candidate.Chat.Model.Trim(),
                 embeddingEnabled ? candidate.Embedding.Model.Trim() : string.Empty,
@@ -123,6 +124,7 @@ public sealed class ModelConnectionTester(
                     using var embeddingHttp = _clientFactory(
                         CreateSettings(embeddingTier, embeddingBaseAddress, embeddingKey));
                     var embeddingBackend = new HttpModelBackend(embeddingHttp, CreateOptions(
+                        embeddingTier,
                         embeddingBaseAddress,
                         candidate.Chat.Model.Trim(),
                         candidate.Embedding.Model.Trim(),
@@ -234,6 +236,7 @@ public sealed class ModelConnectionTester(
             AllowRemoteEndpoint: tier != ModelEndpointTier.LocalOffline);
 
     private static ModelGatewayOptions CreateOptions(
+        ModelEndpointTier tier,
         Uri baseAddress,
         string chatModel,
         string embeddingModel,
@@ -241,6 +244,7 @@ public sealed class ModelConnectionTester(
         new()
         {
             BaseAddress = baseAddress,
+            Tier = tier,
             ChatModel = chatModel,
             EmbeddingModel = embeddingModel,
             ApiKey = apiKey,

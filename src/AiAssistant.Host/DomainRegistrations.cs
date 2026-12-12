@@ -214,6 +214,7 @@ internal static class DomainRegistrations
         var chatBackend = new HttpModelBackend(chatClient, new ModelGatewayOptions
         {
             BaseAddress = configuration.Chat.BaseAddress,
+            Tier = configuration.Chat.Tier,
             ChatModel = configuration.Chat.ChatModel,
             EmbeddingModel = configuration.Chat.EmbeddingModel,
             Think = configuration.Chat.Think,
@@ -244,6 +245,7 @@ internal static class DomainRegistrations
         var embeddingBackend = new HttpModelBackend(embeddingClient, new ModelGatewayOptions
         {
             BaseAddress = configuration.Embedding.BaseAddress,
+            Tier = configuration.Embedding.Tier,
             ChatModel = configuration.Embedding.ChatModel,
             EmbeddingModel = configuration.Embedding.EmbeddingModel,
             ApiKey = configuration.Embedding.ApiKey,

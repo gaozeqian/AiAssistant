@@ -64,7 +64,11 @@ public sealed class HttpModelBackend : IChatClient, IEmbeddingGenerator<string, 
             ["stream"] = false
         };
 
-        if (ReasoningEffortPolicy.Resolve(_options.Think, _options.ThinkingLevel, _options.BaseAddress) is { } reasoningEffort)
+        if (ReasoningEffortPolicy.Resolve(
+                _options.Think,
+                _options.ThinkingLevel,
+                _options.BaseAddress,
+                _options.Tier) is { } reasoningEffort)
         {
             payload["reasoning_effort"] = reasoningEffort;
         }

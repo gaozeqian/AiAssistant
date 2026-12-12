@@ -33,7 +33,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --benchmark
 ```
 
 - 更换 embedding 模型或文档格式后执行 `--rebuild-vectors`；采集后直接问答会自动补建索引。
-- 推理型模型默认向本机端点发送 `reasoning_effort: "none"`，避免耗尽输出预算；可在「设置 → 模型与端点」开启思考并选择强度（`low`/`medium`/`high`），或设置 `AIASSISTANT_MODEL_THINK` / `AIASSISTANT_MODEL_THINKING_LEVEL`。远程端点仅在显式开启思考时发送该字段，避免不支持它的厂商返回 HTTP 400。
+- 推理型模型在关闭思考时向本机与内网端点发送 `reasoning_effort: "none"`，避免耗尽输出预算；可在「设置 → 模型与端点」开启思考并选择强度（`low`/`medium`/`high`），或设置 `AIASSISTANT_MODEL_THINK` / `AIASSISTANT_MODEL_THINKING_LEVEL`。公网端点仅在显式开启思考时发送该字段，避免不支持它的厂商返回 HTTP 400。
 - loopback 端点显式绕过系统代理，避免公司代理导致本机模型调用失败。
 
 ## 2. 语音模型安装

@@ -102,6 +102,7 @@ public sealed class ModelGatewayTests
         var options = new ModelGatewayOptions
         {
             BaseAddress = new Uri("https://api.example.com"),
+            Tier = ModelEndpointTier.PublicCloud,
             ChatModel = "cloud-chat",
             EmbeddingModel = "cloud-embed"
         };
@@ -114,6 +115,31 @@ public sealed class ModelGatewayTests
             CancellationToken.None);
 
         Assert.DoesNotContain("reasoning_effort", handler.LastChatBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleBackend_DisablesThinkingForIntranetEndpoints()
+    {
+        // A LAN-hosted runtime (the documented CorporateIntranet tier) is self-hosted and accepts
+        // reasoning_effort. Without "none" an Ollama thinking model spends its whole budget on
+        // hidden reasoning and returns empty content, which breaks reports and meeting summaries.
+        var handler = new OpenAiCompatibleHandler();
+        var options = new ModelGatewayOptions
+        {
+            BaseAddress = new Uri("http://192.168.1.110:11434"),
+            Tier = ModelEndpointTier.CorporateIntranet,
+            ChatModel = "gemma4:12b",
+            EmbeddingModel = "embeddinggemma-2:740m"
+        };
+        using var http = new HttpClient(handler);
+        var backend = new HttpModelBackend(http, options);
+
+        _ = await backend.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "生成日报")],
+            null,
+            CancellationToken.None);
+
+        Assert.Contains("\"reasoning_effort\":\"none\"", handler.LastChatBody, StringComparison.Ordinal);
     }
 
     private sealed class RecordingModelGateway : IModelGateway
