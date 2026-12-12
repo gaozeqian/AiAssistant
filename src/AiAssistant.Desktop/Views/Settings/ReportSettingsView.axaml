@@ -38,24 +38,8 @@
                          Foreground="{DynamicResource MutedBrush}" Classes="liveStatus" TextWrapping="Wrap" />
             </StackPanel>
           </Expander>
-
-          <Expander Header="应用分类覆盖" HorizontalAlignment="Stretch" IsExpanded="False"
-                    automation:AutomationProperties.Name="应用分类覆盖设置">
-            <StackPanel Spacing="{DynamicResource SpacingXs}" Margin="0,8,0,0">
-              <TextBlock Text="每行一条：应用名=类别。可选：开发、沟通、文档、会议、浏览、设计、媒体、文件、效率、未分类。"
-                         FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-              <TextBox Text="{Binding CategoryOverridesText, UpdateSourceTrigger=PropertyChanged}"
-                       AcceptsReturn="True" MinHeight="96" MaxHeight="180"
-                       PlaceholderText="Rider=开发&#10;Slack=沟通"
-                       automation:AutomationProperties.Name="应用分类覆盖" />
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="{Binding CategoryOverridesStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
-                           Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Classes="secondary" Content="保存分类" Command="{Binding SaveCategoryOverridesCommand}"
-                        automation:AutomationProperties.Name="保存应用分类覆盖" />
-              </Grid>
-            </StackPanel>
-          </Expander>
+          <TextBlock Text="应用分类覆盖用于把应用名映射到报告类别，已移到「项目、归因与分类」。"
+                     Classes="helper" />
         </StackPanel>
       </Border>
 

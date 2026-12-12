@@ -10,8 +10,6 @@ public interface ISettingsCategory
 
     string Title { get; }
 
-    string Group { get; }
-
     string Description { get; }
 
     /// <summary>The view model the category view is typed against.</summary>

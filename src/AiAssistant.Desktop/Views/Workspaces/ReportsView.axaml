@@ -14,7 +14,7 @@
   -->
   <Grid RowDefinitions="Auto,*">
     <controls:PageHeader Grid.Row="0" Title="日报与周报"
-                         Subtitle="生成、版本与证据回链；模板、自动生成与分类覆盖在设置中。">
+                         Subtitle="生成、版本与证据回链；模板与自动生成在设置中，分类覆盖在「项目、归因与分类」。">
       <controls:PageHeader.Actions>
         <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingSm}">
           <Button Classes="secondary" Content="{Binding DiffButtonText}"

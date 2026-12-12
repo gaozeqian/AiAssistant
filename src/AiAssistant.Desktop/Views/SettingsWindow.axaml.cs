@@ -156,6 +156,7 @@ public sealed partial class SettingsWindow : Window
         {
             SettingsCategory.General => new GeneralSettingsView(),
             SettingsCategory.Capture => new CaptureSettingsView(),
+            SettingsCategory.Privacy => new PrivacySettingsView(),
             SettingsCategory.Voice => new VoiceSettingsView(),
             SettingsCategory.Reports => new ReportSettingsView(),
             SettingsCategory.Model => new ModelSettingsView(),
@@ -350,7 +351,10 @@ public sealed partial class SettingsWindow : Window
             return false;
         }
 
-        if (category.RestartRequired)
+        // The category-level restart flag is only a badge hint; the prompt follows what the save
+        // actually changed (capture only needs a restart when its file whitelist changed).
+        var needsRestart = category.NeedsRestartAfterSave?.Invoke() ?? category.RestartRequired;
+        if (needsRestart)
         {
             var restart = await Dialogs.ConfirmAsync(
                 new DialogConfirmRequest(

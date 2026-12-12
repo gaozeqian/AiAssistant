@@ -4,53 +4,33 @@
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Settings.DataSettingsView"
              x:DataType="vm:DataManagementViewModel">
-  <ScrollViewer Margin="0,12,0,0">
-    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" Margin="{DynamicResource ScrollGutterMargin}">
-      <Border x:Name="CardDelete" Grid.Row="0" Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
-        <StackPanel Spacing="{DynamicResource SpacingLg}">
-          <TextBlock Text="删除本地数据" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding RetentionNotice}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <DatePicker SelectedDate="{Binding SelectedDate}" Initialized="OnDatePickerInitialized"
-                      automation:AutomationProperties.Name="要删除的日期" />
-          <WrapPanel>
-            <Button Classes="danger" Content="{Binding DeleteDateButtonText}"
-                    Command="{Binding DeleteDateCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8"
-                    automation:AutomationProperties.Name="{Binding DeleteDateButtonText}" />
-            <Button Classes="danger" Content="{Binding DeleteAllButtonText}"
-                    Command="{Binding DeleteAllCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8"
-                    automation:AutomationProperties.Name="{Binding DeleteAllButtonText}" />
-            <Button Classes="secondary" Content="取消" Command="{Binding CancelPendingCommand}"
-                    IsVisible="{Binding HasPendingDeletion}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8" />
-          </WrapPanel>
-          <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasPendingDeletion}">
-            <TextBlock Text="{Binding PendingText}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap" />
-          </Border>
-          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsDeleting}"
-                       automation:AutomationProperties.Name="删除进度" />
-          <TextBlock Text="{Binding DeleteStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                     Classes="liveStatus" />
-          <TextBlock Text="{Binding DeleteErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
-                     Classes="liveError" IsVisible="{Binding HasDeleteError}" />
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border x:Name="CardLocation" Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="数据位置" Classes="sectionTitle" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
+            <TextBox Text="{Binding DataDirectory}" IsReadOnly="True"
+                     automation:AutomationProperties.Name="数据目录" />
+            <Button Grid.Column="1" Classes="secondary" Content="打开目录"
+                    Command="{Binding OpenDataDirectoryCommand}"
+                    IsEnabled="{Binding HasDataDirectory}"
+                    automation:AutomationProperties.Name="打开数据目录" />
+          </Grid>
+          <TextBlock Text="数据库与媒体均在本机加密存储；此目录不含明文导出或密钥。"
+                     Classes="helper" />
         </StackPanel>
       </Border>
 
-      <Border x:Name="CardExport" Grid.Row="0" Grid.Column="1" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
-        <StackPanel Spacing="{DynamicResource SpacingLg}">
-          <TextBlock Text="导出与保留" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding ExportNotice}" TextWrapping="Wrap" />
+      <Border x:Name="CardBackup" Classes="pageCard" IsVisible="{Binding HasBackupSupport}">
+        <StackPanel Spacing="{DynamicResource SpacingMd}">
+          <TextBlock Text="数据备份与恢复" Classes="sectionTitle" />
+          <TextBlock Text="加密备份是可跨机器迁移的独立 ZIP（数据库 + 媒体 + 主密钥），使用导出时生成的备份密钥加密。密钥不会保存在应用内，请与备份文件分开保存；丢失密钥后备份无法恢复。恢复会先解密校验，重启后覆盖当前数据库与媒体。"
+                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <Border Background="{DynamicResource SuccessBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}">
             <TextBlock Text="所有导出均在本机生成，不经过云端。删除数据前请先导出需要保留的日报、问答或加密备份。"
                        TextWrapping="Wrap" Foreground="{DynamicResource SuccessForegroundBrush}" />
           </Border>
-        </StackPanel>
-      </Border>
-
-      <Border x:Name="CardBackup" Grid.Row="1" Grid.ColumnSpan="2" Classes="pageCard"
-              Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12" IsVisible="{Binding HasBackupSupport}">
-        <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="数据备份与恢复" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="加密备份是可跨机器迁移的独立 ZIP（数据库 + 媒体 + 主密钥），使用导出时生成的备份密钥加密。密钥不会保存在应用内，请与备份文件分开保存；丢失密钥后备份无法恢复。恢复会先解密校验，重启后覆盖当前数据库与媒体。"
-                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <WrapPanel>
             <Button Classes="secondary" Content="导出加密备份…" Command="{Binding BackupCommand}"
                     IsEnabled="{Binding CanStartBackup}" IsVisible="{Binding !IsAwaitingBackupKey}" Margin="0,0,8,8"
@@ -124,10 +104,9 @@
         </StackPanel>
       </Border>
 
-      <Border x:Name="CardRetention" Grid.Row="2" Grid.ColumnSpan="2" Classes="pageCard"
-              Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasRetentionSettings}">
+      <Border x:Name="CardRetention" Classes="pageCard" IsVisible="{Binding HasRetentionSettings}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="保留与清理" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="保留与清理" Classes="sectionTitle" />
           <TextBlock Text="{Binding RetentionPolicyText}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
           <!-- 标签在上、输入在下：三个标签宽度不同，横排时输入框起点对不齐。 -->
           <Grid ColumnDefinitions="*,*,*" ColumnSpacing="{DynamicResource SpacingLg}">
@@ -170,6 +149,34 @@
                      TextWrapping="Wrap" Classes="liveError" IsVisible="{Binding HasRetentionError}" />
         </StackPanel>
       </Border>
-    </Grid>
+
+      <Border x:Name="CardDelete" Classes="pageCard">
+        <StackPanel Spacing="{DynamicResource SpacingLg}">
+          <TextBlock Text="删除本地数据" Classes="sectionTitle" />
+          <TextBlock Text="{Binding RetentionNotice}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
+          <DatePicker SelectedDate="{Binding SelectedDate}" Initialized="OnDatePickerInitialized"
+                      automation:AutomationProperties.Name="要删除的日期" />
+          <WrapPanel>
+            <Button Classes="danger" Content="{Binding DeleteDateButtonText}"
+                    Command="{Binding DeleteDateCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="{Binding DeleteDateButtonText}" />
+            <Button Classes="danger" Content="{Binding DeleteAllButtonText}"
+                    Command="{Binding DeleteAllCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8"
+                    automation:AutomationProperties.Name="{Binding DeleteAllButtonText}" />
+            <Button Classes="secondary" Content="取消" Command="{Binding CancelPendingCommand}"
+                    IsVisible="{Binding HasPendingDeletion}" IsEnabled="{Binding !IsBusy}" Margin="0,0,8,8" />
+          </WrapPanel>
+          <Border Background="{DynamicResource DangerBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasPendingDeletion}">
+            <TextBlock Text="{Binding PendingText}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap" />
+          </Border>
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPulse}" IsVisible="{Binding IsDeleting}"
+                       automation:AutomationProperties.Name="删除进度" />
+          <TextBlock Text="{Binding DeleteStatusMessage}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                     Classes="liveStatus" />
+          <TextBlock Text="{Binding DeleteErrorMessage}" Foreground="{DynamicResource DangerForegroundBrush}" TextWrapping="Wrap"
+                     Classes="liveError" IsVisible="{Binding HasDeleteError}" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
   </ScrollViewer>
 </UserControl>

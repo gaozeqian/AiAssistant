@@ -579,7 +579,7 @@ public sealed partial class DesktopViewModelTests
         main.Show();
         await shell.InitializeAsync();
 
-        var settings = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var settings = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<TextBox>()
             .Any(box => AutomationProperties.GetName(box) == "应用与窗口黑名单关键字"));
         var blacklist = settings.GetVisualDescendants().OfType<TextBox>()
@@ -597,11 +597,11 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.VoiceSettingsView>().Any());
         Assert.True(shell.Capture.HasUnsavedChanges);
 
-        var captureIndex = shell.SettingsWindow.Categories
+        var privacyIndex = shell.SettingsWindow.Categories
             .Select((category, index) => (category, index))
-            .Single(item => item.category.Key == SettingsCategory.Capture).index;
-        shell.SettingsWindow.SelectedCategoryIndex = captureIndex;
-        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+            .Single(item => item.category.Key == SettingsCategory.Privacy).index;
+        shell.SettingsWindow.SelectedCategoryIndex = privacyIndex;
+        await WaitUntilAsync(() => settings.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
         Assert.Contains("私人银行网银", shell.Capture.BlacklistText, StringComparison.Ordinal);
         settings.Close();
         main.Close();
@@ -1053,8 +1053,9 @@ public sealed partial class DesktopViewModelTests
     private sealed record FullShellOptions(IEventRepository Repository, IEvidenceSearch EvidenceSearch, IModelConfigurationAdmin ModelConfiguration, IReportJobQueue JobQueue);
 
     /// <summary>
-    /// Shell with every optional section present and populated: all nine tabs render the same content a
-    /// long-running install shows (events, a report version, a voice command, model + MCP settings).
+    /// Shell with every optional section present and populated: all settings categories render the
+    /// same content a long-running install shows (events, a report version, a voice command,
+    /// model + MCP settings).
     /// </summary>
     private static ShellViewModel CreateFullShell(
         IEventRepository? repository = null,

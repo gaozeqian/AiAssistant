@@ -31,7 +31,7 @@ public sealed partial class DesktopViewModelTests
     {
         using var shell = CreateShell();
         await shell.InitializeAsync();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await WaitUntilAsync(() => PrimaryButton(window) is not null);
 
         var button = PrimaryButton(window);
@@ -577,23 +577,18 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task Reports_CategoryOverridesParseAndPersist() => RunInHeadlessSession(async () =>
+    public Task Projects_CategoryOverridesParseAndPersist() => RunInHeadlessSession(async () =>
     {
-        var clock = new SystemClock();
         var preferences = new FakeUserPreferencesAdmin();
-        using var reports = new ReportsViewModel(
-            new ReportUseCase(new FakeReportJobQueue(), new FakeReportRepository(), clock),
-            TempArtifactDirectory.CreatePath("reports-categories"),
-            clock,
-            preferences: preferences);
-        reports.CategoryOverridesText = "Rider=文档\nSlack=沟通\n坏行";
+        var projects = new ProjectSettingsViewModel(preferences: preferences);
+        projects.CategoryOverridesText = "Rider=文档\nSlack=沟通\n坏行";
 
-        await reports.SaveCategoryOverridesCommand.ExecuteAsync(null);
+        await projects.SaveCategoryOverridesCommand.ExecuteAsync(null);
 
         Assert.Equal("Documentation", preferences.Current.AppCategoryOverrides?["Rider"]);
         Assert.Equal("Communication", preferences.Current.AppCategoryOverrides?["Slack"]);
-        Assert.Contains("忽略 1 行", reports.CategoryOverridesStatusMessage, StringComparison.Ordinal);
-        Assert.Contains("Rider=文档", reports.CategoryOverridesText, StringComparison.Ordinal);
+        Assert.Contains("忽略 1 行", projects.CategoryOverridesStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("Rider=文档", projects.CategoryOverridesText, StringComparison.Ordinal);
     });
 
     private sealed class FakeWeeklyRepository : IWeeklyReportRepository
@@ -822,31 +817,33 @@ public sealed partial class DesktopViewModelTests
     {
         using var shell = CreateShell();
         await shell.InitializeAsync();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture, width: 1600, height: 900);
-        await WaitUntilAsync(() => Named<Border>(window, "CardPrivacy") is not null);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy, width: 1600, height: 900);
+        await WaitUntilAsync(() => Named<Border>(window, "CardMasking") is not null);
 
-        var capture = Named<Border>(window, "CardCapture")!;
-        var privacy = Named<Border>(window, "CardPrivacy")!;
+        var masking = Named<Border>(window, "CardMasking")!;
+        var channels = Named<Border>(window, "CardChannels")!;
         var transparency = Named<Border>(window, "CardTransparency")!;
-        Assert.Equal(0, Grid.GetRow(privacy));
-        Assert.Equal(1, Grid.GetColumn(privacy));
+        Assert.Equal(0, Grid.GetRow(masking));
+        Assert.Equal(0, Grid.GetColumn(masking));
+        Assert.Equal(0, Grid.GetRow(channels));
+        Assert.Equal(1, Grid.GetColumn(channels));
         Assert.Equal(1, Grid.GetRow(transparency));
         Assert.Equal(2, Grid.GetColumnSpan(transparency));
 
         window.Width = 900;
-        await WaitUntilAsync(() => Grid.GetRow(privacy) == 1);
+        await WaitUntilAsync(() => Grid.GetRow(channels) == 1);
 
-        // 窄屏：两张卡改为纵向堆叠，占满整行；透明度卡排在其后而不是被覆盖。
-        Assert.Equal(0, Grid.GetRow(capture));
-        Assert.Equal(1, Grid.GetRow(privacy));
-        Assert.Equal(0, Grid.GetColumn(privacy));
-        Assert.Equal(1, Grid.GetColumnSpan(privacy));
+        // 窄屏：遮罩与证据通道改为纵向堆叠；透明度与黑名单顺延。
+        Assert.Equal(0, Grid.GetRow(masking));
+        Assert.Equal(1, Grid.GetRow(channels));
+        Assert.Equal(0, Grid.GetColumn(channels));
+        Assert.Equal(1, Grid.GetColumnSpan(channels));
         Assert.Equal(2, Grid.GetRow(transparency));
         Assert.Equal(1, Grid.GetColumnSpan(transparency));
 
         window.Width = 1600;
-        await WaitUntilAsync(() => Grid.GetRow(privacy) == 0);
-        Assert.Equal(1, Grid.GetColumn(privacy));
+        await WaitUntilAsync(() => Grid.GetRow(channels) == 0);
+        Assert.Equal(1, Grid.GetColumn(channels));
         Assert.Equal(1, Grid.GetRow(transparency));
         window.Close();
     });
@@ -865,7 +862,7 @@ public sealed partial class DesktopViewModelTests
         shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
         Assert.Equal((int)WorkspaceKind.Timeline, shell.SelectedWorkspaceIndex);
         Assert.True(shell.Capture.HasUnsavedChanges);
-        Assert.Contains(shell.SettingsWindow!.Categories, category => category.Key == SettingsCategory.Capture);
+        Assert.Contains(shell.SettingsWindow!.Categories, category => category.Key == SettingsCategory.Privacy);
     }
 
     [Fact]

@@ -174,9 +174,9 @@
                      IsVisible="{Binding HasVectorRebuildStatus}" />
         </StackPanel>
       </Border>
-      <Border Classes="pageCard">
+      <Border Classes="pageCard" automation:AutomationProperties.Name="数据边界">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="本机数据地图" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="数据边界" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
           <TextBlock Text="下列内容默认只在本机产生与保存；只有模型请求和本地 MCP 会离开当前进程边界。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">

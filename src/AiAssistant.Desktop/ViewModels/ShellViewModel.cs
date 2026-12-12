@@ -40,7 +40,6 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         MeetingsViewModel? meetings = null,
         SettingsViewModel? settings = null,
         ShellNavigationHub? navigationHub = null,
-        string? dataDirectory = null,
         Func<bool>? isCaptureStarted = null)
     {
         _preferences = preferences;
@@ -57,10 +56,10 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Meetings = meetings;
         GeneralSettings = new GeneralSettingsViewModel(
             _preferences,
-            dataDirectory,
             ApplyThemeChoice,
             () => IsShortcutHelpVisible = true,
-            () => _ = OpenOnboardingAsync());
+            () => _ = OpenOnboardingAsync(),
+            Capture);
         SettingsWindow = new SettingsWindowViewModel(Settings, Capture, Voice, Data, Reports, GeneralSettings);
         _voiceNavigation = voiceNavigation;
         _navigationHub = navigationHub ?? new ShellNavigationHub();

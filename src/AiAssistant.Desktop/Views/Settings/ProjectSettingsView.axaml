@@ -8,8 +8,8 @@
     <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
       <Border Classes="pageCard" IsVisible="{Binding HasRepository}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="项目与归因" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="项目规则把窗口标题、应用名、浏览器 Host/路径或文件名映射到项目；日报里的“项目进展”优先使用这些规则。规则只影响报告，不改写原始活动。"
+          <TextBlock Text="项目、归因与分类" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="项目规则把窗口标题、应用名、浏览器 Host/路径或文件名映射到项目，日报里的“项目进展”优先使用这些规则；下方应用分类覆盖把应用名映射到报告统计类别。两者只影响报告，不改写原始活动。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
 
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
@@ -98,6 +98,24 @@
           <TextBlock Text="{Binding StatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
                      Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus"
                      IsVisible="{Binding HasStatus}" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="pageCard" automation:AutomationProperties.Name="应用分类覆盖设置">
+        <StackPanel Spacing="{DynamicResource SpacingSm}">
+          <TextBlock Text="应用分类覆盖" Classes="sectionTitle" />
+          <TextBlock Text="每行一条：应用名=类别。可选：开发、沟通、文档、会议、浏览、设计、媒体、文件、效率、未分类。"
+                     Classes="helper" TextWrapping="Wrap" />
+          <TextBox Text="{Binding CategoryOverridesText, UpdateSourceTrigger=PropertyChanged}"
+                   AcceptsReturn="True" MinHeight="96" MaxHeight="180"
+                   PlaceholderText="Rider=开发&#10;Slack=沟通"
+                   automation:AutomationProperties.Name="应用分类覆盖" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding CategoryOverridesStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="secondary" Content="保存分类" Command="{Binding SaveCategoryOverridesCommand}"
+                    automation:AutomationProperties.Name="保存应用分类覆盖" />
+          </Grid>
         </StackPanel>
       </Border>
     </StackPanel>

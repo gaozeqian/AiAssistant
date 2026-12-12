@@ -918,7 +918,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
 
             if (ProjectOptions.Count == 0)
             {
-                ProjectCorrectionStatus = "尚未创建项目；可在「设置 → 项目与归因」中添加。";
+                ProjectCorrectionStatus = "尚未创建项目；可在「设置 → 项目、归因与分类」中添加。";
             }
         }
         catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
@@ -1355,7 +1355,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             var confirmed = await dialogs.ConfirmAsync(
                 new DialogConfirmRequest(
                     "排除此应用",
-                    $"排除「{app}」后，后续采集会跳过该应用；可在「设置 → 采集与隐私」中撤销。",
+                    $"排除「{app}」后，后续采集会跳过该应用；可在「设置 → 隐私与证据」中撤销。",
                     ConfirmText: "排除应用",
                     CancelText: "取消",
                     Destructive: true,
@@ -1393,7 +1393,7 @@ public sealed class TimelineViewModel : ObservableObject, IDisposable
             await _preferences.SetCaptureBlacklistAsync(patterns, CancellationToken.None);
             await _capture.UpdateBlacklistAsync(patterns, CancellationToken.None);
             IsExcludeArmed = false;
-            StatusMessage = $"已排除 {app}：后续采集会跳过该应用；可在「设置 → 采集与隐私」中撤销。";
+            StatusMessage = $"已排除 {app}：后续采集会跳过该应用；可在「设置 → 隐私与证据」中撤销。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or AiAssistantDomainException)
         {

@@ -71,7 +71,7 @@ public sealed partial class DesktopViewModelTests
     {
         using var shell = CreateShell();
         await shell.InitializeAsync();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
 
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ToggleSwitch>()
             .Any(toggle => AutomationProperties.GetName(toggle) == "浏览器标签页上报"));

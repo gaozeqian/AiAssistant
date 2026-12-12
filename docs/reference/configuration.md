@@ -16,7 +16,7 @@
 
 ### 桌面偏好
 
-`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口、首启向导进度（`onboardingState`：`NotStarted` / `Permissions` / `Model` / `Privacy` / `Done` / `Skipped`）、公网授权审计历史（`publicCloudConsentHistory`：时间、授予/撤销、说明，仅元数据）、报告展示（`reportTemplate`：`Daily` / `Weekly` / `Standup`，以及 `reportIncludeSummary` / `reportIncludeTimeline` / `reportIncludeStats` / `reportIncludeStandup` 章节开关）与应用分类覆盖（`appCategoryOverrides`：应用名 → 类别 ID）。授权本身仍按会话生效，历史不会让下次启动自动获得授权。语音命令开关为 `true` 时应用启动即进入待唤醒状态，不需要每次重启后手动开启。主题值为 `system` 时显式跟随系统，且优先于 `AIASSISTANT_THEME` 的一次性初值。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
+`preferences.json` 保存桌面端可编辑、且过去只能通过环境变量设置的项目：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口、首启向导进度（`onboardingState`：`NotStarted` / `Permissions` / `Model` / `Privacy` / `Done` / `Skipped`）、公网授权审计历史（`publicCloudConsentHistory`：时间、授予/撤销、说明，仅元数据）、报告展示（`reportTemplate`：`Daily` / `Weekly` / `Standup`，以及 `reportIncludeSummary` / `reportIncludeTimeline` / `reportIncludeStats` / `reportIncludeStandup` 章节开关）与应用分类覆盖（`appCategoryOverrides`：应用名 → 类别 ID，设置 → 项目、归因与分类）。授权本身仍按会话生效，历史不会让下次启动自动获得授权。语音命令开关为 `true` 时应用启动即进入待唤醒状态，不需要每次重启后手动开启。主题值为 `system` 时显式跟随系统，且优先于 `AIASSISTANT_THEME` 的一次性初值。优先级为 **UI 保存值 > 环境变量初值 > 内置默认值**；未在 UI 选择过的字段省略，删除文件即回到环境变量/默认值。各变量的 UI 入口见 [环境变量](environment-variables.md)。
 
 ### 窗口状态
 

@@ -47,7 +47,7 @@ public sealed class SettingsViewModel : ObservableObject, IUnsavedChangesSource,
         _vectorRebuild = vectorRebuildProgress;
         ModelConfig = new ModelConfigurationEditorViewModel(modelConfiguration, publicCloudConsent, connectionTester);
         ModelAdvisor = new LocalModelAdvisorViewModel(localModelAdvisor, ModelConfig);
-        Projects = new ProjectSettingsViewModel(projectRepository);
+        Projects = new ProjectSettingsViewModel(projectRepository, userPreferences);
         Projects.ProjectsChanged += (_, _) => ProjectsChanged?.Invoke(this, EventArgs.Empty);
         _ = Projects.InitializeAsync();
         Calendar = new CalendarSettingsViewModel(userPreferences, calendarSync, calendarCredentials);

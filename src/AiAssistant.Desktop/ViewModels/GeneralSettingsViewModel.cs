@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Desktop.Services;
 using AiAssistant.Desktop.UiState;
@@ -9,8 +7,8 @@ using CommunityToolkit.Mvvm.Input;
 namespace AiAssistant.Desktop.ViewModels;
 
 /// <summary>
-/// General settings: theme (system/light/dark), startup/show behavior, data directory and the
-/// first-run wizard entry point. Theme and startup apply immediately; there is no explicit save.
+/// General settings: theme (system/light/dark), startup/show behavior, auto-start and the first-run
+/// wizard entry point. Theme and startup apply immediately; there is no explicit save.
 /// </summary>
 public sealed class GeneralSettingsViewModel : ObservableObject
 {
@@ -24,15 +22,15 @@ public sealed class GeneralSettingsViewModel : ObservableObject
 
     public GeneralSettingsViewModel(
         IUserPreferencesAdmin? preferences,
-        string? dataDirectory,
         Action<ThemeChoice>? applyTheme,
         Action? showShortcuts,
-        Action? reopenOnboarding)
+        Action? reopenOnboarding,
+        CaptureControlViewModel? capture = null)
     {
         _applyTheme = applyTheme;
         _showShortcuts = showShortcuts;
         _reopenOnboarding = reopenOnboarding;
-        DataDirectory = string.IsNullOrWhiteSpace(dataDirectory) ? "未接入数据目录" : dataDirectory;
+        Capture = capture;
         _selectedTheme = preferences?.Current.Theme switch
         {
             "light" => ThemeChoice.Light,
@@ -43,14 +41,14 @@ public sealed class GeneralSettingsViewModel : ObservableObject
         SelectSystemThemeCommand = new RelayCommand(() => SelectedTheme = ThemeChoice.System);
         SelectLightThemeCommand = new RelayCommand(() => SelectedTheme = ThemeChoice.Light);
         SelectDarkThemeCommand = new RelayCommand(() => SelectedTheme = ThemeChoice.Dark);
-        OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
         ShowShortcutsCommand = new RelayCommand(() => _showShortcuts?.Invoke());
         ReopenOnboardingCommand = new RelayCommand(() => _reopenOnboarding?.Invoke());
     }
 
-    public string DataDirectory { get; }
+    /// <summary>The shared capture view model that owns the login auto-start toggle.</summary>
+    public CaptureControlViewModel? Capture { get; }
 
-    public bool HasDataDirectory => DataDirectory != "未接入数据目录";
+    public bool HasCapture => Capture is not null;
 
     public bool CanEditStartup => _uiStateStore is not null;
 
@@ -99,8 +97,6 @@ public sealed class GeneralSettingsViewModel : ObservableObject
 
     public IRelayCommand SelectDarkThemeCommand { get; }
 
-    public IRelayCommand OpenDataDirectoryCommand { get; }
-
     public IRelayCommand ShowShortcutsCommand { get; }
 
     public IRelayCommand ReopenOnboardingCommand { get; }
@@ -137,27 +133,5 @@ public sealed class GeneralSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSystemTheme));
         OnPropertyChanged(nameof(IsLightTheme));
         OnPropertyChanged(nameof(IsDarkTheme));
-    }
-
-    private void OpenDataDirectory()
-    {
-        if (!HasDataDirectory)
-        {
-            return;
-        }
-
-        try
-        {
-            var startInfo = OperatingSystem.IsWindows()
-                ? new ProcessStartInfo("explorer.exe", $"\"{DataDirectory}\"") { UseShellExecute = true }
-                : OperatingSystem.IsMacOS()
-                    ? new ProcessStartInfo("open", $"\"{DataDirectory}\"") { UseShellExecute = true }
-                    : new ProcessStartInfo("xdg-open", $"\"{DataDirectory}\"") { UseShellExecute = true };
-            Process.Start(startInfo);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
-        {
-            SuppressedExceptionLog.Trace("Desktop.GeneralSettingsViewModel.OpenDataDirectory", ex);
-        }
     }
 }

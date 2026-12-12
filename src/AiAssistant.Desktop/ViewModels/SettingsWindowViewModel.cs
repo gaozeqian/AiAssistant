@@ -7,13 +7,13 @@ namespace AiAssistant.Desktop.ViewModels;
 public sealed record SettingsCategoryItem(
     SettingsCategory Key,
     string Title,
-    string Group,
     string Description,
     object ViewModel,
     Func<bool>? IsDirty = null,
     Func<CancellationToken, Task>? SaveAsync = null,
     Func<CancellationToken, Task>? DiscardAsync = null,
-    bool RestartRequired = false) : ISettingsCategory
+    bool RestartRequired = false,
+    Func<bool>? NeedsRestartAfterSave = null) : ISettingsCategory
 {
     public bool HasUnsavedChanges =>
         IsDirty?.Invoke() ?? (ViewModel as IUnsavedChangesSource)?.HasUnsavedChanges == true;
@@ -34,7 +34,7 @@ public sealed record SettingsSearchResult(
     string? AnchorAutomationName = null);
 
 /// <summary>
-/// Hosts the nine settings categories, the category search index and the dirty/restart prompts.
+/// Hosts the settings categories, the category search index and the dirty/restart prompts.
 /// Categories share the same view-model instances as the rest of the app; nothing is copied.
 /// </summary>
 public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
@@ -62,31 +62,43 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
             categories.Add(new SettingsCategoryItem(
                 SettingsCategory.General,
                 "常规与外观",
-                "应用",
-                "主题、启动与窗口行为、数据目录与首启向导。",
+                "主题、启动与窗口行为、键盘快捷键与首启向导。",
                 general));
         }
 
         categories.Add(new SettingsCategoryItem(
             SettingsCategory.Capture,
-            "采集与隐私",
-            "应用",
-            "采集状态、敏感遮罩、证据通道、黑名单与文件采集范围。",
+            "采集",
+            "采集状态、立即快照、文件采集范围与采集节奏。",
             capture,
-            SaveAsync: ct => SaveCaptureAsync(capture, ct),
+            IsDirty: () => capture.HasCapturePageChanges,
+            SaveAsync: async _ => await capture.SaveCaptureSettingsCommand.ExecuteAsync(null),
             DiscardAsync: _ =>
             {
-                capture.DiscardChanges();
+                capture.DiscardCapturePageChanges();
                 return Task.CompletedTask;
             },
-            RestartRequired: true));
+            RestartRequired: true,
+            NeedsRestartAfterSave: () => capture.LastCaptureSaveRequiresRestart));
+
+        categories.Add(new SettingsCategoryItem(
+            SettingsCategory.Privacy,
+            "隐私与证据",
+            "敏感截图遮罩、今日采集透明度、证据通道与应用/窗口黑名单。",
+            capture,
+            IsDirty: () => capture.HasPrivacyChanges,
+            SaveAsync: async _ => await capture.SaveBlacklistCommand.ExecuteAsync(null),
+            DiscardAsync: _ =>
+            {
+                capture.DiscardPrivacyChanges();
+                return Task.CompletedTask;
+            }));
 
         if (voice is not null)
         {
             categories.Add(new SettingsCategoryItem(
                 SettingsCategory.Voice,
                 "语音",
-                "应用",
                 "唤醒、识别引擎、命令音频与最近命令记录。",
                 voice,
                 SaveAsync: async _ => await voice.SaveVoiceEngineCommand.ExecuteAsync(null),
@@ -103,8 +115,7 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
             categories.Add(new SettingsCategoryItem(
                 SettingsCategory.Reports,
                 "日报与模板",
-                "应用",
-                "自动日报/周报、默认模板、章节与应用分类覆盖。",
+                "自动日报/周报、默认模板与章节。",
                 reports,
                 IsDirty: () => reports.HasUnsavedChanges,
                 SaveAsync: async _ =>
@@ -125,8 +136,7 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
         categories.Add(new SettingsCategoryItem(
             SettingsCategory.Model,
             "模型与端点",
-            "集成",
-            "对话/向量模型、本机运行时、连接测试与公网授权。",
+            "对话/向量模型、本机运行时、数据边界与公网授权。",
             settings,
             IsDirty: () => settings.HasUnsavedModelChanges,
             SaveAsync: async _ => await settings.ModelConfig.SaveModelConfigurationCommand.ExecuteAsync(null),
@@ -139,9 +149,8 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
 
         categories.Add(new SettingsCategoryItem(
             SettingsCategory.Projects,
-            "项目与归因",
-            "集成",
-            "项目与规则把窗口标题、应用名、浏览器路径或文件名映射到项目。",
+            "项目、归因与分类",
+            "项目、规则与应用分类覆盖把窗口标题、应用名、浏览器路径或文件名映射到项目与报告分类。",
             settings.Projects,
             IsDirty: () => settings.Projects.HasUnsavedChanges,
             SaveAsync: async _ => await settings.Projects.SaveChangesAsync(),
@@ -153,9 +162,8 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
 
         categories.Add(new SettingsCategoryItem(
             SettingsCategory.Calendar,
-            "日历（只读）",
-            "集成",
-            "本地 .ics 或 HTTPS CalDAV，只作为日报/周报的背景。",
+            "日历",
+            "只读的本地 .ics 或 HTTPS CalDAV，只作为日报/周报的背景。",
             settings.Calendar,
             IsDirty: () => settings.Calendar.HasUnsavedChanges,
             SaveAsync: async _ => await settings.Calendar.SaveCommand.ExecuteAsync(null),
@@ -168,7 +176,6 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
         categories.Add(new SettingsCategoryItem(
             SettingsCategory.Mcp,
             "本地 MCP",
-            "集成",
             "只读本地 MCP 的开关、端口与访问令牌。",
             settings,
             IsDirty: () => settings.HasUnsavedMcpChanges,
@@ -185,8 +192,7 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
             categories.Add(new SettingsCategoryItem(
                 SettingsCategory.Data,
                 "数据与存储",
-                "数据",
-                "保留期、加密备份与恢复、按日或全量删除。",
+                "数据位置、保留期、加密备份与恢复、按日或全量删除。",
                 data,
                 SaveAsync: async _ =>
                 {
@@ -320,15 +326,6 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
         // Categories are owned by the composition root (shared with the shell); nothing to dispose.
     }
 
-    private static async Task SaveCaptureAsync(CaptureControlViewModel capture, CancellationToken ct)
-    {
-        await capture.SaveBlacklistCommand.ExecuteAsync(null);
-        if (capture.HasCapturePreferences)
-        {
-            await capture.SaveCaptureSettingsCommand.ExecuteAsync(null);
-        }
-    }
-
     private static List<SettingsSearchResult> BuildSearchIndex(
         IReadOnlyList<SettingsCategoryItem> categories)
     {
@@ -339,7 +336,7 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
                 category.Key,
                 category.Title,
                 category.Title,
-                $"{category.Title} {category.Group} {category.Description}"));
+                $"{category.Title} {category.Description}"));
         }
 
         void Add(SettingsCategory category, string title, string keywords, string? anchor = null)
@@ -353,28 +350,33 @@ public sealed class SettingsWindowViewModel : ObservableObject, IDisposable
 
         Add(SettingsCategory.General, "主题", "外观 深色 浅色 跟随系统", "主题跟随系统");
         Add(SettingsCategory.General, "启动时显示主窗口", "启动 窗口 托盘", "启动时显示主窗口");
-        Add(SettingsCategory.General, "数据目录", "路径 打开 存储位置", "数据目录");
+        Add(SettingsCategory.General, "开机自启", "随系统启动 登录 启动", "开机自启");
         Add(SettingsCategory.General, "键盘快捷键", "F1 Ctrl", "查看键盘快捷键");
         Add(SettingsCategory.General, "首启向导", "重新打开 权限 模型 隐私", "重新打开首启向导");
-        Add(SettingsCategory.Capture, "敏感截图遮罩", "密码 密钥 银行卡 隐私", "自动隐藏敏感截图");
-        Add(SettingsCategory.Capture, "证据通道", "会议转录 浏览器标签页", "会议转录");
-        Add(SettingsCategory.Capture, "应用与窗口黑名单", "排除 隐私 浏览器", "应用与窗口黑名单关键字");
+        Add(SettingsCategory.Capture, "立即快照", "截图 手动 采集状态", "立即快照");
         Add(SettingsCategory.Capture, "文件采集白名单", "目录 采集范围", "文件采集白名单目录");
         Add(SettingsCategory.Capture, "采集节奏", "空闲 补帧 秒", "采集空闲秒数");
+        Add(SettingsCategory.Privacy, "敏感截图遮罩", "密码 密钥 银行卡 隐私", "自动隐藏敏感截图");
+        Add(SettingsCategory.Privacy, "今日采集了什么", "透明度 应用 来源 排除", "刷新今日采集面板");
+        Add(SettingsCategory.Privacy, "证据通道", "会议转录 浏览器标签页", "会议转录");
+        Add(SettingsCategory.Privacy, "应用与窗口黑名单", "排除 隐私 浏览器", "应用与窗口黑名单关键字");
         Add(SettingsCategory.Voice, "唤醒提示音", "语音 唤醒词", "唤醒提示音");
         Add(SettingsCategory.Voice, "命令音频", "留存 重听 清理", "记录命令音频");
         Add(SettingsCategory.Voice, "识别引擎", "sherpa whisper ASR", "识别引擎");
+        Add(SettingsCategory.Voice, "命令记录", "历史 重听 清理", "刷新命令记录");
         Add(SettingsCategory.Reports, "自动日报", "定时 每天 报告", "自动日报设置");
         Add(SettingsCategory.Reports, "自动周报", "定时 每周 报告", "自动周报设置");
         Add(SettingsCategory.Reports, "报告模板", "章节 站会 输出对象", "报告模板设置");
-        Add(SettingsCategory.Reports, "应用分类覆盖", "类别 应用名", "应用分类覆盖设置");
         Add(SettingsCategory.Model, "对话模型", "端点 模型名 接口地址 密钥", "对话模型名");
         Add(SettingsCategory.Model, "向量模型", "embedding 语义检索", "向量模型名");
         Add(SettingsCategory.Model, "本机运行时", "Ollama LM Studio vLLM", "检测本机模型运行时");
+        Add(SettingsCategory.Model, "数据边界", "数据地图 外发 模型请求 本地 MCP", "数据边界");
         Add(SettingsCategory.Model, "公网授权", "PublicCloud 数据边界", "确认公网模型数据边界");
         Add(SettingsCategory.Projects, "项目", "归因 规则", "新项目名");
+        Add(SettingsCategory.Projects, "应用分类覆盖", "类别 应用名 报告分类", "应用分类覆盖");
         Add(SettingsCategory.Calendar, "日历", "ics CalDAV 同步", "日历来源");
         Add(SettingsCategory.Mcp, "本地 MCP", "端口 令牌 loopback", "本地 MCP 访问令牌");
+        Add(SettingsCategory.Data, "数据目录", "路径 打开 存储位置", "数据目录");
         Add(SettingsCategory.Data, "保留与清理", "媒体 命令音频 存储上限", "保存保留设置");
         Add(SettingsCategory.Data, "加密备份", "恢复 导出 ZIP", "导出加密备份");
         Add(SettingsCategory.Data, "删除数据", "按日 清空 隐私", "删除该日数据");

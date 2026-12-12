@@ -237,7 +237,7 @@
               </StackPanel>
 
               <controls:EmptyState Title="这一天还没有活动"
-                                   Description="换个日期，或在「设置 → 采集与隐私」确认采集已开启。"
+                                   Description="换个日期，或在「设置 → 采集」确认采集已开启。"
                                    IsVisible="{Binding !HasEvents}"
                                    automation:AutomationProperties.Name="时间线详情空态">
                 <controls:EmptyState.Action>

@@ -35,6 +35,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
     private bool _isTransparencyBusy;
     private bool _sensitiveScreenshotMaskingEnabled = true;
     private string _sensitiveMaskingStatusMessage = string.Empty;
+    private bool _lastCaptureSaveRequiresRestart;
     private bool _disposed;
 
     // 上次载入/保存时的值：用于判断"有未保存的修改"，避免切页时静默丢弃编辑内容。
@@ -62,7 +63,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         Channels = new PrivacyChannelViewModel(privacyChannels);
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
         ApplyCapturePreferences();
-        CaptureSavedBaseline();
+        PrivacySavedBaseline();
         _capture.MetricsUpdated += OnMetricsUpdated;
         ApplyMetrics(_capture.GetMetrics());
     }
@@ -170,20 +171,34 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         {
             if (SetProperty(ref _blacklistText, value))
             {
+                OnPropertyChanged(nameof(HasPrivacyChanges));
                 OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
     }
 
-    /// <summary>
-    /// True when the blacklist or the file-capture settings differ from what is persisted. The shell
-    /// uses it to warn before a tab switch would drop the edits.
-    /// </summary>
-    public bool HasUnsavedChanges =>
-        !string.Equals(BlacklistText, _savedBlacklistText, StringComparison.Ordinal) ||
+    /// <summary>True when the blacklist draft differs from what is persisted.</summary>
+    public bool HasPrivacyChanges =>
+        !string.Equals(BlacklistText, _savedBlacklistText, StringComparison.Ordinal);
+
+    /// <summary>True when the file-capture scope or cadence draft differs from what is persisted.</summary>
+    public bool HasCapturePageChanges =>
         !string.Equals(CaptureDirectoriesText, _savedCaptureDirectoriesText, StringComparison.Ordinal) ||
         CaptureIdleSeconds != _savedCaptureIdleSeconds ||
         CaptureMaxFrameSeconds != _savedCaptureMaxFrameSeconds;
+
+    /// <summary>
+    /// True when either the privacy page or the capture page has edits. The shell uses it to warn
+    /// before a quit would drop them; the settings window tracks the two pages separately.
+    /// </summary>
+    public bool HasUnsavedChanges => HasPrivacyChanges || HasCapturePageChanges;
+
+    /// <summary>Set by the last file-capture save; only a changed whitelist needs a restart.</summary>
+    public bool LastCaptureSaveRequiresRestart
+    {
+        get => _lastCaptureSaveRequiresRestart;
+        private set => SetProperty(ref _lastCaptureSaveRequiresRestart, value);
+    }
 
     /// <summary>False when the host did not wire the preference admin (headless tests).</summary>
     public bool HasCapturePreferences => _preferences is not null;
@@ -229,6 +244,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
             OnPropertyChanged(nameof(BroadCaptureScopeWarning));
             OnPropertyChanged(nameof(HasBroadCaptureScope));
             OnPropertyChanged(nameof(CanSaveCaptureSettings));
+            OnPropertyChanged(nameof(HasCapturePageChanges));
             OnPropertyChanged(nameof(HasUnsavedChanges));
         }
     }
@@ -278,6 +294,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         {
             if (SetProperty(ref _captureIdleSeconds, value))
             {
+                OnPropertyChanged(nameof(HasCapturePageChanges));
                 OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
@@ -290,6 +307,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         {
             if (SetProperty(ref _captureMaxFrameSeconds, value))
             {
+                OnPropertyChanged(nameof(HasCapturePageChanges));
                 OnPropertyChanged(nameof(HasUnsavedChanges));
             }
         }
@@ -455,8 +473,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         {
             await _transparency.ExcludeAppAsync(appName, CancellationToken.None);
             BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
-            _savedBlacklistText = BlacklistText;
-            OnPropertyChanged(nameof(HasUnsavedChanges));
+            PrivacySavedBaseline();
             await RefreshTransparencyAsync();
             TransparencyStatusMessage = $"已永久排除「{appName}」；重启后仍生效。";
         }
@@ -489,8 +506,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
 
             await _capture.UpdateBlacklistAsync(patterns);
             BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
-            _savedBlacklistText = BlacklistText;
-            OnPropertyChanged(nameof(HasUnsavedChanges));
+            PrivacySavedBaseline();
             BlacklistStatusMessage = "黑名单已生效并保存；匹配的应用或窗口不会写入事件";
         }, message => BlacklistStatusMessage = message);
     }
@@ -509,6 +525,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         }
 
         IsBusy = true;
+        LastCaptureSaveRequiresRestart = false;
         try
         {
             var directories = ParseCaptureDirectories();
@@ -517,6 +534,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
             var whitelistChanged = !directories.SequenceEqual(
                 _preferences.Current.CaptureDirectories,
                 StringComparer.OrdinalIgnoreCase);
+            LastCaptureSaveRequiresRestart = whitelistChanged;
             await _preferences.SetCaptureAsync(
                 directories,
                 CaptureIdleSeconds,
@@ -524,7 +542,7 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
                 CancellationToken.None);
             ApplyCapturePreferences();
             CaptureSettingsStatusMessage = whitelistChanged
-                ? $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效；文件白名单需要重启，正在重启应用…"
+                ? $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效；文件白名单需要重启应用后生效。"
                 : $"已保存 {ConfiguredDirectoryCount} 个目录：采集节奏立即生效。";
             if (whitelistChanged)
             {
@@ -600,13 +618,27 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
         CaptureIdleSeconds = current.CaptureIdleSeconds;
         CaptureMaxFrameSeconds = current.CaptureMaxFrameSeconds;
         SensitiveScreenshotMaskingEnabled = current.SensitiveScreenshotMasking;
-        CaptureSavedBaseline();
+        CapturePageSavedBaseline();
     }
 
     /// <summary>Restores the last persisted blacklist and capture settings, dropping unsaved edits.</summary>
     public void DiscardChanges()
     {
+        DiscardPrivacyChanges();
+        DiscardCapturePageChanges();
+    }
+
+    /// <summary>Drops the blacklist draft; used by the privacy category's discard prompt.</summary>
+    public void DiscardPrivacyChanges()
+    {
         BlacklistText = string.Join(Environment.NewLine, _capture.BlacklistedPatterns);
+        PrivacySavedBaseline();
+        BlacklistStatusMessage = "已放弃未保存的修改";
+    }
+
+    /// <summary>Drops the file-capture scope and cadence drafts; used by the capture category's discard prompt.</summary>
+    public void DiscardCapturePageChanges()
+    {
         if (_preferences is not null)
         {
             ApplyCapturePreferences();
@@ -616,19 +648,27 @@ public sealed class CaptureControlViewModel : ObservableObject, IUnsavedChangesS
             CaptureDirectoriesText = _savedCaptureDirectoriesText;
             CaptureIdleSeconds = _savedCaptureIdleSeconds;
             CaptureMaxFrameSeconds = _savedCaptureMaxFrameSeconds;
+            CapturePageSavedBaseline();
         }
 
-        CaptureSavedBaseline();
-        BlacklistStatusMessage = "已放弃未保存的修改";
+        CaptureSettingsStatusMessage = "已放弃未保存的修改";
     }
 
-    /// <summary>Marks the current field values as persisted, clearing <see cref="HasUnsavedChanges"/>.</summary>
-    private void CaptureSavedBaseline()
+    /// <summary>Marks the file-capture fields as persisted, clearing <see cref="HasCapturePageChanges"/>.</summary>
+    private void CapturePageSavedBaseline()
     {
-        _savedBlacklistText = BlacklistText;
         _savedCaptureDirectoriesText = CaptureDirectoriesText;
         _savedCaptureIdleSeconds = CaptureIdleSeconds;
         _savedCaptureMaxFrameSeconds = CaptureMaxFrameSeconds;
+        OnPropertyChanged(nameof(HasCapturePageChanges));
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    /// <summary>Marks the blacklist as persisted, clearing <see cref="HasPrivacyChanges"/>.</summary>
+    private void PrivacySavedBaseline()
+    {
+        _savedBlacklistText = BlacklistText;
+        OnPropertyChanged(nameof(HasPrivacyChanges));
         OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 

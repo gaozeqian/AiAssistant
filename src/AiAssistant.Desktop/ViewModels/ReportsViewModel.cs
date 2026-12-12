@@ -74,8 +74,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     private string _rangeStatus = "尚未生成区间报告";
     private string _copyStatusMessage = string.Empty;
     private string _templateStatusMessage = string.Empty;
-    private string _categoryOverridesText = string.Empty;
-    private string _categoryOverridesStatusMessage = string.Empty;
     private ReportTemplateOption _selectedTemplate;
     private ReportAudienceOption _selectedAudience;
     private bool _includeSummary = true;
@@ -137,7 +135,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         _includeTimeline = saved?.ReportIncludeTimeline ?? true;
         _includeStats = saved?.ReportIncludeStats ?? true;
         _includeStandup = saved?.ReportIncludeStandup ?? true;
-        _categoryOverridesText = FormatCategoryOverrides(saved?.AppCategoryOverrides);
         if (_progressSource is not null)
         {
             _progressSource.ProgressChanged += OnReportProgress;
@@ -160,7 +157,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
         RangeLast30DaysCommand = new RelayCommand(() => SetRangeDays(30));
         CopyMarkdownCommand = new AsyncRelayCommand(CopyMarkdownAsync, () => HasCurrentMarkdown);
         ToggleDiffCommand = new RelayCommand(ToggleDiff, () => CanCompareVersions);
-        SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
         ConfirmReportCommand = new AsyncRelayCommand(ConfirmReportAsync, () => CanConfirm);
         ReopenReportCommand = new AsyncRelayCommand(ReopenReportAsync, () => CanReopen);
         SaveReviewNoteCommand = new AsyncRelayCommand(SaveReviewNoteAsync, () => CanEditReviewNote);
@@ -324,8 +320,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     /// <summary>Opens or closes the version comparison panel for the daily report.</summary>
     public IRelayCommand ToggleDiffCommand { get; }
 
-    public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
-
     public IAsyncRelayCommand ConfirmReportCommand { get; }
 
     public IAsyncRelayCommand ReopenReportCommand { get; }
@@ -382,18 +376,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
     public bool HasWeeklyTransitions => WeeklyTransitions.Count > 0;
 
     public string WeeklyRhythmSummary => _weeklyRhythmSummary;
-
-    public string CategoryOverridesText
-    {
-        get => _categoryOverridesText;
-        set => SetProperty(ref _categoryOverridesText, value);
-    }
-
-    public string CategoryOverridesStatusMessage
-    {
-        get => _categoryOverridesStatusMessage;
-        private set => SetProperty(ref _categoryOverridesStatusMessage, value);
-    }
 
     /// <summary>周报版本选择：和日报版本列表行为一致，选中即切换正文。</summary>
     public WeeklyVersionItem? SelectedWeeklyVersion
@@ -1505,72 +1487,6 @@ public sealed class ReportsViewModel : ObservableObject, IDisposable
             IncludeStandup,
             dailyStats,
             SelectedAudience.Kind);
-
-    private static string FormatCategoryOverrides(IReadOnlyDictionary<string, string>? overrides)
-    {
-        if (overrides is null || overrides.Count == 0)
-        {
-            return string.Empty;
-        }
-
-        return string.Join(
-            '\n',
-            overrides
-                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(pair => ActivityCategoryText.TryParse(pair.Value, out var category)
-                    ? $"{pair.Key}={ActivityCategoryText.Label(category)}"
-                    : $"{pair.Key}={pair.Value}"));
-    }
-
-    private async Task SaveCategoryOverridesAsync()
-    {
-        if (_preferences is null)
-        {
-            CategoryOverridesStatusMessage = "当前环境不支持修改分类覆盖。";
-            return;
-        }
-
-        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var invalid = 0;
-        foreach (var rawLine in CategoryOverridesText.Replace('＝', '=').Split('\n'))
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            var separator = line.IndexOf('=', StringComparison.Ordinal);
-            if (separator <= 0 || separator == line.Length - 1)
-            {
-                invalid++;
-                continue;
-            }
-
-            var appName = line[..separator].Trim();
-            if (appName.Length == 0 ||
-                !ActivityCategoryText.TryParse(line[(separator + 1)..], out var category))
-            {
-                invalid++;
-                continue;
-            }
-
-            overrides[appName] = ActivityCategoryText.ToStorageValue(category);
-        }
-
-        try
-        {
-            await _preferences.SetAppCategoryOverridesAsync(overrides, CancellationToken.None);
-            CategoryOverridesText = FormatCategoryOverrides(overrides);
-            CategoryOverridesStatusMessage = invalid == 0
-                ? $"已保存 {overrides.Count} 条应用分类覆盖；新报告生效。"
-                : $"已保存 {overrides.Count} 条，忽略 {invalid} 行格式错误。";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
-        {
-            CategoryOverridesStatusMessage = "分类覆盖保存失败，请检查本地存储权限。";
-        }
-    }
 
     private void NotifyReviewStateChanged()
     {

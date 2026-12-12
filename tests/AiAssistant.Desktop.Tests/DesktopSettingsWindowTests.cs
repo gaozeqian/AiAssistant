@@ -5,6 +5,7 @@ using AiAssistant.Desktop.Services;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using AiAssistant.Desktop.Views.Settings;
+using AiAssistant.Testing.Common;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -13,7 +14,7 @@ using Avalonia.VisualTree;
 namespace AiAssistant.Desktop.Tests;
 
 /// <summary>
-/// Settings window behavior: nine categories, category search, dirty save/discard prompts, the
+/// Settings window behavior: ten categories, category search, dirty save/discard prompts, the
 /// restart prompt and the five-tab diagnostics window.
 /// </summary>
 [Trait("Category", "UI")]
@@ -29,6 +30,7 @@ public sealed partial class DesktopViewModelTests
             {
                 SettingsCategory.General,
                 SettingsCategory.Capture,
+                SettingsCategory.Privacy,
                 SettingsCategory.Voice,
                 SettingsCategory.Reports,
                 SettingsCategory.Model,
@@ -65,6 +67,22 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
+    public void SettingsWindow_SearchReflectsMovedModules()
+    {
+        using var shell = CreateFullShell();
+        var viewModel = shell.SettingsWindow;
+
+        viewModel.SearchText = "开机自启";
+        Assert.Contains(viewModel.SearchResults, result => result.Category == SettingsCategory.General);
+
+        viewModel.SearchText = "数据目录";
+        Assert.Contains(viewModel.SearchResults, result => result.Category == SettingsCategory.Data);
+
+        viewModel.SearchText = "应用分类覆盖";
+        Assert.Contains(viewModel.SearchResults, result => result.Category == SettingsCategory.Projects);
+    }
+
+    [Fact]
     public Task SettingsWindow_GeneralCategoryShowsImmediateSettings() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();
@@ -73,6 +91,7 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Button>()
             .Any(button => AutomationProperties.GetName(button) == "主题深色"));
         Assert.NotNull(ByAutomationName<CheckBox>(window, "启动时显示主窗口"));
+        Assert.NotNull(ByAutomationName<ToggleSwitch>(window, "开机自启"));
         Assert.NotNull(ByAutomationName<Button>(window, "查看键盘快捷键"));
         Assert.NotNull(ByAutomationName<Button>(window, "重新打开首启向导"));
 
@@ -104,19 +123,30 @@ public sealed partial class DesktopViewModelTests
     }
 
     [Fact]
-    public Task SettingsWindow_CaptureTogglesHaveVisibleLabels() => RunInHeadlessSession(async () =>
+    public Task SettingsWindow_PrivacyTogglesHaveVisibleLabels() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateFullShell();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<TextBlock>()
-            .Any(block => block.Text == "开机自启"));
+            .Any(block => block.Text == "自动隐藏敏感截图"));
         var labels = window.GetVisualDescendants().OfType<TextBlock>()
             .Select(block => block.Text)
             .ToHashSet(StringComparer.Ordinal);
-        Assert.Contains("开机自启", labels);
         Assert.Contains("自动隐藏敏感截图", labels);
         Assert.Contains("会议转录", labels);
         Assert.Contains("浏览器标签页上报", labels);
+        Assert.DoesNotContain("开机自启", labels);
+        window.Close();
+    });
+
+    [Fact]
+    public Task SettingsWindow_AutoStartLivesInGeneral() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateFullShell();
+        var window = CreateSettingsWindow(shell, SettingsCategory.General);
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Any(toggle => AutomationProperties.GetName(toggle) == "开机自启"));
+        Assert.NotNull(ByAutomationName<ToggleSwitch>(window, "开机自启"));
         window.Close();
     });
 
@@ -221,9 +251,9 @@ public sealed partial class DesktopViewModelTests
     public Task SettingsWindow_DirtyRailSwitchCanBeCancelled() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
 
         shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
         var dialogs = new FakeDialogService(false, false);
@@ -234,11 +264,11 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => dialogs.ConfirmCount == 2);
         Dispatcher.UIThread.RunJobs();
 
-        Assert.Equal(SettingsCategory.Capture, shell.SettingsWindow.SelectedCategory?.Key);
+        Assert.Equal(SettingsCategory.Privacy, shell.SettingsWindow.SelectedCategory?.Key);
         Assert.True(shell.Capture.HasUnsavedChanges);
         var title = window.Title ?? string.Empty;
         Assert.True(title.StartsWith("设置 •", StringComparison.Ordinal), title);
-        Assert.Equal(IndexOf(shell, SettingsCategory.Capture), categoryList.SelectedIndex);
+        Assert.Equal(IndexOf(shell, SettingsCategory.Privacy), categoryList.SelectedIndex);
 
         await shell.Capture.InitializeAsync();
         window.Close();
@@ -248,9 +278,9 @@ public sealed partial class DesktopViewModelTests
     public Task SettingsWindow_DirtyRailSwitchCanDiscardEdits() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
 
         shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
         window.DialogOverride = new FakeDialogService(false, true);
@@ -266,12 +296,12 @@ public sealed partial class DesktopViewModelTests
     [Fact]
     public Task SettingsWindow_SaveThenRestartNowRequestsRelaunch() => RunInHeadlessSession(async () =>
     {
-        using var shell = CreateShell();
+        using var shell = CreateFullShell();
         var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
         await shell.InitializeAsync();
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
 
-        shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
+        shell.Capture.CaptureDirectoriesText = TempArtifactDirectory.CreatePath("settings-capture-scope");
         var dialogs = new FakeDialogService(true, true);
         window.DialogOverride = dialogs;
 
@@ -289,12 +319,83 @@ public sealed partial class DesktopViewModelTests
     });
 
     [Fact]
-    public Task SettingsWindow_ClosePromptsWhenTheCurrentCategoryIsDirty() => RunInHeadlessSession(async () =>
+    public Task SettingsWindow_CaptureCadenceSaveDoesNotPromptRestart() => RunInHeadlessSession(async () =>
     {
-        using var shell = CreateShell();
+        using var shell = CreateFullShell();
         var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
         await shell.InitializeAsync();
         await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+
+        shell.Capture.CaptureIdleSeconds += 5;
+        var dialogs = new FakeDialogService(true);
+        window.DialogOverride = dialogs;
+
+        var restarted = 0;
+        shell.RestartRequested += () => restarted++;
+
+        CategoryList(window).SelectedIndex = IndexOf(shell, SettingsCategory.Data);
+        await WaitUntilAsync(() => shell.SettingsWindow.SelectedCategory?.Key == SettingsCategory.Data);
+
+        Assert.False(shell.Capture.HasCapturePageChanges);
+        Assert.Equal(1, dialogs.ConfirmCount);
+        Assert.DoesNotContain("需要重启", dialogs.LastRequest!.Title, StringComparison.Ordinal);
+        Assert.Equal(0, restarted);
+        Assert.Contains("已保存", shell.Capture.CaptureSettingsStatusMessage, StringComparison.Ordinal);
+        window.Close();
+    });
+
+    [Fact]
+    public Task SettingsWindow_PrivacyBlacklistSaveDoesNotPromptRestart() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateFullShell();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
+        await shell.InitializeAsync();
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
+
+        shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
+        var dialogs = new FakeDialogService(true);
+        window.DialogOverride = dialogs;
+
+        var restarted = 0;
+        shell.RestartRequested += () => restarted++;
+
+        CategoryList(window).SelectedIndex = IndexOf(shell, SettingsCategory.Data);
+        await WaitUntilAsync(() => shell.SettingsWindow.SelectedCategory?.Key == SettingsCategory.Data);
+
+        Assert.False(shell.Capture.HasPrivacyChanges);
+        Assert.Equal(1, dialogs.ConfirmCount);
+        Assert.DoesNotContain("需要重启", dialogs.LastRequest!.Title, StringComparison.Ordinal);
+        Assert.Equal(0, restarted);
+        window.Close();
+    });
+
+    [Fact]
+    public void SettingsWindow_CaptureAndPrivacyTrackDirtyStateSeparately()
+    {
+        using var shell = CreateFullShell();
+        var capture = shell.SettingsWindow.Categories.Single(item => item.Key == SettingsCategory.Capture);
+        var privacy = shell.SettingsWindow.Categories.Single(item => item.Key == SettingsCategory.Privacy);
+
+        shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
+
+        Assert.True(shell.Capture.HasPrivacyChanges);
+        Assert.False(shell.Capture.HasCapturePageChanges);
+        Assert.True(privacy.HasUnsavedChanges);
+        Assert.False(capture.HasUnsavedChanges);
+
+        shell.Capture.DiscardPrivacyChanges();
+
+        Assert.False(shell.Capture.HasUnsavedChanges);
+        Assert.False(privacy.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public Task SettingsWindow_ClosePromptsWhenTheCurrentCategoryIsDirty() => RunInHeadlessSession(async () =>
+    {
+        using var shell = CreateShell();
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
+        await shell.InitializeAsync();
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
 
         shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
         var cancelling = new FakeDialogService(false, false);
@@ -353,9 +454,9 @@ public sealed partial class DesktopViewModelTests
     public Task SettingsWindow_CloseCoversDirtyCategoriesThatAreNotVisible() => RunInHeadlessSession(async () =>
     {
         using var shell = CreateShell();
-        var window = CreateSettingsWindow(shell, SettingsCategory.Capture);
+        var window = CreateSettingsWindow(shell, SettingsCategory.Privacy);
         await shell.InitializeAsync();
-        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.CaptureSettingsView>().Any());
+        await WaitUntilAsync(() => window.GetVisualDescendants().OfType<Views.Settings.PrivacySettingsView>().Any());
 
         shell.Capture.BlacklistText += $"{Environment.NewLine}私人银行网银";
         // Programmatic deep links can move to another category without the rail's prompt.
@@ -368,7 +469,7 @@ public sealed partial class DesktopViewModelTests
         await WaitUntilAsync(() => !window.IsVisible);
 
         Assert.Equal(2, dialogs.ConfirmCount);
-        Assert.Contains("采集与隐私", dialogs.Requests[0].Message, StringComparison.Ordinal);
+        Assert.Contains("隐私与证据", dialogs.Requests[0].Message, StringComparison.Ordinal);
         Assert.False(shell.Capture.HasUnsavedChanges);
     });
 

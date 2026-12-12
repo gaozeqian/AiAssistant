@@ -21,7 +21,7 @@
     避免卡片里再套一层滚动条导致「滚不动 / 只滚了一小块」。
   -->
   <ScrollViewer Margin="0,12,0,0">
-    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto"
+    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto"
           Margin="{DynamicResource ScrollGutterMargin}">
       <Border x:Name="CardCommand" Grid.Row="0" Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
@@ -64,33 +64,37 @@
             <TextBlock Text="固定命令：生成日报、暂停采集、恢复采集、打开时间线、打开日报；以“问一下”开头可对近 7 天本地证据提问，回答与检索面板共用同一证据用例。退出应用需要二次确认。"
                        TextWrapping="Wrap" Foreground="{DynamicResource SuccessForegroundBrush}" />
           </Border>
-          <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
-                  Padding="{DynamicResource SpaceMd}" IsVisible="{Binding HasVoicePreferences}">
-            <StackPanel Spacing="{DynamicResource SpacingSm}">
-              <TextBlock Text="识别引擎" FontWeight="SemiBold" />
-              <ComboBox ItemsSource="{Binding AsrEngineOptions}" SelectedItem="{Binding SelectedAsrEngine, Mode=TwoWay}"
-                        HorizontalAlignment="Stretch" automation:AutomationProperties.Name="识别引擎">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:VoiceEngineOption">
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <TextBox Text="{Binding WhisperModelPath, Mode=TwoWay}" PlaceholderText="Whisper ggml 模型路径（可选，留空使用默认）"
-                       IsVisible="{Binding IsWhisperSelected}"
-                       automation:AutomationProperties.Name="Whisper 模型路径" />
-              <WrapPanel>
-                <Button Classes="secondary" Content="保存并重启" Command="{Binding SaveVoiceEngineCommand}"
-                        automation:AutomationProperties.Name="保存识别引擎设置并重启" />
-              </WrapPanel>
-              <TextBlock Text="{Binding VoiceSettingsStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
-                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
-            </StackPanel>
-          </Border>
         </StackPanel>
       </Border>
 
-      <Border x:Name="CardHistory" Grid.Row="1" Grid.ColumnSpan="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}">
+      <Border x:Name="CardEngine" Grid.Row="1" Grid.ColumnSpan="2" Classes="pageCard"
+              Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12"
+              IsVisible="{Binding HasVoicePreferences}">
+        <StackPanel Spacing="{DynamicResource SpacingMd}">
+          <TextBlock Text="识别引擎" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
+          <TextBlock Text="选择本机语音识别引擎；切换引擎或 Whisper 模型路径后保存并重启应用。"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+          <ComboBox ItemsSource="{Binding AsrEngineOptions}" SelectedItem="{Binding SelectedAsrEngine, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" automation:AutomationProperties.Name="识别引擎">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:VoiceEngineOption">
+                <TextBlock Text="{Binding Label}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <TextBox Text="{Binding WhisperModelPath, Mode=TwoWay}" PlaceholderText="Whisper ggml 模型路径（可选，留空使用默认）"
+                   IsVisible="{Binding IsWhisperSelected}"
+                   automation:AutomationProperties.Name="Whisper 模型路径" />
+          <WrapPanel>
+            <Button Classes="secondary" Content="保存并重启" Command="{Binding SaveVoiceEngineCommand}"
+                    automation:AutomationProperties.Name="保存识别引擎设置并重启" />
+          </WrapPanel>
+          <TextBlock Text="{Binding VoiceSettingsStatusMessage}" FontSize="{DynamicResource FontSizeCaption}"
+                     Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Classes="liveStatus" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="CardHistory" Grid.Row="2" Grid.ColumnSpan="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}">
         <!-- 卡片不再占满剩余高度：只排 5 行，高度随内容，整页滚动交给外层 ScrollViewer。 -->
         <Grid RowDefinitions="Auto,Auto,Auto,Auto">
           <Grid ColumnDefinitions="*,Auto">

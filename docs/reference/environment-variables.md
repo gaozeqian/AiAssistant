@@ -18,7 +18,7 @@
 
 ## UI 偏好与优先级
 
-桌面端可编辑的偏好保存在 `<数据目录>/preferences.json`：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口与首启向导进度。开关类设置在界面保存即生效；需要重启的项（模型配置、识别引擎、MCP 端口）保存后提示「立即重启 / 稍后」，不再自动重启。
+桌面端可编辑的偏好保存在 `<数据目录>/preferences.json`：主题、文件采集白名单与节奏、应用/窗口黑名单、语音引擎/语音命令开关/提示音/命令音频、本地 MCP 端口与首启向导进度。开关类设置在界面保存即生效；需要重启的项（模型配置、识别引擎、MCP 端口、采集白名单变更）保存后提示「立即重启 / 稍后」，不再自动重启。
 
 优先级统一为：**UI 保存值 > 环境变量（首次启动初值）> 内置默认值**。例外：
 
@@ -49,7 +49,7 @@
 |---|---|---|---|
 | `AIASSISTANT_DATA_DIRECTORY` | 应用数据目录 | 各平台 `LocalApplicationData/AiAssistant` | **禁止暴露**：运行期改目录会让加密数据库与系统密钥库错位 |
 | `AIASSISTANT_ARTIFACTS_ROOT` | 产物根 | `<仓库根>/artifacts`（向上探测 `AiAssistant.sln`） | 无；仅开发、测试、打包 |
-| `AIASSISTANT_CAPTURE_DIRECTORIES` | 采集目录白名单（路径分隔符） | 空 | 采集与隐私 → 文件采集与节奏（覆盖整盘或用户主目录需勾选确认） |
+| `AIASSISTANT_CAPTURE_DIRECTORIES` | 采集目录白名单（路径分隔符） | 空 | 采集 → 文件采集与节奏（覆盖整盘或用户主目录需勾选确认） |
 | `AIASSISTANT_MODELS_CONFIG` | `models.json` 路径 | `<数据目录>/models.json` | 无；企业/便携部署使用 |
 | `AIASSISTANT_SHERPA_MODEL_DIR` | sherpa 模型根目录 | 数据目录 → 应用目录 `models/sherpa` | 诊断 → 概览 → 运行环境（只读显示来源，路径不展示） |
 | `AIASSISTANT_WHISPER_MODEL_PATH` | Whisper ggml 模型 | 按模型解析顺序 | 语音 → 识别引擎（Whisper） |
@@ -63,8 +63,8 @@
 | 变量 | 作用 | 默认 | UI 入口 |
 |---|---|---|---|
 | `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` | `false` 关闭事件驱动节奏，恢复“每次心跳都截屏” | 开 | 诊断 → 概览 → 运行环境（只读展示，不提供开关） |
-| `AIASSISTANT_CAPTURE_IDLE_SECONDS` | 键鼠空闲超过该秒数后不再截屏（10–3600） | `90` | 采集与隐私 → 文件采集与节奏（即时生效） |
-| `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` | 无障碍文本稳定时仍保证截一帧的最大间隔（10–3600） | `90` | 采集与隐私 → 文件采集与节奏（即时生效） |
+| `AIASSISTANT_CAPTURE_IDLE_SECONDS` | 键鼠空闲超过该秒数后不再截屏（10–3600） | `90` | 采集 → 文件采集与节奏（即时生效） |
+| `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` | 无障碍文本稳定时仍保证截一帧的最大间隔（10–3600） | `90` | 采集 → 文件采集与节奏（即时生效） |
 
 > 关闭 `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` 会让每个窗口心跳都落一张截图，磁盘与 CPU 占用显著增加，仅建议排障时使用。
 > 键鼠空闲判定：Windows 用 `GetLastInputInfo`，macOS 用 CoreGraphics `CGEventSourceSecondsSinceLastEventType`，Linux X11 用 XScreenSaver 扩展；macOS 与 X11 只读取“距上次输入的时间”，不接触按键内容。Wayland 不向应用暴露全局输入时间，该平台继续用“无障碍文本在最大间隔内未变化”近似停顿，抑制更保守。
@@ -73,18 +73,18 @@
 
 | 变量 | 作用 | 默认 | UI 入口 |
 |---|---|---|---|
-| `AIASSISTANT_BROWSER_TAB_INGEST` | `false` 关闭 `/ingest/browser-tab` 写入通道（设置后即固定，界面开关只读） | 开（但本地端点本身默认关闭） | 采集与隐私 → 证据通道 |
+| `AIASSISTANT_BROWSER_TAB_INGEST` | `false` 关闭 `/ingest/browser-tab` 写入通道（设置后即固定，界面开关只读） | 开（但本地端点本身默认关闭） | 隐私与证据 → 证据通道 |
 
 > 通道只在本地 MCP 端点运行时可达；仍需浏览器扩展携带 Bearer 令牌。扩展见 `tools/browser-extension/`。
-> 日常开关请用「设置 → 采集与隐私」的「证据通道」卡片；该选择写入 `<数据目录>/privacy-channels.json`，重启后保留。
+> 日常开关请用「设置 → 隐私与证据」的「证据通道」卡片；该选择写入 `<数据目录>/privacy-channels.json`，重启后保留。
 
 ## 会议转录
 
 | 变量 | 作用 | 默认 | UI 入口 |
 |---|---|---|---|
-| `AIASSISTANT_MEETING_TRANSCRIPTION` | `true` 启用会议音频转录（麦克风常开，本机 ASR；设置后即固定，界面开关只读） | 关（可在「采集与隐私」页开启） | 采集与隐私 → 证据通道 |
+| `AIASSISTANT_MEETING_TRANSCRIPTION` | `true` 启用会议音频转录（麦克风常开，本机 ASR；设置后即固定，界面开关只读） | 关（可在「隐私与证据」页开启） | 隐私与证据 → 证据通道 |
 
-> 桌面端「设置 → 采集与隐私」的「证据通道」卡片是日常入口，选择写入 `<数据目录>/privacy-channels.json`。
+> 桌面端「设置 → 隐私与证据」的「证据通道」卡片是日常入口，选择写入 `<数据目录>/privacy-channels.json`。
 > 环境变量只在显式设置时生效，并固定该通道的开关状态（用于无界面运行与企业统一管控）。
 
 ## 备份

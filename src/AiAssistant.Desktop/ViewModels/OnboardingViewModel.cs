@@ -343,7 +343,7 @@ public sealed class OnboardingViewModel : ObservableObject
             kind,
             kind == CapabilityKind.FileActivity ? CapabilityStatus.Unavailable : CapabilityStatus.PermissionRequired,
             kind == CapabilityKind.FileActivity ? "尚未配置白名单目录。" : "尚未读取到平台能力。",
-            kind == CapabilityKind.FileActivity ? "可在下一步或「设置 → 采集与隐私」中添加目录。" : "请重新检查。");
+            kind == CapabilityKind.FileActivity ? "可在下一步或「设置 → 采集」中添加目录。" : "请重新检查。");
 
         var action = CapabilityActionResolver.Resolve(capability);
         var actionLabel = action is not null && CapabilityActionResolver.IsAvailable(action)

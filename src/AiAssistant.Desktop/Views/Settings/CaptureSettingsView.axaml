@@ -4,154 +4,30 @@
              xmlns:automation="using:Avalonia.Automation"
              x:Class="AiAssistant.Desktop.Views.Settings.CaptureSettingsView"
              x:DataType="vm:CaptureControlViewModel">
-  <ScrollViewer Margin="0,12,0,0">
-    <Grid x:Name="RootGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
-      <Border x:Name="CardCapture" Grid.Row="0" Grid.Column="0" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="0,0,8,12">
+  <ScrollViewer>
+    <StackPanel Spacing="{DynamicResource SpacingMd}" Margin="{DynamicResource ScrollGutterMargin}">
+      <Border x:Name="CardCapture" Classes="pageCard">
         <StackPanel Spacing="{DynamicResource SpacingLg}">
-          <TextBlock Text="采集状态" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding CaptureStateText}" FontSize="{DynamicResource FontSizeTitle}" Foreground="{DynamicResource AccentTextBrush}" />
-          <TextBlock Text="暂停会立即阻断入口并清空待处理队列。恢复后不会补写暂停期间的活动。"
+          <TextBlock Text="采集状态" Classes="sectionTitle" />
+          <TextBlock Text="{Binding CaptureStateText}" FontSize="{DynamicResource FontSizeTitle}"
+                     Foreground="{DynamicResource AccentTextBrush}" />
+          <TextBlock Text="暂停与恢复在底部状态栏；这里只查看运行状态并手动生成快照。暂停会立即阻断入口并清空待处理队列，恢复后不会补写暂停期间的活动。"
                      TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <WrapPanel>
-            <Button Classes="primary" Content="{Binding PauseButtonText}" Command="{Binding TogglePauseCommand}" Margin="0,0,8,8"
-                    automation:AutomationProperties.Name="暂停或恢复采集" />
             <Button Classes="secondary" Content="立即快照" Command="{Binding CaptureSnapshotCommand}" Margin="0,0,8,8"
                     automation:AutomationProperties.Name="立即快照" />
           </WrapPanel>
-          <TextBlock Text="{Binding MetricsText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
+          <TextBlock Text="{Binding MetricsText}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
+                     Foreground="{DynamicResource MutedBrush}" />
           <TextBlock Text="{Binding CaptureStatusMessage}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
                      Foreground="{DynamicResource AccentTextBrush}" Classes="liveStatus" />
         </StackPanel>
       </Border>
 
-      <Border x:Name="CardPrivacy" Grid.Row="0" Grid.Column="1" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="8,0,0,12">
-        <StackPanel Spacing="{DynamicResource SpacingLg}">
-          <TextBlock Text="开机与隐私" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="开机自启" VerticalAlignment="Center" />
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoStartEnabled, Mode=OneWay}"
-                          Command="{Binding ToggleAutoStartCommand}"
-                          OnContent="已开启" OffContent="已关闭" VerticalAlignment="Center"
-                          automation:AutomationProperties.Name="开机自启" />
-          </Grid>
-          <TextBlock Text="{Binding AutoStartStatusMessage}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="自动隐藏敏感截图" VerticalAlignment="Center" />
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding SensitiveScreenshotMaskingEnabled, Mode=OneWay}"
-                          Command="{Binding ToggleSensitiveScreenshotMaskingCommand}"
-                          IsEnabled="{Binding HasCapturePreferences}"
-                          OnContent="已开启" OffContent="已关闭" VerticalAlignment="Center"
-                          automation:AutomationProperties.Name="自动隐藏敏感截图" />
-          </Grid>
-          <TextBlock Text="自动隐藏敏感截图：命中密码、密钥、证件或银行卡文字时，落盘前把对应区域涂黑；无法定位时整张截图不保存。原始截图不会写入磁盘。"
-                     TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
-          <TextBlock Text="{Binding SensitiveMaskingStatusMessage}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
-                     Foreground="{DynamicResource AccentTextBrush}" IsVisible="{Binding HasSensitiveMaskingStatus}" Classes="liveStatus" />
-          <Border Background="{DynamicResource SuccessBackgroundBrush}" CornerRadius="{DynamicResource RadiusSm}" Padding="{DynamicResource SpaceMd}">
-            <TextBlock Text="数据库使用 SQLite3MC 加密，媒体使用 AES-GCM 加密；密钥由系统密钥库保护。默认不监视全盘、不记录按键或剪贴板。"
-                       TextWrapping="Wrap" Foreground="{DynamicResource SuccessForegroundBrush}" />
-          </Border>
-        </StackPanel>
-      </Border>
-
-      <Border x:Name="CardTransparency" Grid.Row="1" Grid.ColumnSpan="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
+      <Border x:Name="CardAdvanced" Classes="pageCard" IsVisible="{Binding HasCapturePreferences}">
         <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingMd}">
-            <StackPanel Spacing="{DynamicResource SpacingXs}">
-              <TextBlock Text="今日采集了什么" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding TodayCaptureSummary}" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding TodaySourceText}" FontSize="{DynamicResource FontSizeBody}"
-                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-            </StackPanel>
-            <Button Grid.Column="1" Classes="secondary" Content="刷新" Command="{Binding RefreshTransparencyCommand}"
-                    IsEnabled="{Binding !IsTransparencyBusy}" VerticalAlignment="Top"
-                    automation:AutomationProperties.Name="刷新今日采集面板" />
-          </Grid>
-          <TextBlock Text="这里只显示应用名、来源与计数，不展示窗口标题正文。暂停只对本次运行有效；排除会写入黑名单并在重启后保留。"
-                     FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
-          <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding TodayApps}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:CaptureAppRow">
-                  <Border Background="{DynamicResource SubtleCardBrush}" CornerRadius="{DynamicResource RadiusSm}"
-                          Padding="{DynamicResource SpaceSm}" Margin="0,0,0,6">
-                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
-                      <StackPanel Spacing="2">
-                        <TextBlock Text="{Binding AppName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding CountText}" FontSize="{DynamicResource FontSizeCaption}"
-                                   Foreground="{DynamicResource MutedBrush}" />
-                      </StackPanel>
-                      <TextBlock Grid.Column="1" Text="{Binding LastSeenText}" VerticalAlignment="Center"
-                                 FontSize="{DynamicResource FontSizeCaption}" Foreground="{DynamicResource MutedBrush}" />
-                      <Button Grid.Column="2" Classes="secondary" Content="{Binding PauseButtonText}"
-                              Command="{Binding TogglePauseCommand}" VerticalAlignment="Center"
-                              automation:AutomationProperties.Name="暂停或恢复此应用的本次采集" />
-                      <Button Grid.Column="3" Classes="secondary" Content="排除"
-                              Command="{Binding ExcludeCommand}" VerticalAlignment="Center"
-                              automation:AutomationProperties.Name="永久排除此应用" />
-                    </Grid>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </ScrollViewer>
-          <TextBlock Text="{Binding TransparencyStatusMessage}" Foreground="{DynamicResource AccentTextBrush}"
-                     TextWrapping="Wrap" Classes="liveStatus" IsVisible="{Binding HasTransparencyStatus}" />
-        </StackPanel>
-      </Border>
-
-      <Border x:Name="CardChannels" Grid.Row="2" Grid.ColumnSpan="2" Classes="pageCard" Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
-        <StackPanel DataContext="{Binding Channels}" x:DataType="vm:PrivacyChannelViewModel" Spacing="{DynamicResource SpacingLg}">
-          <TextBlock Text="证据通道" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="会议转录默认关闭，浏览器标签页上报默认开启；选择会被保存，重启后保留。由部署配置固定时开关只读。"
-                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <StackPanel Spacing="{DynamicResource SpacingSm}">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="会议转录" VerticalAlignment="Center" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding MeetingTranscriptionEnabled, Mode=OneWay}"
-                            Command="{Binding ToggleMeetingTranscriptionCommand}"
-                            IsEnabled="{Binding CanToggleMeetingTranscription}"
-                            OnContent="已开启" OffContent="已关闭" VerticalAlignment="Center"
-                            automation:AutomationProperties.Name="会议转录" />
-            </Grid>
-            <TextBlock Text="{Binding MeetingTranscriptionDetail}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
-                       Foreground="{DynamicResource MutedBrush}" />
-          </StackPanel>
-          <StackPanel Spacing="{DynamicResource SpacingSm}">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="浏览器标签页上报" VerticalAlignment="Center" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding BrowserTabIngestEnabled, Mode=OneWay}"
-                            Command="{Binding ToggleBrowserTabIngestCommand}"
-                            IsEnabled="{Binding CanToggleBrowserTabIngest}"
-                            OnContent="已开启" OffContent="已关闭" VerticalAlignment="Center"
-                            automation:AutomationProperties.Name="浏览器标签页上报" />
-            </Grid>
-            <TextBlock Text="{Binding BrowserTabIngestDetail}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}"
-                       Foreground="{DynamicResource MutedBrush}" />
-          </StackPanel>
-        </StackPanel>
-      </Border>
-
-      <Border x:Name="CardBlacklist" Grid.Row="3" Grid.ColumnSpan="2" Classes="pageCard"
-              Padding="{DynamicResource SpaceXl}" Margin="0,0,0,12">
-        <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="应用与窗口黑名单" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="每行一个关键字，匹配应用名或窗口标题，不区分大小写。密码管理器与隐私浏览的内置规则也会显示在下方。"
-                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-          <TextBox Text="{Binding BlacklistText}" AcceptsReturn="True" MinHeight="170" TextWrapping="NoWrap"
-                   automation:AutomationProperties.Name="应用与窗口黑名单关键字" />
-          <Button Classes="primary" Content="保存并立即生效" Command="{Binding SaveBlacklistCommand}" HorizontalAlignment="Left"
-                  automation:AutomationProperties.Name="保存黑名单并立即生效" />
-          <TextBlock Text="{Binding BlacklistStatusMessage}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap"
-                     Classes="liveStatus" />
-        </StackPanel>
-      </Border>
-
-      <Border x:Name="CardAdvanced" Grid.Row="4" Grid.ColumnSpan="2" Classes="pageCard"
-              Padding="{DynamicResource SpaceXl}" IsVisible="{Binding HasCapturePreferences}">
-        <StackPanel Spacing="{DynamicResource SpacingMd}">
-          <TextBlock Text="文件采集与节奏（高级）" FontSize="{DynamicResource FontSizeTitle}" FontWeight="SemiBold" />
-          <TextBlock Text="只采集下列目录中的文本/代码文件；留空表示不采集文件活动。采集节奏保存后立即生效；白名单有变化时保存后会自动重启应用使其生效。"
+          <TextBlock Text="文件采集与节奏（高级）" Classes="sectionTitle" />
+          <TextBlock Text="只采集下列目录中的文本/代码文件；留空表示不采集文件活动。采集节奏保存后立即生效；白名单有变化时保存后需要重启。"
                      TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           <TextBlock Text="文件采集白名单（每行一个目录）" Classes="muted" />
           <TextBox Text="{Binding CaptureDirectoriesText, Mode=TwoWay}" AcceptsReturn="True" MinHeight="80" TextWrapping="NoWrap"
@@ -178,13 +54,13 @@
           </Grid>
           <WrapPanel>
             <Button Classes="primary" Content="保存采集设置" Command="{Binding SaveCaptureSettingsCommand}"
-                    IsEnabled="{Binding CanSaveCaptureSettings}" Margin="0,0,8,8"
+                    IsEnabled="{Binding CanSaveCaptureSettings}"
                     automation:AutomationProperties.Name="保存采集设置" />
           </WrapPanel>
           <TextBlock Text="{Binding CaptureSettingsStatusMessage}" FontSize="{DynamicResource FontSizeBody}"
                      Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Classes="liveStatus" />
         </StackPanel>
       </Border>
-    </Grid>
+    </StackPanel>
   </ScrollViewer>
 </UserControl>

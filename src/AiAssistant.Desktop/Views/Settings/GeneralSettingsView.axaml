@@ -33,23 +33,16 @@
                     automation:AutomationProperties.Name="启动时显示主窗口" />
           <TextBlock Text="关闭窗口时隐藏到托盘，采集继续；无托盘环境关闭即退出。"
                      Classes="helper" />
-          <CheckBox Content="记住窗口大小、位置与最后页面" IsChecked="True" IsEnabled="False"
-                    automation:AutomationProperties.Name="记住窗口大小与位置" />
-        </StackPanel>
-      </Border>
-
-      <Border Classes="pageCard">
-        <StackPanel Spacing="{DynamicResource SpacingSm}">
-          <TextBlock Text="数据目录" Classes="sectionTitle" />
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{DynamicResource SpacingSm}">
-            <TextBox Text="{Binding DataDirectory}" IsReadOnly="True"
-                     automation:AutomationProperties.Name="数据目录" />
-            <Button Grid.Column="1" Classes="secondary" Content="打开目录"
-                    Command="{Binding OpenDataDirectoryCommand}"
-                    IsEnabled="{Binding HasDataDirectory}"
-                    automation:AutomationProperties.Name="打开数据目录" />
+          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasCapture}">
+            <TextBlock Text="开机自启" VerticalAlignment="Center" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Capture.AutoStartEnabled, Mode=OneWay}"
+                          Command="{Binding Capture.ToggleAutoStartCommand}"
+                          OnContent="已开启" OffContent="已关闭" VerticalAlignment="Center"
+                          automation:AutomationProperties.Name="开机自启" />
           </Grid>
-          <TextBlock Text="数据库与媒体均在本机加密存储；此目录不含明文导出或密钥。"
+          <TextBlock Text="{Binding Capture.AutoStartStatusMessage}" Classes="helper"
+                     IsVisible="{Binding HasCapture}" TextWrapping="Wrap" />
+          <TextBlock Text="窗口大小、位置与最后页面会自动记住。"
                      Classes="helper" />
         </StackPanel>
       </Border>

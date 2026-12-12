@@ -1085,7 +1085,7 @@ public static class UiE2ERunner
             await WaitUntilAsync(
                 () => shell.SettingsWindow?.SelectedCategory?.Key == SettingsCategory.Capture,
                 TimeSpan.FromSeconds(10),
-                "设置深链未跳到采集与隐私");
+                "设置深链未跳到采集");
 
             var diagnosticsOpened = false;
             shell.DiagnosticsRequested += () => diagnosticsOpened = true;
@@ -1195,16 +1195,18 @@ public static class UiE2ERunner
                 throw new InvalidOperationException($"自动周报设置未保存：{reports.WeeklyScheduleStatus}");
             }
 
-            reports.CategoryOverridesText = "Rider=开发\nSlack=沟通";
-            await WaitAsync(reports.SaveCategoryOverridesCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
-            if (!reports.CategoryOverridesStatusMessage.Contains("已保存 2 条", StringComparison.Ordinal))
+            shell.ShowSettings(SettingsCategory.Projects);
+            var projects = shell.Settings.Projects;
+            projects.CategoryOverridesText = "Rider=开发\nSlack=沟通";
+            await WaitAsync(projects.SaveCategoryOverridesCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (!projects.CategoryOverridesStatusMessage.Contains("已保存 2 条", StringComparison.Ordinal))
             {
-                throw new InvalidOperationException($"分类覆盖未保存：{reports.CategoryOverridesStatusMessage}");
+                throw new InvalidOperationException($"分类覆盖未保存：{projects.CategoryOverridesStatusMessage}");
             }
 
             // Restore the isolated profile to defaults so later steps are unaffected.
-            reports.CategoryOverridesText = string.Empty;
-            await WaitAsync(reports.SaveCategoryOverridesCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            projects.CategoryOverridesText = string.Empty;
+            await WaitAsync(projects.SaveCategoryOverridesCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
             reports.ScheduleEnabled = false;
             await WaitAsync(reports.SaveScheduleCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
             reports.WeeklyScheduleEnabled = false;
@@ -1330,7 +1332,7 @@ public static class UiE2ERunner
 
         await StepAsync("设置：敏感截图开关", async () =>
         {
-            shell.ShowSettings(SettingsCategory.Capture);
+            shell.ShowSettings(SettingsCategory.Privacy);
             SettingsWindow? settings = null;
             await WaitUntilAsync(
                 () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
@@ -1352,7 +1354,7 @@ public static class UiE2ERunner
 
         await StepAsync("设置：隐私证据通道开关", async () =>
         {
-            shell.ShowSettings(SettingsCategory.Capture);
+            shell.ShowSettings(SettingsCategory.Privacy);
             SettingsWindow? settings = null;
             await WaitUntilAsync(
                 () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
@@ -2152,7 +2154,7 @@ public static class UiE2ERunner
             return $"stale→{shell.Diagnostics.DatabaseText}";
         });
 
-        await StepAsync("回归：设置窗口九分类", async () =>
+        await StepAsync("回归：设置窗口十分类", async () =>
         {
             shell.ShowSettings(SettingsCategory.General);
             SettingsWindow? settings = null;
@@ -2161,7 +2163,7 @@ public static class UiE2ERunner
                 TimeSpan.FromSeconds(10),
                 "设置窗口未打开");
             var viewModel = shell.SettingsWindow;
-            if (viewModel.Categories.Count != 9)
+            if (viewModel.Categories.Count != 10)
             {
                 throw new InvalidOperationException($"设置分类数量不符：{viewModel.Categories.Count}");
             }
@@ -2182,7 +2184,7 @@ public static class UiE2ERunner
 
             settings!.Close();
             await WaitUntilAsync(() => FindOpenWindow<SettingsWindow>() is null, TimeSpan.FromSeconds(10), "设置窗口未关闭");
-            return "categories=9";
+            return "categories=10";
         });
 
         await StepAsync("回归：诊断窗口五标签", async () =>

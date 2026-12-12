@@ -13,7 +13,11 @@ namespace AiAssistant.Desktop.ViewModels;
 public sealed class ProjectSettingsViewModel : ObservableObject
 {
     private readonly IProjectRepository? _repository;
+    private readonly IUserPreferencesAdmin? _preferences;
     private IReadOnlyList<ProjectRule> _allRules = [];
+    private string _categoryOverridesText = string.Empty;
+    private string _savedCategoryOverridesText = string.Empty;
+    private string _categoryOverridesStatusMessage = string.Empty;
     private ProjectRow? _selectedProject;
     private ProjectRuleRow? _selectedRule;
     private string _newProjectName = string.Empty;
@@ -37,9 +41,14 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     private ProjectRuleMatch _savedRuleMatch = ProjectRuleMatch.Contains;
     private bool _isBusy;
 
-    public ProjectSettingsViewModel(IProjectRepository? repository = null)
+    public ProjectSettingsViewModel(
+        IProjectRepository? repository = null,
+        IUserPreferencesAdmin? preferences = null)
     {
         _repository = repository;
+        _preferences = preferences;
+        _categoryOverridesText = FormatCategoryOverrides(preferences?.Current.AppCategoryOverrides);
+        _savedCategoryOverridesText = _categoryOverridesText;
         _ruleField = FieldOptions[0];
         _ruleMatch = MatchOptions[0];
         RefreshCommand = new AsyncRelayCommand(RefreshAsync, () => HasRepository && !IsBusy);
@@ -49,6 +58,7 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         AddRuleCommand = new AsyncRelayCommand(AddRuleAsync, () => HasRepository && SelectedProject is not null && !IsBusy);
         SaveRuleCommand = new AsyncRelayCommand(SaveRuleAsync, () => HasRepository && SelectedRule is not null && !IsBusy);
         DeleteRuleCommand = new AsyncRelayCommand(DeleteRuleAsync, () => HasRepository && SelectedRule is not null && !IsBusy);
+        SaveCategoryOverridesCommand = new AsyncRelayCommand(SaveCategoryOverridesAsync);
     }
 
     public ObservableCollection<ProjectRow> Projects { get; } = [];
@@ -91,6 +101,8 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     public IAsyncRelayCommand SaveRuleCommand { get; }
 
     public IAsyncRelayCommand DeleteRuleCommand { get; }
+
+    public IAsyncRelayCommand SaveCategoryOverridesCommand { get; }
 
     public bool HasRepository => _repository is not null;
 
@@ -153,7 +165,31 @@ public sealed class ProjectSettingsViewModel : ObservableObject
     /// <summary>A typed name means the user has an unsaved new project draft.</summary>
     public bool HasNewProjectChanges => !string.IsNullOrWhiteSpace(NewProjectName);
 
-    public bool HasUnsavedChanges => HasProjectChanges || HasRuleChanges || HasNewProjectChanges;
+    /// <summary>每行一条「应用名=类别」，把应用名映射到日报/周报的统计类别。</summary>
+    public string CategoryOverridesText
+    {
+        get => _categoryOverridesText;
+        set
+        {
+            if (SetProperty(ref _categoryOverridesText, value))
+            {
+                OnPropertyChanged(nameof(HasCategoryOverrideChanges));
+                OnPropertyChanged(nameof(HasUnsavedChanges));
+            }
+        }
+    }
+
+    public string CategoryOverridesStatusMessage
+    {
+        get => _categoryOverridesStatusMessage;
+        private set => SetProperty(ref _categoryOverridesStatusMessage, value);
+    }
+
+    public bool HasCategoryOverrideChanges =>
+        !string.Equals(CategoryOverridesText, _savedCategoryOverridesText, StringComparison.Ordinal);
+
+    public bool HasUnsavedChanges =>
+        HasProjectChanges || HasRuleChanges || HasNewProjectChanges || HasCategoryOverrideChanges;
 
     /// <summary>Drops project/rule drafts; the settings window uses this for 放弃修改.</summary>
     public void DiscardChanges()
@@ -174,10 +210,15 @@ public sealed class ProjectSettingsViewModel : ObservableObject
             RuleMatch = MatchOptions.First(option => option.Kind == rule.Match);
         }
 
+        CategoryOverridesText = _preferences is null
+            ? _savedCategoryOverridesText
+            : FormatCategoryOverrides(_preferences.Current.AppCategoryOverrides);
+        _savedCategoryOverridesText = CategoryOverridesText;
         NewProjectName = string.Empty;
         NewProjectDescription = string.Empty;
         CaptureProjectBaseline();
         CaptureRuleBaseline();
+        OnPropertyChanged(nameof(HasCategoryOverrideChanges));
         OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 
@@ -379,10 +420,10 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         await RefreshAsync();
     }
 
-    /// <summary>Persists both drafts in one pass; used by the settings window's save prompt.</summary>
+    /// <summary>Persists projects, rules and app-category overrides; used by the settings save prompt.</summary>
     public async Task SaveChangesAsync()
     {
-        if (_repository is null || IsBusy || !HasUnsavedChanges)
+        if (IsBusy || !HasUnsavedChanges || (_repository is null && !HasCategoryOverrideChanges))
         {
             return;
         }
@@ -390,39 +431,47 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            if (HasNewProjectChanges)
+            if (HasCategoryOverrideChanges)
             {
-                await _repository.CreateProjectAsync(
-                    NewProjectName.Trim(),
-                    NewProjectDescription,
-                    CancellationToken.None);
-                NewProjectName = string.Empty;
-                NewProjectDescription = string.Empty;
+                await SaveCategoryOverridesAsync();
             }
 
-            if (HasProjectChanges && SelectedProject is { } project)
+            if (_repository is not null)
             {
-                await _repository.UpdateProjectAsync(
-                    project.Id,
-                    ProjectName,
-                    ProjectDescription,
-                    ProjectArchived,
-                    CancellationToken.None);
-            }
+                if (HasNewProjectChanges)
+                {
+                    await _repository.CreateProjectAsync(
+                        NewProjectName.Trim(),
+                        NewProjectDescription,
+                        CancellationToken.None);
+                    NewProjectName = string.Empty;
+                    NewProjectDescription = string.Empty;
+                }
 
-            if (HasRuleChanges && SelectedRule is { } rule)
-            {
-                await _repository.UpdateRuleAsync(
-                    rule.Id,
-                    RuleField.Kind,
-                    RuleMatch.Kind,
-                    RulePattern,
-                    RulePriority,
-                    RuleEnabled,
-                    CancellationToken.None);
-            }
+                if (HasProjectChanges && SelectedProject is { } project)
+                {
+                    await _repository.UpdateProjectAsync(
+                        project.Id,
+                        ProjectName,
+                        ProjectDescription,
+                        ProjectArchived,
+                        CancellationToken.None);
+                }
 
-            await RefreshAfterActionAsync("项目与规则已保存。");
+                if (HasRuleChanges && SelectedRule is { } rule)
+                {
+                    await _repository.UpdateRuleAsync(
+                        rule.Id,
+                        RuleField.Kind,
+                        RuleMatch.Kind,
+                        RulePattern,
+                        RulePriority,
+                        RuleEnabled,
+                        CancellationToken.None);
+                }
+
+                await RefreshAfterActionAsync("项目、规则与分类覆盖已保存。");
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
         {
@@ -657,6 +706,75 @@ public sealed class ProjectSettingsViewModel : ObservableObject
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private static string FormatCategoryOverrides(IReadOnlyDictionary<string, string>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Join(
+            '\n',
+            overrides
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(pair => ActivityCategoryText.TryParse(pair.Value, out var category)
+                    ? $"{pair.Key}={ActivityCategoryText.Label(category)}"
+                    : $"{pair.Key}={pair.Value}"));
+    }
+
+    private async Task SaveCategoryOverridesAsync()
+    {
+        if (_preferences is null)
+        {
+            CategoryOverridesStatusMessage = "当前环境不支持修改分类覆盖。";
+            return;
+        }
+
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var invalid = 0;
+        foreach (var rawLine in CategoryOverridesText.Replace('＝', '=').Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf('=', StringComparison.Ordinal);
+            if (separator <= 0 || separator == line.Length - 1)
+            {
+                invalid++;
+                continue;
+            }
+
+            var appName = line[..separator].Trim();
+            if (appName.Length == 0 ||
+                !ActivityCategoryText.TryParse(line[(separator + 1)..], out var category))
+            {
+                invalid++;
+                continue;
+            }
+
+            overrides[appName] = ActivityCategoryText.ToStorageValue(category);
+        }
+
+        try
+        {
+            await _preferences.SetAppCategoryOverridesAsync(overrides, CancellationToken.None);
+            CategoryOverridesText = FormatCategoryOverrides(overrides);
+            _savedCategoryOverridesText = CategoryOverridesText;
+            OnPropertyChanged(nameof(HasCategoryOverrideChanges));
+            OnPropertyChanged(nameof(HasUnsavedChanges));
+            CategoryOverridesStatusMessage = invalid == 0
+                ? $"已保存 {overrides.Count} 条应用分类覆盖；新报告生效。"
+                : $"已保存 {overrides.Count} 条，忽略 {invalid} 行格式错误。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Core.Exceptions.AiAssistantDomainException)
+        {
+            CategoryOverridesStatusMessage = "分类覆盖保存失败，请检查本地存储权限。";
         }
     }
 

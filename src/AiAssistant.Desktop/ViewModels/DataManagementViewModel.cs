@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using AiAssistant.Application.Diagnostics;
 using AiAssistant.Application.Ports;
 using AiAssistant.Application.UseCases;
 using AiAssistant.Desktop.Dialogs;
@@ -27,6 +29,7 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
     private readonly IDatabaseMaintenanceService? _maintenance;
     private readonly IRetentionService? _retention;
     private readonly RetentionSettingsUseCase? _retentionSettings;
+    private readonly string _dataDirectory;
     private readonly ProgressPulseController _progressPulse;
     private DateTimeOffset? _selectedDate;
     private PendingAction _pending;
@@ -78,14 +81,17 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
         IClock? clock = null,
         IDatabaseMaintenanceService? maintenance = null,
         IRetentionService? retention = null,
-        RetentionSettingsUseCase? retentionSettings = null)
+        RetentionSettingsUseCase? retentionSettings = null,
+        string? dataDirectory = null)
     {
         _deletion = deletion ?? throw new ArgumentNullException(nameof(deletion));
         _clock = clock ?? new SystemClock();
         _maintenance = maintenance;
         _retention = retention;
         _retentionSettings = retentionSettings;
+        _dataDirectory = string.IsNullOrWhiteSpace(dataDirectory) ? "未接入数据目录" : dataDirectory;
         _progressPulse = new ProgressPulseController(value => ProgressPulse = value);
+        OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory, () => HasDataDirectory);
         _selectedDate = _clock.LocalNow.Date;
         DeleteDateCommand = new AsyncRelayCommand(DeleteDateAsync);
         DeleteAllCommand = new AsyncRelayCommand(DeleteAllAsync);
@@ -128,6 +134,13 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
     public IAsyncRelayCommand SaveRetentionCommand { get; }
 
     public IAsyncRelayCommand RunRetentionSweepCommand { get; }
+
+    /// <summary>Read-only data directory path; the storage location card lives on this page.</summary>
+    public string DataDirectory => _dataDirectory;
+
+    public bool HasDataDirectory => _dataDirectory != "未接入数据目录";
+
+    public IRelayCommand OpenDataDirectoryCommand { get; }
 
     /// <summary>Raised after a restore is staged so the shell can restart into the new data set.</summary>
     public event EventHandler? RestartRequested;
@@ -461,9 +474,27 @@ public sealed class DataManagementViewModel : ObservableObject, IUnsavedChangesS
         "结构化事件长期保留；加密媒体按「保留与清理」中的保留期自动安全擦除，超出存储上限时从最旧的媒体开始擦除。" +
         "删除后原始媒体无法恢复，问答与周报只会引用仍存在的结构化证据。";
 
-    public string ExportNotice { get; } =
-        "导出入口：日报、周报、问答与诊断均支持 Markdown / SVG / PNG / PDF / JSON；" +
-        "数据备份为可跨机器迁移的独立加密 ZIP（数据库 + 媒体 + 主密钥），导出时生成备份密钥，可在本页导出或恢复。所有导出都在本机生成。";
+    private void OpenDataDirectory()
+    {
+        if (!HasDataDirectory)
+        {
+            return;
+        }
+
+        try
+        {
+            var startInfo = OperatingSystem.IsWindows()
+                ? new ProcessStartInfo("explorer.exe", $"\"{DataDirectory}\"") { UseShellExecute = true }
+                : OperatingSystem.IsMacOS()
+                    ? new ProcessStartInfo("open", $"\"{DataDirectory}\"") { UseShellExecute = true }
+                    : new ProcessStartInfo("xdg-open", $"\"{DataDirectory}\"") { UseShellExecute = true };
+            Process.Start(startInfo);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            SuppressedExceptionLog.Trace("Desktop.DataManagementViewModel.OpenDataDirectory", ex);
+        }
+    }
 
     private void LoadRetentionSettings()
     {

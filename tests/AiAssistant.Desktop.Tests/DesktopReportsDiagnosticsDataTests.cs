@@ -1221,6 +1221,7 @@ public sealed partial class DesktopViewModelTests
         {
             (SettingsCategory.General, typeof(Views.Settings.GeneralSettingsView)),
             (SettingsCategory.Capture, typeof(Views.Settings.CaptureSettingsView)),
+            (SettingsCategory.Privacy, typeof(Views.Settings.PrivacySettingsView)),
             (SettingsCategory.Voice, typeof(Views.Settings.VoiceSettingsView)),
             (SettingsCategory.Reports, typeof(Views.Settings.ReportSettingsView)),
             (SettingsCategory.Model, typeof(Views.Settings.ModelSettingsView)),

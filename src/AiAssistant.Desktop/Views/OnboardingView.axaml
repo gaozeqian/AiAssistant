@@ -185,7 +185,7 @@
                   <TextBlock Text="{Binding CaptureScopeSummary}" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding BlacklistSummary}" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding RetentionSummary}" TextWrapping="Wrap" />
-                  <TextBlock Text="白名单目录、黑名单与暂停入口在「设置 → 采集与隐私」；完成后采集才开始。"
+                  <TextBlock Text="白名单目录与暂停入口在「设置 → 采集」；黑名单在「设置 → 隐私与证据」。完成后采集才开始。"
                              Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>

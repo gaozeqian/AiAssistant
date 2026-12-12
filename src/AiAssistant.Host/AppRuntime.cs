@@ -877,7 +877,8 @@ public sealed class AppRuntime : IAsyncDisposable
             Services.Clock,
             _services.GetRequiredService<IDatabaseMaintenanceService>(),
             _services.GetRequiredService<IRetentionService>(),
-            _services.GetRequiredService<RetentionSettingsUseCase>());
+            _services.GetRequiredService<RetentionSettingsUseCase>(),
+            _dataDirectory);
         var meetings = new MeetingsViewModel(
             _services.GetRequiredService<IMeetingReviewService>(),
             Services.Clock,
@@ -914,7 +915,6 @@ public sealed class AppRuntime : IAsyncDisposable
             meetings,
             settings,
             navigation,
-            dataDirectory: _dataDirectory,
             isCaptureStarted: () => IsCaptureStarted);
     }
 

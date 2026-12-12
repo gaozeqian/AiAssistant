@@ -1,6 +1,9 @@
 namespace AiAssistant.Desktop.ViewModels;
 
-/// <summary>Categories in the independent settings window, in rail order.</summary>
+/// <summary>
+/// Categories in the independent settings window. Values are persisted in <c>ui-state.json</c>;
+/// append new members instead of reordering existing ones.
+/// </summary>
 public enum SettingsCategory
 {
     General,
@@ -12,4 +15,5 @@ public enum SettingsCategory
     Calendar,
     Mcp,
     Data,
+    Privacy,
 }

@@ -100,7 +100,7 @@ public sealed partial class DesktopViewModelTests
         Assert.Equal(120, preferences.Current.CaptureIdleSeconds);
         Assert.Equal(240, preferences.Current.CaptureMaxFrameSeconds);
         Assert.Single(preferences.Current.CaptureDirectories);
-        Assert.Contains("正在重启应用", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("需要重启应用后生效", viewModel.CaptureSettingsStatusMessage, StringComparison.Ordinal);
         Assert.Equal(1, restartRequested);
 
         // A cadence-only save takes effect immediately and must not relaunch the app.

@@ -69,7 +69,7 @@
         <controls:PageHeader.Actions>
           <Border Classes="accentBadge" VerticalAlignment="Center"
                   IsVisible="{Binding SelectedCategory.RestartRequired}">
-            <TextBlock Text="重启后生效" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold"
+            <TextBlock Text="部分设置重启后生效" FontSize="{DynamicResource FontSizeCaption}" FontWeight="SemiBold"
                        Foreground="{DynamicResource BadgeForegroundBrush}" />
           </Border>
         </controls:PageHeader.Actions>
