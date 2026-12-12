@@ -44,6 +44,9 @@ public sealed partial class DesktopViewModelTests
         Assert.Contains("安全擦除过期或超限媒体 3 个", viewModel.RetentionText);
         Assert.Single(viewModel.RecentLogs);
         Assert.False(viewModel.HasExportPreview);
+        Assert.StartsWith("最后刷新：", viewModel.HeaderSubtitle, StringComparison.Ordinal);
+        Assert.DoesNotContain("Headless test platform", viewModel.HeaderSubtitle, StringComparison.Ordinal);
+        Assert.Contains("平台：Headless test platform", viewModel.SummaryText, StringComparison.Ordinal);
 
         await viewModel.GeneratePreviewCommand.ExecuteAsync(null);
         Assert.True(viewModel.HasExportPreview);

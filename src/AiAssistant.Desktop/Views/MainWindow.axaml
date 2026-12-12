@@ -141,8 +141,6 @@
               <TextBlock Text="帮助与诊断" VerticalAlignment="Center" IsVisible="{Binding !IsSidebarCollapsed}" />
             </StackPanel>
           </Button>
-          <TextBlock Text="数据仅保存在本机" Classes="muted" FontSize="{DynamicResource FontSizeCaption}"
-                     IsVisible="{Binding !IsSidebarCollapsed}" Margin="6,4,0,0" />
         </StackPanel>
       </Grid>
     </Border>

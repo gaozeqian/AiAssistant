@@ -536,7 +536,7 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
         }
 
         var licensePath = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.md");
-        var summary = $"{shell.Diagnostics.PlatformName} · {shell.Diagnostics.DatabaseText}";
+        var summary = shell.Diagnostics.DatabaseText;
         var about = new AboutViewModel(
             AppVersion.Display,
             shell.GeneralSettings.DataDirectory,

@@ -28,7 +28,7 @@
           <StackPanel Spacing="{DynamicResource SpacingSm}">
             <TextBlock Text="媒体保留清理" Classes="cardTitle" />
             <!-- 静态说明用弱化色：本页的规则是强调色只留给可交互元素，蓝色长段会被读成链接。 -->
-            <TextBlock Text="按「设置 → 数据与存储 → 保留与清理」中的当前设置擦除过期或超限媒体；已写入的媒体沿用写入时的保留期。"
+            <TextBlock Text="按「设置 → 数据与存储 → 保留与清理」擦除过期或超限媒体；已写入的媒体沿用写入时的保留期。"
                        TextWrapping="Wrap" FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" />
             <TextBlock Text="{Binding RetentionText}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
           </StackPanel>
@@ -38,7 +38,7 @@
               IsVisible="{Binding HasRuntimeStatus}">
         <StackPanel Spacing="{DynamicResource SpacingSm}">
           <TextBlock Text="运行环境（只读）" Classes="cardTitle" />
-          <TextBlock Text="以下状态由部署配置或平台会话决定，没有界面开关；排障时请连同这一块一起提供给支持。"
+          <TextBlock Text="这些状态由部署配置或平台会话决定；排障时请一并提供。"
                      FontSize="{DynamicResource FontSizeBody}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
           <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto"
                 ColumnSpacing="{DynamicResource SpacingMd}" RowSpacing="{DynamicResource SpacingXs}">
