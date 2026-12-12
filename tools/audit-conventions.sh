@@ -189,6 +189,30 @@ else
   fail "残留文档目录：$stale_doc_dirs"
 fi
 
+forbidden_docs="$(git grep -nE 'AIASSISTANT_VOICE_DISABLE_CHIME|AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS|schema_migrations|--with-rapidocr|daily_reports|weekly_reports|range_reports|content_refs|event_vectors|event_project_attributions|calendar_events' -- '*.md' | grep -v '^CHANGELOG.md:' | grep -v '^docs/adr/' || true)"
+if [[ -z "$forbidden_docs" ]]; then
+  pass "R4 living 文档无已移除的变量/表名/旧构建参数"
+else
+  fail "R4 文档仍引用已移除项：$(printf '\n%s' "$forbidden_docs" | head -5)"
+fi
+
+version_prefix="$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' Directory.Build.props | head -1)"
+readme_version="$(sed -n 's/^版本 `\([^`]*\)`.*/\1/p' README.md | head -1)"
+roadmap_version="$(sed -n 's/^- 版本 `\([^`]*\)`.*/\1/p' docs/release/roadmap.md | head -1)"
+changelog_version="$(grep -E '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | head -1 | sed -E 's/^## \[([^]]+)\].*/\1/')"
+if [[ -n "$version_prefix" && "$readme_version" == "$version_prefix" && "$roadmap_version" == "$version_prefix" && "$changelog_version" == "$version_prefix" ]]; then
+  pass "R4 README/roadmap/CHANGELOG 版本与 VersionPrefix ($version_prefix) 一致"
+else
+  fail "R4 版本不一致：VersionPrefix=$version_prefix README=$readme_version roadmap=$roadmap_version CHANGELOG=$changelog_version"
+fi
+
+readme_counts="$(grep -nE '当前测试 [0-9]+ 例|[0-9]+ 例（[0-9]+ 通过' README.md || true)"
+if [[ -z "$readme_counts" ]]; then
+  pass "R4 测试计数只在 roadmap 维护"
+else
+  fail "R4 README 仍复制测试计数：$readme_counts"
+fi
+
 echo "== R4/补充 UTF-8 无 BOM =="
 bom="$("$PY" - "$REPO_ROOT" <<'PYEOF'
 import os, subprocess, sys

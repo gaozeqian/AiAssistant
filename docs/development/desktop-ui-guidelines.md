@@ -1,6 +1,6 @@
 # 桌面 UI 指南
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：信息架构、导航、设计令牌、快捷键或设置语义变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：信息架构、导航、设计令牌、快捷键或设置语义变化时
 
 本文件是桌面端界面结构、交互惯例与评审清单的唯一事实源。视觉令牌的实际值以 [DesignTokens.cs](../../src/AiAssistant.Desktop/DesignTokens.cs) 为准，窗口与页面入口见 [MainWindow.axaml](../../src/AiAssistant.Desktop/Views/MainWindow.axaml)、[SettingsWindow.axaml](../../src/AiAssistant.Desktop/Views/SettingsWindow.axaml) 与 [DiagnosticsWindow.axaml](../../src/AiAssistant.Desktop/Views/DiagnosticsWindow.axaml)。
 

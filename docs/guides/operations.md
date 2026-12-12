@@ -1,6 +1,6 @@
 # 运维、维护与排障
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：维护命令、备份恢复、MCP、升级卸载或平台前置变化时
 
 本文件面向运行与维护；构建见 [环境搭建与构建](../development/setup-and-build.md)，发布见 [发布与部署](../release/release-and-deployment.md)。
 
@@ -21,7 +21,7 @@ dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj -- --doctor
 dotnet run --project src/AiAssistant.Host/AiAssistant.Host.csproj
 ```
 
-- 全新安装首次启动显示三步向导（权限 → 模型 → 隐私默认值）；隐私步骤确认或跳过前不启动采集。跳过会按默认值开始采集并保留提示，可在「设置」重新打开向导。
+- 全新安装首次启动显示四步向导（权限 → 模型 → 隐私默认值 → 完成）；隐私步骤确认或跳过前不启动采集。跳过会按默认值开始采集并保留提示，可在「设置」重新打开向导。
 - 关闭窗口默认只隐藏（有托盘时），采集继续；显式「退出」才结束进程。
 - 再次启动会唤回已隐藏窗口，不会启动第二个采集器：macOS/Linux 通过数据目录下 `instance.sock`，Windows 通过命名信号量（快速判重）+ 命名管道（显示窗口）。
 - GNOME 等无托盘环境关闭窗口即退出。
@@ -102,13 +102,7 @@ AiAssistant --mcp-token
 
 ## 8. 升级、回滚与卸载
 
-| 平台 | 升级 | 回滚 | 卸载 |
-|---|---|---|---|
-| Windows | 新 MSI 覆盖安装（MajorUpgrade） | 卸载后安装旧 MSI | 应用与功能；数据目录默认保留 |
-| macOS | 新 `.pkg`/`.app` 替换 | 恢复旧 `.app` 或 pkg | 删除 `/Applications/AiAssistant.app` |
-| Linux | 安装新 deb/tar | 重装旧 deb 或解压旧 tar | `apt remove aiassistant`；数据目录保留 |
-
-升级前用 `--backup` 或复制数据目录；回滚后若 schema 已升级，使用对应版本备份恢复。完整签名、校验与卸载说明见 [发布与部署](../release/release-and-deployment.md)。
+升级、回滚与卸载的唯一权威说明（含 0.2.0 断代升级、0.1.13 备份与数据目录处理）见 [发布与部署](../release/release-and-deployment.md) §6。0.2.0 不读取 0.1.x 数据目录：升级前先用 0.1.13 备份/导出，再把数据目录移走或重命名。
 
 ## 9. 平台排障
 

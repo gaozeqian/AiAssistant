@@ -1,6 +1,6 @@
 # 环境变量
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：新增/删除环境变量、改默认值或调整 UI 入口时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：新增/删除环境变量、改默认值或调整 UI 入口时
 
 本文件是全部环境变量的唯一权威。代码只能通过 `AiAssistant.Core.Configuration.EnvironmentNames` 常量引用，禁止字面量散落（审计 R9）。
 
@@ -66,7 +66,7 @@
 | `AIASSISTANT_CAPTURE_IDLE_SECONDS` | 键鼠空闲超过该秒数后不再截屏（10–3600） | `90` | 采集与隐私 → 文件采集与节奏（即时生效） |
 | `AIASSISTANT_CAPTURE_MAX_FRAME_SECONDS` | 无障碍文本稳定时仍保证截一帧的最大间隔（10–3600） | `90` | 采集与隐私 → 文件采集与节奏（即时生效） |
 
-> 关闭 `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` 会让每个窗口心跳都落一张截图，磁盘与 CPU 占用回到 0.1.10 的水平，仅建议排障时使用。
+> 关闭 `AIASSISTANT_CAPTURE_ACCESSIBILITY_FIRST` 会让每个窗口心跳都落一张截图，磁盘与 CPU 占用显著增加，仅建议排障时使用。
 > 键鼠空闲判定：Windows 用 `GetLastInputInfo`，macOS 用 CoreGraphics `CGEventSourceSecondsSinceLastEventType`，Linux X11 用 XScreenSaver 扩展；macOS 与 X11 只读取“距上次输入的时间”，不接触按键内容。Wayland 不向应用暴露全局输入时间，该平台继续用“无障碍文本在最大间隔内未变化”近似停顿，抑制更保守。
 
 ## 浏览器标签页采集
@@ -127,12 +127,10 @@
 | `AIASSISTANT_ASR_ENGINE` | `sherpa` / `whisper` | `sherpa` | 语音 → 识别引擎（重启生效） |
 | `AIASSISTANT_KWS_SCORE` | 唤醒得分阈值（0.1–10） | `3.0` | 诊断 → 概览 → 运行环境（只读展示，不提供开关） |
 | `AIASSISTANT_KWS_THRESHOLD` | 唤醒判定阈值（0.01–0.99） | `0.25` | 诊断 → 概览 → 运行环境（只读展示，不提供开关） |
-| `AIASSISTANT_VOICE_WAKE_CHIME` | `true`/`false` 开关唤醒提示音（正向，优先读取） | 有提示音 | 语音 → 唤醒提示音（即时生效） |
-| `AIASSISTANT_VOICE_DISABLE_CHIME` | **弃用**：`true` 关闭提示音；仅在正向变量未设置时读取 | 有提示音 | 语音 → 唤醒提示音（即时生效） |
+| `AIASSISTANT_VOICE_WAKE_CHIME` | `true`/`false` 开关唤醒提示音；未设置时有提示音 | 有提示音 | 语音 → 唤醒提示音（即时生效） |
 | `AIASSISTANT_VOICE_RECORD_COMMAND_AUDIO` | `true` 记录命令音频 | 关 | 语音 → 记录命令音频（即时生效并保留） |
-| `AIASSISTANT_VOICE_AUDIO_RETENTION_DAYS` | **弃用**：命令音频保留天数，仅在没有 `retention.json` 时作为初始值 | `7` | 数据与存储 → 保留与清理 |
 
-> 两个变量同时设置时以 `AIASSISTANT_VOICE_WAKE_CHIME` 为准，`AIASSISTANT_VOICE_DISABLE_CHIME` 只用于兼容旧脚本，将在下一个小版本移除。保留期请统一用「保留与清理」卡片：该卡片一次写入三项，之后环境变量不再参与。
+> 命令音频保留天数只由「数据与存储 → 保留与清理」卡片（`retention.json`）管理，不再提供环境变量入口。
 
 ## 保留与容量
 

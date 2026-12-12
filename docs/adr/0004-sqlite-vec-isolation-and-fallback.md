@@ -1,10 +1,12 @@
 # ADR-0004：sqlite-vec 接口隔离、版本元数据与加密兼容回退策略
 
 - **状态**：已采纳 (Accepted)
-- **最后更新**：2026-12-07
-- **适用版本**：0.1.x
+- **最后更新**：2026-12-12
+- **适用版本**：0.1 起
 - **维护触发条件**：决策被取代或修订时新增 ADR，本文件结论不改
 - **阶段**：S0 / S1
+
+> **0.2.0 表名注记**：`event_vectors` → `event_embeddings`，`vector_index_meta` → `embedding_index_meta`，`vector_rebuild_state` → `embedding_rebuild_state`；隔离、回退与暂存重建策略不变。
 
 ## 背景
 

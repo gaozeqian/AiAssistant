@@ -109,7 +109,7 @@ Host（唯一组合根）
 - **报告**：任务持久化且幂等，启动时恢复中断任务；每天 00:30（可配置）或启动时检查前一天；日报按版本追加而非覆盖（[ADR-0010](docs/adr/0010-idempotent-jobs-and-report-versioning.md)、[ADR-0011](docs/adr/0011-previous-day-report-schedule.md)）。
 - **采集**：截帧事件驱动——前台窗口切换必截、无障碍文本变化补帧、文本稳定时按最大间隔补帧、键鼠空闲只留文本心跳。无障碍文本优先，取不到才回退 OCR。暂停会清空待处理队列，恢复后不补采。
 - **模型**：所有端点统一 OpenAI 兼容协议（`/v1/chat/completions`、`/v1/embeddings`、`/v1/models`）；三档 `LocalOffline` / `CorporateIntranet` / `PublicCloud`；安装后不带任何默认模型；公网端点必须显式同意；loopback 绕过系统代理；密钥只写不读。
-- **本地 MCP**：默认关闭，仅监听 `127.0.0.1`（默认端口 47831），Bearer 令牌 + Origin/Host 白名单 + 限流，四个只读工具；浏览器标签页写入是同一监听器的独立路由 `/ingest/browser-tab`。
+- **本地 MCP**：默认关闭，仅监听 `127.0.0.1`（默认端口 47831），Bearer 令牌 + Origin/Host 白名单 + 限流，六个只读工具；浏览器标签页写入是同一监听器的独立路由 `/ingest/browser-tab`。
 
 ## 硬性约定（由架构测试与审计脚本强制）
 

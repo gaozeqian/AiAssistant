@@ -1,6 +1,6 @@
 # 文档索引
 
-> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.1.x ｜ **维护触发条件**：文档增删、目录调整或索引结构变化时
+> **状态**：living ｜ **最后更新**：2026-12-12 ｜ **适用版本**：0.2.x ｜ **维护触发条件**：文档增删、目录调整或索引结构变化时
 
 本文件是**唯一文档入口**：仓库内所有文档从本文件 ≤2 跳可达。新增文档请先挂到对应分类并附一行说明与状态。
 
@@ -18,7 +18,7 @@
 | 文档 | 说明 | 状态 |
 |---|---|---|
 | [architecture/overview.md](architecture/overview.md) | 模块化单体、六边形依赖、运行时组合、安全边界 | living |
-| [adr/README.md](adr/README.md) | 架构决策记录索引（0001–0010） | living |
+| [adr/README.md](adr/README.md) | 架构决策记录索引（0001–0011） | living |
 | [adr/0001-modular-monolith-and-hexagonal.md](adr/0001-modular-monolith-and-hexagonal.md) | 模块化单体 + 端口适配器 | accepted |
 | [adr/0002-application-host-boundaries.md](adr/0002-application-host-boundaries.md) | Application 与 Host 边界 | accepted |
 | [adr/0003-sqlite3mc-keystore-and-aesgcm-media.md](adr/0003-sqlite3mc-keystore-and-aesgcm-media.md) | SQLite3MC、系统密钥库与媒体 AES-GCM | accepted |
@@ -29,6 +29,7 @@
 | [adr/0008-meai-gateway-and-tier-decorators.md](adr/0008-meai-gateway-and-tier-decorators.md) | M.E.AI 网关与三档策略装饰器 | accepted |
 | [adr/0009-utc-local-date-timezone-model.md](adr/0009-utc-local-date-timezone-model.md) | UTC + 本地日期 + 时区模型 | accepted |
 | [adr/0010-idempotent-jobs-and-report-versioning.md](adr/0010-idempotent-jobs-and-report-versioning.md) | 幂等任务与日报版本 | accepted |
+| [adr/0011-previous-day-report-schedule.md](adr/0011-previous-day-report-schedule.md) | 前一天日报的自动检查与版本追加 | accepted |
 
 ## 开发规范
 

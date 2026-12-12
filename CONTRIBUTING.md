@@ -30,7 +30,7 @@ dotnet test --solution AiAssistant.sln -c Release
 | `tests/` | 测试代码与测试资产 | 原生工程源码、构建脚本 |
 | `docs/` | 文档 | 可执行脚本、产物 |
 | `build/` | 构建、打包、签名、SBOM | 开发辅助客户端、日常运维脚本 |
-| `tools/` | 审计、冒烟、迁移、清理等开发/运维工具 | 构建流水线必需脚本 |
+| `tools/` | 诊断宿主、审计、清理、模型安装、MCP 联调、UI E2E 等开发/运维工具 | 构建流水线必需脚本 |
 | `native/` | Swift 等原生工程 | .NET 代码 |
 | `samples/` | 示例配置（如 `models.example.json`） | 真实密钥、生产配置 |
 | `artifacts/` | 全部产物（不入库） | 源码、配置、文档 |
@@ -74,9 +74,11 @@ dotnet test --solution AiAssistant.sln -c Release
   | 信息 | 权威文档 |
   |---|---|
   | 架构与依赖 | `docs/architecture/overview.md` + `docs/adr/` |
+  | 存储 schema 基线 | `docs/architecture/overview.md`（细节以 `StorageSchema` 与 CHANGELOG 为准） |
   | 目录、产物与命名 | `docs/development/conventions-and-artifacts.md` |
   | 测试、Trait、黄金集 | `docs/development/testing-and-benchmarks.md` |
   | CLI / 环境变量 / 配置 | `docs/reference/*.md` |
+  | 升级、回滚与卸载 | `docs/release/release-and-deployment.md` |
   | 安全、合规、发布与路线 | `docs/release/*.md` |
 
 - 中文正文、英文标识符与命令；平台名称写 `macOS`；相对链接一律相对当前文件。
