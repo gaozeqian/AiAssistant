@@ -91,6 +91,22 @@ internal static class UiE2ESeedData
                 "团队同步"));
         }
 
+        // A historical day outside every report window, with more rows than one timeline page
+        // (TimelineUseCase.DefaultPageSize = 200), so "load earlier" pagination is exercised.
+        var paginationDate = today.AddDays(-20);
+        for (var index = 0; index < 220; index++)
+        {
+            var at = paginationDate.ToDateTime(new TimeOnly(8, 0)).AddMinutes(index * 2);
+            events.Add(Event(
+                $"page-{index:000}",
+                paginationDate,
+                at.Hour,
+                at.Minute,
+                SourceKind.WindowActivity,
+                "E2E-Page",
+                $"历史分页记录 {index:000}"));
+        }
+
         // Today's timeline: searchable text, adjacent merge candidates, filterable apps and a temp row.
         events.Add(Event("today-rider-1", today, 8, 30, SourceKind.WindowActivity, "Rider", "AiAssistant.sln", "数据库迁移 repository 层实现"));
         events.Add(Event("today-rider-2", today, 8, 34, SourceKind.WindowActivity, "Rider", "AiAssistant.sln", "数据库迁移 单元测试"));

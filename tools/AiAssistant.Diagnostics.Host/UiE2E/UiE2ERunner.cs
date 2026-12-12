@@ -1,5 +1,9 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using AiAssistant.Application.Ports;
 using AiAssistant.Core.Domain;
 using AiAssistant.Desktop;
@@ -7,10 +11,14 @@ using AiAssistant.Desktop.Dialogs;
 using AiAssistant.Desktop.ViewModels;
 using AiAssistant.Desktop.Views;
 using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -30,6 +38,9 @@ namespace AiAssistant.Diagnostics.Host.UiE2E;
 public static class UiE2ERunner
 {
     private static readonly string[] ReportExportExtensions = ["svg", "png", "pdf", "json"];
+
+    /// <summary>Stats keys a client-facing export must never carry.</summary>
+    private static readonly string[] ClientViewForbiddenKeys = ["AppCounts", "Evidence", "Citations"];
 
     private sealed record StepResult(string Name, bool Passed, bool Skipped, string Detail, string? Screenshot);
 
@@ -151,6 +162,69 @@ public static class UiE2ERunner
             return $"state={onboarding.State} capture={shell.CaptureStatus}";
         });
 
+        await StepAsync("回归：真实按键切换工作区与侧栏", async () =>
+        {
+            // Routed key events go through the window KeyBindings, the same path a physical key uses.
+            await RaiseKeyAsync(window, Key.D2, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search,
+                TimeSpan.FromSeconds(10),
+                "Ctrl+2 未切到检索工作区");
+            await RaiseKeyAsync(window, Key.D3, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Reports,
+                TimeSpan.FromSeconds(10),
+                "Ctrl+3 未切到日报工作区");
+            await RaiseKeyAsync(window, Key.D1, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline,
+                TimeSpan.FromSeconds(10),
+                "Ctrl+1 未切回时间线");
+
+            var collapsed = shell.IsSidebarCollapsed;
+            await RaiseKeyAsync(window, Key.B, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.IsSidebarCollapsed != collapsed,
+                TimeSpan.FromSeconds(10),
+                "Ctrl+B 未切换侧栏");
+            await RaiseKeyAsync(window, Key.B, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.IsSidebarCollapsed == collapsed,
+                TimeSpan.FromSeconds(10),
+                "Ctrl+B 未恢复侧栏");
+
+            // Ctrl+F must both switch pages and move the caret into the query box. The workspace
+            // content is realized on the next layout pass, so wait for the box before checking focus.
+            await RaiseKeyAsync(window, Key.F, KeyModifiers.Control);
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Search &&
+                      window.GetVisualDescendants().OfType<TextBox>().Any(box =>
+                          string.Equals(
+                              AutomationProperties.GetName(box),
+                              "检索关键词或问题",
+                              StringComparison.Ordinal) &&
+                          box.IsFocused),
+                TimeSpan.FromSeconds(10),
+                "Ctrl+F 未聚焦检索输入框");
+            return "ctrl+1/2/3, ctrl+b, ctrl+f";
+        });
+
+        await StepAsync("回归：Shift+F1 打开诊断窗口", async () =>
+        {
+            await RaiseKeyAsync(window, Key.F1, KeyModifiers.Shift);
+            DiagnosticsWindow? diagnostics = null;
+            await WaitUntilAsync(
+                () => (diagnostics = FindOpenWindow<DiagnosticsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "Shift+F1 未打开诊断窗口");
+            diagnostics!.Close();
+            await WaitUntilAsync(
+                () => FindOpenWindow<DiagnosticsWindow>() is null,
+                TimeSpan.FromSeconds(10),
+                "诊断窗口未关闭");
+            return "shift+f1=open";
+        });
+
         await StepAsync("N2 模型配置：测试连接", async () =>
         {
             shell.ShowSettings(SettingsCategory.Model);
@@ -220,7 +294,22 @@ public static class UiE2ERunner
 
         await StepAsync("N10 采集快照", async () =>
         {
-            await WaitAsync(shell.Capture.CaptureSnapshotCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            var snapshot = shell.Capture.CaptureSnapshotCommand.ExecuteAsync(null);
+            // On Wayland the first capture opens the desktop portal's "share your screen" dialog.
+            // An unattended E2E host cannot answer it, and the portal holds the request open until
+            // it times out. Do not fail the product for an environment permission we cannot grant.
+            if (await Task.WhenAny(snapshot, Task.Delay(TimeSpan.FromSeconds(12))) != snapshot)
+            {
+                if (OperatingSystem.IsLinux())
+                {
+                    throw new SkipStepException(
+                        "立即快照在等待 xdg-desktop-portal 屏幕共享授权；无人值守 E2E 无法确认该对话框。");
+                }
+
+                throw new InvalidOperationException("立即快照未在 12 秒内完成");
+            }
+
+            await WaitAsync(snapshot, TimeSpan.FromSeconds(20));
             if (shell.Capture.CaptureStatusMessage.Contains("失败", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(shell.Capture.CaptureStatusMessage);
@@ -244,6 +333,36 @@ public static class UiE2ERunner
             shell.Timeline.SelectedAppFilter = AppFilterOption.All;
             await WaitUntilAsync(() => shell.Timeline.Events.Count >= filtered, TimeSpan.FromSeconds(20), "筛选未重置");
             return $"riderRows={filtered}";
+        });
+
+        await StepAsync("N5 时间线正文搜索", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+            await WaitAsync(shell.Timeline.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            var baseline = shell.Timeline.Events.Count;
+            var box = FindTextBox(window, "搜索应用、标题或正文");
+            // Typing must filter without an extra Refresh click; the box is a search field.
+            new TextBoxAutomationPeer(box).SetValue("数据库迁移");
+            await WaitUntilAsync(
+                () => !shell.Timeline.IsLoading &&
+                      shell.Timeline.Events.Count > 0 &&
+                      shell.Timeline.Events.Count < baseline,
+                TimeSpan.FromSeconds(30),
+                $"时间线搜索未过滤：{shell.Timeline.Events.Count}/{baseline}");
+            var filtered = shell.Timeline.Events.Count;
+            if (!shell.Timeline.Events.Any(item =>
+                    item.Title.Contains("数据库迁移", StringComparison.Ordinal) ||
+                    (item.DetailText?.Contains("数据库迁移", StringComparison.Ordinal) ?? false)))
+            {
+                throw new InvalidOperationException("时间线搜索没有保留正文匹配项");
+            }
+
+            new TextBoxAutomationPeer(box).SetValue(string.Empty);
+            await WaitUntilAsync(
+                () => !shell.Timeline.IsLoading && shell.Timeline.Events.Count == baseline,
+                TimeSpan.FromSeconds(30),
+                "清空搜索后时间线未恢复");
+            return $"{baseline}->{filtered}->{baseline}";
         });
 
         await StepAsync("N5 删除与撤销", async () =>
@@ -336,6 +455,77 @@ public static class UiE2ERunner
             return $"marker={shell.Timeline.MeetingMarkerButtonText}";
         });
 
+        await StepAsync("N5 加载更早记录", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+            // The seed keeps 220 rows on a historical day, more than one page, outside every
+            // report window. Select it through the same date navigation the evidence link uses.
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var paginationDate = today.AddDays(-20);
+            await shell.Timeline.NavigateToDateAsync(paginationDate);
+            await WaitUntilAsync(
+                () => shell.Timeline.SelectedDate?.Date == paginationDate && !shell.Timeline.IsLoading,
+                TimeSpan.FromSeconds(20),
+                "未能切换到分页测试日期");
+            if (!shell.Timeline.HasMore)
+            {
+                throw new InvalidOperationException(
+                    $"分页测试日期应超过一页：rows={shell.Timeline.Events.Count}");
+            }
+
+            var before = shell.Timeline.Events.Count;
+            await ClickButtonAsync(window, "加载更早的活动记录");
+            await WaitUntilAsync(
+                () => shell.Timeline.Events.Count > before && !shell.Timeline.IsLoadingMore,
+                TimeSpan.FromSeconds(20),
+                "加载更早记录未追加");
+            var after = shell.Timeline.Events.Count;
+
+            await shell.Timeline.NavigateToDateAsync(today);
+            await WaitUntilAsync(
+                () => shell.Timeline.SelectedDate?.Date == today && !shell.Timeline.IsLoading,
+                TimeSpan.FromSeconds(20),
+                "未能返回今天的时间线");
+            return $"{before}->{after}";
+        });
+
+        await StepAsync("N5 排除应用并恢复黑名单", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+            var target = shell.Timeline.Events.FirstOrDefault(item => item.Event.Id == "today-word")
+                         ?? throw new InvalidOperationException("排除测试事件缺失");
+            shell.Timeline.SelectedEvent = target;
+            var before = (shell.Capture.BlacklistText ?? string.Empty)
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+            if (before.Contains("WINWORD", StringComparer.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("排除测试前置状态不正确：WINWORD 已在黑名单中");
+            }
+
+            await RunWithConfirmationAsync(
+                () => ClickButtonAsync(window, "排除选中事件的应用"),
+                TimeSpan.FromSeconds(20),
+                "排除应用确认框未出现");
+            await WaitUntilAsync(
+                () => shell.Timeline.StatusMessage.Contains("已排除 WINWORD", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(10),
+                $"排除应用未生效：{shell.Timeline.StatusMessage}");
+
+            // Undo through the same blacklist field the settings page owns, so later steps start
+            // from the original list and the excluded app is captured again.
+            shell.Capture.BlacklistText = string.Join(Environment.NewLine, before);
+            await WaitAsync(shell.Capture.SaveBlacklistCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            var after = (shell.Capture.BlacklistText ?? string.Empty)
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (after.Contains("WINWORD", StringComparer.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"黑名单未恢复：{shell.Capture.BlacklistStatusMessage}");
+            }
+
+            return $"excluded=WINWORD restored={before.Count}";
+        });
+
         await StepAsync("N3 检索证据（真实 embedding）", async () =>
         {
             if (shell.Search is null)
@@ -415,6 +605,51 @@ public static class UiE2ERunner
             }
 
             return $"bytes={new FileInfo(path).Length} status={shell.Search.StatusMessage}";
+        });
+
+        await StepAsync("N3 空查询校验", async () =>
+        {
+            if (shell.Search is null)
+            {
+                throw new SkipStepException("检索页未装配");
+            }
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Search;
+            shell.Search.Query = "   ";
+            await WaitAsync(shell.Search.SearchCommand.ExecuteAsync(null), TimeSpan.FromSeconds(10));
+            if (!shell.Search.HasError || string.IsNullOrWhiteSpace(shell.Search.ErrorMessage))
+            {
+                throw new InvalidOperationException("空查询没有给出提示");
+            }
+
+            return shell.Search.ErrorMessage;
+        });
+
+        await StepAsync("N3 键盘输入检索并点击证据回链", async () =>
+        {
+            if (shell.Search is null)
+            {
+                throw new SkipStepException("检索页未装配");
+            }
+
+            await RaiseKeyAsync(window, Key.F, KeyModifiers.Control);
+            var box = FindTextBox(window, "检索关键词或问题");
+            // Accessibility SetValue is the same text path a screen reader or IME commit uses.
+            new TextBoxAutomationPeer(box).SetValue("数据库迁移");
+            await RaiseKeyAsync(box, Key.Enter);
+            await WaitUntilAsync(
+                () => shell.Search.Evidence.Count > 0 && !shell.Search.IsBusy,
+                TimeSpan.FromSeconds(120),
+                $"键盘检索未返回证据：{shell.Search.StatusMessage}");
+            var expected = shell.Search.Evidence[0].Reference.EventId;
+            await SettleAsync(window);
+            await ClickButtonAsync(window, "定位到时间线对应记录");
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline &&
+                      string.Equals(shell.Timeline.SelectedEvent?.Event.Id, expected, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20),
+                "证据卡片未跳转到对应时间线记录");
+            return $"evidence={shell.Search.Evidence.Count} jump={expected}";
         });
 
         await StepAsync("N6 日报生成、真实进度与导出", async () =>
@@ -498,6 +733,56 @@ public static class UiE2ERunner
             return $"versions={shell.Reports.Versions.Count} diffLines={diffLines} state={shell.Reports.ReviewStateText}";
         });
 
+        await StepAsync("N6 客户视图导出脱敏", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+            shell.Reports.ShowDailyCommand.Execute(null);
+            var original = shell.Reports.SelectedAudience;
+            shell.Reports.SelectedAudience = shell.Reports.AudienceOptions.First(
+                option => option.Kind == ReportAudience.ClientProgress);
+            if (!shell.Reports.IsClientProgressAudience)
+            {
+                throw new InvalidOperationException("输出对象未切换到客户进展");
+            }
+
+            var path = Path.Combine(directory, "daily-client-view.json");
+            shell.Reports.SaveFilePicker = new E2ESaveFilePicker(path);
+            await WaitAsync(shell.Reports.ExportCommand.ExecuteAsync(null), TimeSpan.FromSeconds(60));
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            {
+                throw new InvalidOperationException($"客户视图导出缺失：{shell.Reports.StatusMessage}");
+            }
+
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+            foreach (var forbidden in ClientViewForbiddenKeys)
+            {
+                if (document.RootElement.TryGetProperty(forbidden, out _))
+                {
+                    throw new InvalidOperationException($"客户视图仍包含敏感字段：{forbidden}");
+                }
+            }
+
+            shell.Reports.SelectedAudience = original;
+            return $"bytes={new FileInfo(path).Length} sensitiveKeys=removed";
+        });
+
+        await StepAsync("N6 报告结论证据回链", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+            shell.Reports.ShowDailyCommand.Execute(null);
+            var claim = shell.Reports.ReportClaims.FirstOrDefault(item => item.Evidence.Count > 0)
+                        ?? throw new SkipStepException("日报没有可回链的已引用结论");
+            var expected = claim.Evidence[0].EventId;
+            await SettleAsync(window);
+            await ClickButtonAsync(window, "查看证据对应时间线");
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline &&
+                      string.Equals(shell.Timeline.SelectedEvent?.Event.Id, expected, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20),
+                "日报结论证据未跳转到时间线");
+            return $"claim={claim.SectionLabel} evidence={expected}";
+        });
+
         await StepAsync("N6 日报多格式导出", async () =>
         {
             foreach (var extension in ReportExportExtensions)
@@ -516,6 +801,9 @@ public static class UiE2ERunner
 
         await StepAsync("N7 周报洞察与分类", async () =>
         {
+            // The report claim evidence step above navigated away; the weekly view must be on
+            // screen for its insight cards to be realized and measurable.
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
             shell.Reports.ShowWeeklyCommand.Execute(null);
             await WaitAsync(shell.Reports.WeeklyReportCommand.ExecuteAsync(null), TimeSpan.FromSeconds(300));
             if (!shell.Reports.HasWeeklyReport || string.IsNullOrWhiteSpace(shell.Reports.WeeklyMarkdown))
@@ -576,8 +864,27 @@ public static class UiE2ERunner
             return $"insights={shell.Reports.WeeklyInsights.Count} categories=开发 export={new FileInfo(weeklyPath).Length}B status={shell.Reports.WeeklyStatus}";
         });
 
+        await StepAsync("N7 周度洞察回链", async () =>
+        {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
+            shell.Reports.ShowWeeklyCommand.Execute(null);
+            await WaitUntilAsync(
+                () => shell.Reports.WeeklyInsights.Count > 0,
+                TimeSpan.FromSeconds(20),
+                "周报没有可回链的洞察");
+            var insight = shell.Reports.WeeklyInsights[0];
+            await SettleAsync(window);
+            await ClickButtonAsync(window, "查看洞察对应时间线");
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline,
+                TimeSpan.FromSeconds(20),
+                "周度洞察未跳转到时间线");
+            return $"insight={insight.Title}";
+        });
+
         await StepAsync("N8 区间报告、模板与 Markdown 复制", async () =>
         {
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Reports;
             shell.Reports.ShowRangeCommand.Execute(null);
             var today = DateTimeOffset.Now.Date;
             shell.Reports.RangeFromDate = today.AddDays(-6);
@@ -674,6 +981,60 @@ public static class UiE2ERunner
                 TimeSpan.FromSeconds(20),
                 "证据未跳转到时间线");
             return $"evidence={targetId}";
+        });
+
+        await StepAsync("N9 转录证据回链", async () =>
+        {
+            if (shell.Meetings is null)
+            {
+                throw new InvalidOperationException("会议页未装配");
+            }
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
+            await WaitAsync(shell.Meetings.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            var meeting = shell.Meetings.Meetings.FirstOrDefault(item => item.Transcripts.Count > 0)
+                          ?? throw new InvalidOperationException("没有带转录的会议片段");
+            shell.Meetings.SelectedMeeting = meeting;
+            var transcript = meeting.Transcripts[0];
+            var expected = transcript.Evidence.EventId;
+            await SettleAsync(window);
+            await ClickButtonAsync(window, "查看转录对应时间线");
+            await WaitUntilAsync(
+                () => shell.SelectedWorkspaceIndex == (int)WorkspaceKind.Timeline &&
+                      string.Equals(shell.Timeline.SelectedEvent?.Event.Id, expected, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20),
+                "转录证据未跳转到时间线");
+            return $"transcript={expected}";
+        });
+
+        await StepAsync("N9 会议空态", async () =>
+        {
+            if (shell.Meetings is null)
+            {
+                throw new InvalidOperationException("会议页未装配");
+            }
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Meetings;
+            shell.Meetings.SelectedDate = DateTimeOffset.Now.AddDays(-1);
+            await WaitAsync(shell.Meetings.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (shell.Meetings.HasMeetings)
+            {
+                throw new InvalidOperationException("昨天不应有会议片段");
+            }
+
+            if (!shell.Meetings.StatusMessage.Contains("没有", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"会议空态说明缺失：{shell.Meetings.StatusMessage}");
+            }
+
+            shell.Meetings.SelectedDate = DateTimeOffset.Now;
+            await WaitAsync(shell.Meetings.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (!shell.Meetings.HasMeetings)
+            {
+                throw new InvalidOperationException("返回今天后会议片段未恢复");
+            }
+
+            return "empty=ok restored";
         });
 
         await StepAsync("N10 诊断资源占用与设置深链", async () =>
@@ -903,6 +1264,314 @@ public static class UiE2ERunner
             return $"search={hit.Title} tokenRotated";
         });
 
+        await StepAsync("设置：主题分段按钮", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.General);
+            SettingsWindow? settings = null;
+            await WaitUntilAsync(
+                () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "设置窗口未打开");
+            var original = shell.ThemeVariant;
+
+            await ClickButtonAsync(settings!, "主题深色");
+            await WaitUntilAsync(
+                () => shell.ThemeVariant == ThemeVariant.Dark,
+                TimeSpan.FromSeconds(10),
+                "深色分段未生效");
+            await ClickButtonAsync(settings!, "主题浅色");
+            await WaitUntilAsync(
+                () => shell.ThemeVariant == ThemeVariant.Light,
+                TimeSpan.FromSeconds(10),
+                "浅色分段未生效");
+
+            var restore = original == ThemeVariant.Dark
+                ? "主题深色"
+                : original == ThemeVariant.Light ? "主题浅色" : "主题跟随系统";
+            await ClickButtonAsync(settings!, restore);
+            await WaitUntilAsync(
+                () => Equals(shell.ThemeVariant, original),
+                TimeSpan.FromSeconds(10),
+                $"主题未恢复到 {original}");
+            return $"light/dark/restore={restore}";
+        });
+
+        await StepAsync("设置：敏感截图开关", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Capture);
+            SettingsWindow? settings = null;
+            await WaitUntilAsync(
+                () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "设置窗口未打开");
+            var before = shell.Capture.SensitiveScreenshotMaskingEnabled;
+            await ClickButtonAsync(settings!, "自动隐藏敏感截图");
+            await WaitUntilAsync(
+                () => shell.Capture.SensitiveScreenshotMaskingEnabled != before,
+                TimeSpan.FromSeconds(15),
+                "敏感截图开关未切换");
+            await ClickButtonAsync(settings!, "自动隐藏敏感截图");
+            await WaitUntilAsync(
+                () => shell.Capture.SensitiveScreenshotMaskingEnabled == before,
+                TimeSpan.FromSeconds(15),
+                "敏感截图开关未恢复");
+            return $"masking={before}->toggled->{before}";
+        });
+
+        await StepAsync("设置：隐私证据通道开关", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Capture);
+            SettingsWindow? settings = null;
+            await WaitUntilAsync(
+                () => (settings = FindOpenWindow<SettingsWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "设置窗口未打开");
+            var channels = shell.Capture.Channels;
+            if (!channels.IsAvailable)
+            {
+                throw new SkipStepException("证据通道开关未装配");
+            }
+
+            var browserBefore = channels.BrowserTabIngestEnabled;
+            await ClickButtonAsync(settings!, "浏览器标签页上报");
+            await WaitUntilAsync(
+                () => channels.BrowserTabIngestEnabled != browserBefore,
+                TimeSpan.FromSeconds(15),
+                $"浏览器标签页上报未切换：{channels.BrowserTabIngestDetail}");
+            await ClickButtonAsync(settings!, "浏览器标签页上报");
+            await WaitUntilAsync(
+                () => channels.BrowserTabIngestEnabled == browserBefore,
+                TimeSpan.FromSeconds(15),
+                "浏览器标签页上报未恢复");
+
+            var meetingBefore = channels.MeetingTranscriptionEnabled;
+            await ClickButtonAsync(settings!, "会议转录");
+            await WaitUntilAsync(
+                () => channels.MeetingTranscriptionEnabled != meetingBefore ||
+                      channels.MeetingTranscriptionDetail.Contains("失败", StringComparison.Ordinal) ||
+                      channels.MeetingTranscriptionDetail.Contains("不可用", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(30),
+                "会议转录开关既未生效也未说明原因");
+            if (channels.MeetingTranscriptionEnabled != meetingBefore)
+            {
+                await ClickButtonAsync(settings!, "会议转录");
+                await WaitUntilAsync(
+                    () => channels.MeetingTranscriptionEnabled == meetingBefore,
+                    TimeSpan.FromSeconds(30),
+                    "会议转录未恢复");
+            }
+
+            return $"browser={browserBefore}->disabled->{browserBefore} meeting={meetingBefore}";
+        });
+
+        await StepAsync("设置：采集节奏保存", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Capture);
+            var idleBefore = shell.Capture.CaptureIdleSeconds;
+            var frameBefore = shell.Capture.CaptureMaxFrameSeconds;
+            var restartRequested = false;
+            void OnRestart(object? sender, EventArgs args) => restartRequested = true;
+            shell.Capture.RestartRequested += OnRestart;
+            try
+            {
+                shell.Capture.CaptureIdleSeconds = idleBefore + 5;
+                await WaitAsync(shell.Capture.SaveCaptureSettingsCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+                if (!shell.Capture.CaptureSettingsStatusMessage.Contains("已保存", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"采集节奏保存失败：{shell.Capture.CaptureSettingsStatusMessage}");
+                }
+
+                if (restartRequested)
+                {
+                    throw new InvalidOperationException("仅修改采集节奏不应触发重启");
+                }
+
+                shell.Capture.CaptureIdleSeconds = idleBefore;
+                await WaitAsync(shell.Capture.SaveCaptureSettingsCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            }
+            finally
+            {
+                shell.Capture.RestartRequested -= OnRestart;
+            }
+
+            if (shell.Capture.CaptureIdleSeconds != idleBefore ||
+                shell.Capture.CaptureMaxFrameSeconds != frameBefore)
+            {
+                throw new InvalidOperationException("采集节奏未恢复");
+            }
+
+            return $"idle={idleBefore}->{idleBefore + 5}->{idleBefore} frame={frameBefore}";
+        });
+
+        await StepAsync("设置：本地 MCP 启停与只读工具调用", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Mcp);
+            var settings = shell.Settings;
+            if (!settings.HasMcpControl)
+            {
+                throw new SkipStepException("本地 MCP 未装配");
+            }
+
+            if (!settings.McpEnabled)
+            {
+                await WaitAsync(settings.ToggleMcpEnabledCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            }
+
+            if (!settings.McpEnabled)
+            {
+                throw new InvalidOperationException(
+                    $"本地 MCP 未启用：{settings.McpStatusText} {settings.ErrorMessage}");
+            }
+
+            await WaitUntilAsync(
+                () => settings.McpStatusText.Contains("运行中", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20),
+                $"本地 MCP 未监听：{settings.McpStatusText}");
+            await WaitAsync(settings.RevealMcpTokenCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            var token = settings.McpTokenText;
+            if (string.IsNullOrWhiteSpace(token) || token.Contains("点击", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("MCP 令牌未显示");
+            }
+
+            var endpoint = settings.McpStatusText
+                .Split('·', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault(part => part.StartsWith("http://", StringComparison.Ordinal))
+                ?? throw new InvalidOperationException($"无法从状态文本解析 MCP 端点：{settings.McpStatusText}");
+
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            async Task<JsonDocument> CallAsync(string body)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.TryAddWithoutValidation("MCP-Protocol-Version", "2025-03-26");
+                using var response = await http.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException($"MCP HTTP {(int)response.StatusCode}");
+                }
+
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+
+            using var list = await CallAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+            var tools = list.RootElement.GetProperty("result").GetProperty("tools");
+            if (tools.GetArrayLength() < 6)
+            {
+                throw new InvalidOperationException($"只读工具数量不足：{tools.GetArrayLength()}");
+            }
+
+            using var call = await CallAsync(
+                """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"activity_stats","arguments":{}}}""");
+            var isError = call.RootElement.GetProperty("result").GetProperty("isError").GetBoolean();
+            if (isError)
+            {
+                throw new InvalidOperationException("activity_stats 工具返回错误");
+            }
+
+            // Security: unauthenticated and cross-origin callers are rejected before any tool runs.
+            using (var unauthorized = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(
+                    """{"jsonrpc":"2.0","id":9,"method":"ping"}""",
+                    Encoding.UTF8,
+                    "application/json")
+            })
+            {
+                using var response = await http.SendAsync(unauthorized);
+                if (response.StatusCode != HttpStatusCode.Unauthorized)
+                {
+                    throw new InvalidOperationException($"未授权请求未被拒绝：{(int)response.StatusCode}");
+                }
+            }
+
+            using (var crossOrigin = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(
+                    """{"jsonrpc":"2.0","id":10,"method":"ping"}""",
+                    Encoding.UTF8,
+                    "application/json")
+            })
+            {
+                crossOrigin.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                crossOrigin.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
+                using var response = await http.SendAsync(crossOrigin);
+                if (response.StatusCode != HttpStatusCode.Forbidden)
+                {
+                    throw new InvalidOperationException($"跨源请求未被拒绝：{(int)response.StatusCode}");
+                }
+            }
+
+            // Browser-tab ingest is the only write route. It must strip query/fragment and land as
+            // a BrowserTab event the timeline can show.
+            var ingestEndpoint = endpoint.Replace("/mcp", "/ingest/browser-tab", StringComparison.Ordinal);
+            using (var ingest = new HttpRequestMessage(HttpMethod.Post, ingestEndpoint)
+            {
+                Content = new StringContent(
+                    """{"url":"https://example.com/docs/page?token=secret#frag","title":"E2E 标签页","browser":"chrome","incognito":false}""",
+                    Encoding.UTF8,
+                    "application/json")
+            })
+            {
+                ingest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                using var response = await http.SendAsync(ingest);
+                if (response.StatusCode != HttpStatusCode.Accepted)
+                {
+                    throw new InvalidOperationException($"浏览器标签页上报被拒绝：{(int)response.StatusCode}");
+                }
+            }
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+            await shell.Timeline.NavigateToDateAsync(DateOnly.FromDateTime(DateTime.Now));
+            await WaitUntilAsync(
+                () => !shell.Timeline.IsLoading,
+                TimeSpan.FromSeconds(20),
+                "时间线仍在加载浏览器标签页事件");
+            var tab = shell.Timeline.Events.FirstOrDefault(item =>
+                item.Event.Source == SourceKind.BrowserTab &&
+                item.Title.Contains("E2E 标签页", StringComparison.Ordinal));
+            if (tab is null)
+            {
+                throw new InvalidOperationException("浏览器标签页事件没有写入时间线");
+            }
+
+            if (!tab.Event.Metadata.TryGetValue("browser.url", out var storedUrl) ||
+                storedUrl.Contains("token", StringComparison.Ordinal) ||
+                storedUrl.Contains('#', StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"浏览器标签页 URL 未脱敏：{storedUrl}");
+            }
+
+            await WaitAsync(settings.ToggleMcpEnabledCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
+            if (settings.McpEnabled)
+            {
+                throw new InvalidOperationException("本地 MCP 未关闭");
+            }
+
+            return $"tools={tools.GetArrayLength()} ingest={storedUrl} security=401/403 disabled";
+        });
+
+        await StepAsync("设置：立即清理媒体", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Data);
+            if (shell.Data is null || !shell.Data.HasRetentionSweep)
+            {
+                throw new SkipStepException("保留清理服务未装配");
+            }
+
+            await WaitAsync(shell.Data.RunRetentionSweepCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (string.IsNullOrWhiteSpace(shell.Data.RetentionStatusMessage) ||
+                shell.Data.RetentionStatusMessage.Contains("失败", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"媒体清理失败：{shell.Data.RetentionErrorMessage}");
+            }
+
+            return shell.Data.RetentionStatusMessage;
+        });
+
         await StepAsync("设置：保留策略保存", async () =>
         {
             shell.ShowSettings(SettingsCategory.Data);
@@ -1113,6 +1782,30 @@ public static class UiE2ERunner
             return $"mode=degraded capability={voice.CapabilityText} reason={reason}";
         });
 
+        await StepAsync("回归：退出确认可取消", async () =>
+        {
+            var quit = shell.RequestQuitCommand.ExecuteAsync(null);
+            DialogWindow? dialog = null;
+            await WaitUntilAsync(
+                () => (dialog = FindOpenWindow<DialogWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "退出确认框未出现");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var cancel = dialog!.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "CancelButton")
+                    ?? throw new InvalidOperationException("退出确认框缺少取消按钮");
+                cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            await WaitAsync(quit, TimeSpan.FromSeconds(20));
+            if (shell.IsExitRequested || !window.IsVisible)
+            {
+                throw new InvalidOperationException("取消退出仍关闭了应用");
+            }
+
+            return "cancel=ok";
+        });
+
         await StepAsync("回归：关闭仅隐藏、退出按钮可退出", () =>
         {
             if (!shell.RequestQuitCommand.CanExecute(null))
@@ -1135,6 +1828,8 @@ public static class UiE2ERunner
             return Task.FromResult<string?>("close=hide show=ok quitCommand=ok");
         });
 
+        string? backupArchivePath = null;
+        string? backupArchiveKey = null;
         await StepAsync("N10 加密备份导出", async () =>
         {
             shell.ShowSettings(SettingsCategory.Data);
@@ -1144,6 +1839,7 @@ public static class UiE2ERunner
             }
 
             var backupPath = Path.Combine(directory, "e2e-backup.zip");
+            backupArchivePath = backupPath;
             shell.Data.SaveFilePicker = new E2ESaveFilePicker(backupPath);
             var backup = shell.Data.BackupCommand.ExecuteAsync(null);
 
@@ -1159,6 +1855,8 @@ public static class UiE2ERunner
             {
                 throw new InvalidOperationException("备份密钥为空");
             }
+
+            backupArchiveKey = key;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -1188,6 +1886,147 @@ public static class UiE2ERunner
             }
 
             return $"bytes={new FileInfo(backupPath).Length} keyLength={key.Length} status={shell.Data.BackupStatusMessage}";
+        });
+
+        await StepAsync("N10 备份恢复校验与取消", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Data);
+            if (shell.Data is null)
+            {
+                throw new SkipStepException("数据页未装配");
+            }
+
+            if (backupArchivePath is null || backupArchiveKey is null)
+            {
+                throw new SkipStepException("备份步骤没有产生可恢复的归档");
+            }
+
+            shell.Data.OpenFilePicker = new E2EOpenFilePicker(backupArchivePath);
+            var restore = shell.Data.RestoreCommand.ExecuteAsync(null);
+            PromptDialogWindow? prompt = null;
+            await WaitUntilAsync(
+                () => (prompt = FindOpenWindow<PromptDialogWindow>()) is not null,
+                TimeSpan.FromSeconds(15),
+                "备份密钥输入框未出现");
+            var promptViewModel = prompt!.DataContext as PromptDialogViewModel
+                                  ?? throw new InvalidOperationException("备份密钥输入框缺少 ViewModel");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                promptViewModel.Input = backupArchiveKey;
+                var confirm = prompt.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "ConfirmButton")
+                    ?? throw new InvalidOperationException("备份密钥输入框缺少主按钮");
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            // Validation succeeds and the command then asks for explicit confirmation before it
+            // overwrites anything; the real user sees two dialogs (覆盖当前数据, then 需要重启).
+            await WaitUntilAsync(
+                () => shell.Data.HasPendingRestore,
+                TimeSpan.FromSeconds(30),
+                $"恢复未进入待确认：{shell.Data.BackupErrorMessage}");
+            DialogWindow? confirmRestore = null;
+            await WaitUntilAsync(
+                () => (confirmRestore = FindOpenWindow<DialogWindow>()) is not null &&
+                      (confirmRestore!.DataContext as DialogConfirmRequest)?.Title == "确认恢复",
+                TimeSpan.FromSeconds(15),
+                "恢复确认对话框未出现");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var confirm = confirmRestore!.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "ConfirmButton")
+                    ?? throw new InvalidOperationException("恢复确认对话框缺少主按钮");
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+
+            await WaitUntilAsync(
+                () => shell.Data.RestartAvailable,
+                TimeSpan.FromSeconds(30),
+                $"暂存恢复未提交：{shell.Data.BackupErrorMessage}");
+            DialogWindow? restart = null;
+            await WaitUntilAsync(
+                () => (restart = FindOpenWindow<DialogWindow>()) is not null &&
+                      (restart!.DataContext as DialogConfirmRequest)?.Title == "需要重启",
+                TimeSpan.FromSeconds(15),
+                "重启提示对话框未出现");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var later = restart!.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "CancelButton")
+                    ?? throw new InvalidOperationException("重启提示对话框缺少稍后按钮");
+                later.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            await WaitAsync(restore, TimeSpan.FromSeconds(60));
+            if (shell.Data.HasPendingRestore || !shell.Data.RestartAvailable)
+            {
+                throw new InvalidOperationException(
+                    $"恢复未进入待重启状态：pending={shell.Data.HasPendingRestore} restart={shell.Data.RestartAvailable}");
+            }
+
+            // Changing your mind drops the staged archive so the next start keeps current data.
+            await WaitAsync(shell.Data.CancelStagedRestoreCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (shell.Data.RestartAvailable ||
+                !shell.Data.BackupStatusMessage.Contains("保持不变", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"取消暂存恢复失败：{shell.Data.BackupStatusMessage}");
+            }
+
+            return $"staged→restart-later→canceled {shell.Data.BackupStatusMessage}";
+        });
+
+        await StepAsync("N10 错误备份密钥提示并取消", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Data);
+            if (shell.Data is null || backupArchivePath is null)
+            {
+                throw new SkipStepException("备份归档不可用");
+            }
+
+            shell.Data.OpenFilePicker = new E2EOpenFilePicker(backupArchivePath);
+            var restore = shell.Data.RestoreCommand.ExecuteAsync(null);
+            PromptDialogWindow? prompt = null;
+            await WaitUntilAsync(
+                () => (prompt = FindOpenWindow<PromptDialogWindow>()) is not null,
+                TimeSpan.FromSeconds(15),
+                "备份密钥输入框未出现");
+            var promptViewModel = prompt!.DataContext as PromptDialogViewModel
+                                  ?? throw new InvalidOperationException("备份密钥输入框缺少 ViewModel");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                promptViewModel.Input = "WRONG-KEY-0000";
+                var confirm = prompt.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "ConfirmButton")
+                    ?? throw new InvalidOperationException("备份密钥输入框缺少主按钮");
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+
+            // A wrong key must explain itself and offer a retry; the next prompt is cancelled.
+            await WaitUntilAsync(
+                () => shell.Data.BackupErrorMessage.Contains("密钥不正确", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(30),
+                $"错误密钥未给出提示：{shell.Data.BackupErrorMessage}");
+            var wrongKeyError = shell.Data.BackupErrorMessage;
+            PromptDialogWindow? retry = null;
+            await WaitUntilAsync(
+                () => (retry = FindOpenWindow<PromptDialogWindow>()) is not null,
+                TimeSpan.FromSeconds(15),
+                "错误密钥后未提供重试");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var cancel = retry!.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "CancelButton")
+                    ?? throw new InvalidOperationException("重试输入框缺少取消按钮");
+                cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            await WaitAsync(restore, TimeSpan.FromSeconds(30));
+            if (shell.Data.HasPendingRestore ||
+                shell.Data.RestartAvailable ||
+                !shell.Data.BackupStatusMessage.Contains("已取消恢复", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"错误密钥取消后状态异常：{shell.Data.BackupStatusMessage} {shell.Data.BackupErrorMessage}");
+            }
+
+            return $"wrong-key→retry→canceled ({wrongKeyError})";
         });
 
         await StepAsync("回归：清空全部数据可取消", async () =>
@@ -1395,6 +2234,14 @@ public static class UiE2ERunner
                 throw new InvalidOperationException($"重新打开向导后采集状态错误：{shell.CaptureStatus}");
             }
 
+            var permissionsBefore = shell.Onboarding!.Permissions.Count;
+            await ClickButtonAsync(window, "重新检查首启权限");
+            await WaitUntilAsync(
+                () => shell.Onboarding!.Permissions.Count > 0 &&
+                      shell.Onboarding.Permissions.Count == permissionsBefore,
+                TimeSpan.FromSeconds(10),
+                "重新检查首启权限后条目数变化");
+
             await WaitAsync(shell.Onboarding!.SkipCommand.ExecuteAsync(null), TimeSpan.FromSeconds(20));
             await WaitUntilAsync(() => !shell.IsOnboardingVisible, TimeSpan.FromSeconds(10), "跳过首启向导后未关闭");
             if (!shell.ShowOnboardingHint)
@@ -1403,6 +2250,48 @@ public static class UiE2ERunner
             }
 
             return $"state={shell.Onboarding.State} hint={shell.ShowOnboardingHint} capture={shell.CaptureStatus}";
+        });
+
+        await StepAsync("回归：清空全部本地数据（真实确认）", async () =>
+        {
+            shell.ShowSettings(SettingsCategory.Data);
+            if (shell.Data is null)
+            {
+                throw new SkipStepException("数据页未装配");
+            }
+
+            var deleteAll = shell.Data.DeleteAllCommand.ExecuteAsync(null);
+            PromptDialogWindow? prompt = null;
+            await WaitUntilAsync(
+                () => (prompt = FindOpenWindow<PromptDialogWindow>()) is not null,
+                TimeSpan.FromSeconds(10),
+                "清空数据确认框未出现");
+            var promptViewModel = prompt!.DataContext as PromptDialogViewModel
+                                  ?? throw new InvalidOperationException("清空数据确认框缺少 ViewModel");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                promptViewModel.Input = "删除全部";
+                var confirm = prompt.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(button => button.Name == "ConfirmButton")
+                    ?? throw new InvalidOperationException("清空数据确认框缺少主按钮");
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            await WaitAsync(deleteAll, TimeSpan.FromSeconds(90));
+            if (shell.Data.HasPending ||
+                !shell.Data.DeleteStatusMessage.Contains("已清空", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"清空未完成：{shell.Data.DeleteStatusMessage} {shell.Data.DeleteErrorMessage}");
+            }
+
+            shell.SelectedWorkspaceIndex = (int)WorkspaceKind.Timeline;
+            await WaitAsync(shell.Timeline.RefreshCommand.ExecuteAsync(null), TimeSpan.FromSeconds(30));
+            if (shell.Timeline.Events.Count != 0)
+            {
+                throw new InvalidOperationException($"清空后时间线仍有 {shell.Timeline.Events.Count} 条记录");
+            }
+
+            return shell.Data.DeleteStatusMessage;
         });
 
         var reportPath = Path.Combine(directory, "report.md");
@@ -1440,6 +2329,95 @@ public static class UiE2ERunner
             }
         });
         return exitCode;
+    }
+
+    /// <summary>Finds the visible button carrying this accessibility name.</summary>
+    private static Button FindButton(Window window, string automationName) =>
+        window.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(button =>
+                button.IsEffectivelyVisible &&
+                string.Equals(AutomationProperties.GetName(button), automationName, StringComparison.Ordinal))
+        ?? throw new InvalidOperationException($"找不到可见按钮：{automationName}");
+
+    /// <summary>Finds the text box carrying this accessibility name.</summary>
+    private static TextBox FindTextBox(Window window, string automationName) =>
+        window.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(box =>
+                string.Equals(AutomationProperties.GetName(box), automationName, StringComparison.Ordinal))
+        ?? throw new InvalidOperationException($"找不到输入框：{automationName}");
+
+    /// <summary>
+    /// Activates a button through its accessibility Invoke pattern — the same path a screen
+    /// reader or keyboard user triggers. Executes the bound command and toggle state, unlike
+    /// raising <see cref="Button.ClickEvent"/> directly.
+    /// </summary>
+    private static async Task ClickButtonAsync(Window window, string automationName)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var button = FindButton(window, automationName);
+            if (!button.IsEffectivelyEnabled)
+            {
+                throw new InvalidOperationException($"按钮不可用：{automationName}");
+            }
+
+            new ButtonAutomationPeer(button).Invoke();
+        });
+    }
+
+    /// <summary>
+    /// Sends a key press through the same steps as Avalonia's raw-input manager: walk KeyBindings
+    /// from the focused element up to the window, then raise the routed event on the focus target.
+    /// Raising KeyDown on the window alone would bypass KeyBindings entirely.
+    /// </summary>
+    private static async Task RaiseKeyAsync(Window window, Key key, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var args = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = key,
+                KeyModifiers = modifiers
+            };
+            IInputElement source = window.FocusManager?.GetFocusedElement() ?? window;
+            for (var visual = source as Visual; visual is not null && !args.Handled; visual = visual.GetVisualParent())
+            {
+                if (visual is not IInputElement element)
+                {
+                    continue;
+                }
+
+                foreach (var binding in element.KeyBindings)
+                {
+                    if (args.Handled)
+                    {
+                        break;
+                    }
+
+                    binding.TryHandle(args);
+                }
+            }
+
+            if (!args.Handled && source is Interactive interactive)
+            {
+                interactive.RaiseEvent(args);
+            }
+        });
+    }
+
+    /// <summary>Raises a routed KeyDown on a focused control (e.g. Enter inside the search box).</summary>
+    private static async Task RaiseKeyAsync(Control target, Key key)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            target.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = key,
+                KeySymbol = key == Key.Enter ? "\r" : string.Empty
+            });
+        });
     }
 
     /// <summary>
@@ -1592,6 +2570,13 @@ public static class UiE2ERunner
             string suggestedFileName,
             IReadOnlyList<SaveFileType> types) =>
             Task.FromResult<SaveFileSelection?>(new SaveFileSelection(path, Path.GetExtension(path).TrimStart('.')));
+    }
+
+    /// <summary>E2E replacement for the native open dialog; the restore pipeline stays real.</summary>
+    private sealed class E2EOpenFilePicker(string path) : IOpenFilePicker
+    {
+        public Task<string?> PickOpenFileAsync(string title, IReadOnlyList<SaveFileType> types) =>
+            Task.FromResult<string?>(path);
     }
 
     private sealed class SkipStepException(string message) : Exception(message);

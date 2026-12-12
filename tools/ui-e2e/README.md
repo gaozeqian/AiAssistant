@@ -92,13 +92,44 @@ AIASSISTANT_SHERPA_MODEL_DIR=/path/to/sherpa \
 ```
 
 - 输出目录可用 `AIASSISTANT_UI_E2E_OUTPUT` 覆盖；语音模型/KWS 资产缺失时该步标记为跳过而非失败。
+- 无推理运行时的主机可用 `AIASSISTANT_MODELS_CONFIG` 指向任意 OpenAI 兼容端点的
+  `models.json`（schema 3）；UI 仍为真实驱动，但模型叙述质量不在断言范围内。
+  Wayland 首次抓屏若停在 xdg-desktop-portal 授权对话框，快照步骤会显式跳过而不是失败。
+- 仓库自带确定性桩端点 `model-stub.py`（仅开发用），无外部依赖：
+
+  ```bash
+  python3 tools/ui-e2e/model-stub.py --port 18571 &
+  cat > /tmp/e2e-models.json <<'JSON'
+  {
+    "schemaVersion": 3,
+    "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:18571", "model": "e2e-chat" },
+    "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:18571", "model": "e2e-embed" }
+  }
+  JSON
+  AIASSISTANT_MODELS_CONFIG=/tmp/e2e-models.json \
+    dotnet run --project tools/AiAssistant.Diagnostics.Host -c Debug -- --ui-e2e
+  ```
+
+- 内网 Ollama 的 `models.json` 用 `"tier": "CorporateIntranet"` 并设置
+  `"allowRemoteEndpoint": true`（`LocalOffline` 只接受 loopback）。
+- 语音资产安装后（`bash tools/install-voice-models.sh <数据目录>`），把
+  `AIASSISTANT_SHERPA_MODEL_DIR` 指向 `<数据目录>/models/sherpa`；模型齐全时语音步骤
+  走真实启停，缺失时验证降级说明。
 - 已知：真实桌面退出时异步服务释放可能阻塞，运行器写报告后会在 5 秒内确定性 `Environment.Exit`。
 - 2026-12-12 在 macOS 27.2.1 实测 46 步、0 失败、0 跳过（语音在本机未安装 Swift Helper/模型，
-  验证的是降级说明与设置项仍可用；安装 Helper、模型并授予麦克风权限后同一路径改测真实启停）：
-  真实窗口、首启期间采集状态真实性、模型测试连接、暂停、黑名单、快照、时间线筛选/删除/合并/
-  撤销/会议标记、检索问答/复制/导出、日报审阅/版本对比/五种导出、周报与区间生成/导出、
-  会议摘要与证据回链、项目创建/归属/删除、自动报告计划与分类覆盖、日历导入、MCP 令牌轮换、
-  语音页启停/降级说明、设置九分类、诊断五标签/打开时刷新/脱敏导出、暗色四工作区、
-  最小尺寸四工作区、加密备份、清空取消、数据删除、关于窗口与首启向导重开；截图与报告见
-  `artifacts/test-results/e2e/ui-20261212-182705/`。Windows 11 的 39 步基线可在
-  `ui-20261212-125850` 复核；Linux 需在对应交互桌面补跑。
+  验证的是降级说明与设置项仍可用；安装 Helper、模型并授予麦克风权限后同一路径改测真实启停）。
+  同日在 Ubuntu 26.04 / GNOME 50 Wayland 交互桌面用**内网 Ollama**（`gemma4:12b` +
+  `embeddinggemma-2:740m`）与已安装的 KWS/Paraformer/VAD/MeloTTS 资产实测 68 步、0 失败、
+  0 跳过（首次未授权 Wayland portal 时快照步骤会显式跳过而不是失败）：
+  真实窗口、首启期间采集状态真实性、真实模型测试连接/问答/日报/周报/区间/会议摘要、暂停、
+  黑名单、快照、时间线正文搜索/筛选/删除/合并/撤销/会议标记/分页 200→220/排除应用、
+  检索问答/复制/导出/空查询/键盘输入与证据回链、日报审阅/版本对比/客户视图脱敏/五种导出、
+  周报与区间生成/导出、周度洞察回链、会议摘要/摘要与转录证据回链/空态、项目创建/归属/删除、
+  自动报告计划与分类覆盖、日历导入、隐私证据通道开关、采集节奏保存、MCP 令牌轮换、
+  本地只读工具实际调用、MCP 未授权 401/跨源 403、浏览器标签页上报与 URL 脱敏、
+  语音功能路径启停（非降级）、设置九分类/主题分段/敏感截图开关、诊断五标签/打开时刷新/
+  脱敏导出、真实按键（Ctrl+1/2/3、Ctrl+B、Ctrl+F、Shift+F1）、退出确认取消、暗色四工作区、
+  最小尺寸四工作区、加密备份/恢复暂存与取消/错误密钥提示、清空取消与全部数据真实清空、
+  关于窗口与首启向导重开；截图与报告见
+  `artifacts/test-results/e2e/ui-20261212-195141/`。Windows 11 的 39 步基线可在
+  `ui-20261212-125850` 复核。
