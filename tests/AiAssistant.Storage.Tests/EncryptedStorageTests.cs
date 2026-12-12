@@ -295,7 +295,7 @@ public sealed class EncryptedStorageTests : IDisposable
         await using (var conn = await factory.OpenConnectionAsync(CancellationToken.None))
         await using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "INSERT INTO schema_migrations(version, name, applied_at_utc) VALUES (999, 'FutureSchema', '2027-01-01T00:00:00Z');";
+            cmd.CommandText = "UPDATE schema_info SET version = 999, name = 'FutureSchema' WHERE id = 1;";
             await cmd.ExecuteNonQueryAsync();
         }
 

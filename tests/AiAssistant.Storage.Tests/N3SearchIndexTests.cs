@@ -137,11 +137,11 @@ public sealed class N3SearchIndexTests : IDisposable
         var deletion = new DataDeletionService(fixture.Factory, fixture.Repository);
         await deletion.PurgeDateAsync(new DateOnly(2026, 12, 1), CancellationToken.None);
         Assert.Equal(1, await CountAsync(fixture.Factory, "vec_events"));
-        Assert.Equal(1, await CountAsync(fixture.Factory, "event_vectors"));
+        Assert.Equal(1, await CountAsync(fixture.Factory, "event_embeddings"));
 
         await deletion.PurgeAllAsync(CancellationToken.None);
         Assert.Equal(0, await CountAsync(fixture.Factory, "vec_events"));
-        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors"));
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_embeddings"));
     }
 
     [Fact]
@@ -329,7 +329,7 @@ public sealed class N3SearchIndexTests : IDisposable
 
         Assert.Single(riderEvents);
         Assert.Equal("evt_merged", riderEvents[0].Id);
-        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors"));
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_embeddings"));
 
         Assert.True(await fixture.Repository.UndoMergeAsync("evt_merged", CancellationToken.None));
         Assert.Null(await fixture.Repository.GetByIdAsync("evt_merged", CancellationToken.None));
@@ -397,13 +397,13 @@ public sealed class N3SearchIndexTests : IDisposable
             new float[] { 1.0f, 0.0f, 0.0f, 0.0f },
             topK: 2,
             CancellationToken.None));
-        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors"));
-        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors_staging"));
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_embeddings"));
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_embeddings_staging"));
 
         await vectors.CommitStagedRebuildAsync(CancellationToken.None);
 
-        Assert.Equal(2, await CountAsync(fixture.Factory, "event_vectors"));
-        Assert.Equal(0, await CountAsync(fixture.Factory, "event_vectors_staging"));
+        Assert.Equal(2, await CountAsync(fixture.Factory, "event_embeddings"));
+        Assert.Equal(0, await CountAsync(fixture.Factory, "event_embeddings_staging"));
         var metadata = await vectors.GetMetadataAsync(CancellationToken.None);
         Assert.Equal("target-model", metadata.ActiveModel?.ModelId);
         Assert.Equal(3, metadata.ActiveModel?.Dimensions);
@@ -428,7 +428,7 @@ public sealed class N3SearchIndexTests : IDisposable
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT count(*) FROM sqlite_schema
-            WHERE type = 'table' AND name IN ('event_fts', 'vector_rebuild_state');
+            WHERE type = 'table' AND name IN ('event_fts', 'embedding_rebuild_state');
             """;
         Assert.Equal(2L, Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture));
     }

@@ -69,6 +69,19 @@ public sealed class DesktopFoundationTests
     }
 
     [Fact]
+    public void UiState_LegacyFileWithoutVersionResetsTheWholeState()
+    {
+        using var directory = new TempArtifactDirectory("ui-state-legacy");
+        File.WriteAllText(
+            Path.Combine(directory.Path, "ui-state.json"),
+            """{"lastSectionIndex":8,"sidebarCollapsed":true,"showMainWindowOnStart":true}""");
+
+        var state = new DesktopUiStateStore(directory.Path).Load();
+
+        Assert.Equal(new DesktopUiState(), state);
+    }
+
+    [Fact]
     public void UiState_CorruptFileFallsBackToDefaults()
     {
         using var directory = new TempArtifactDirectory("ui-state-corrupt");

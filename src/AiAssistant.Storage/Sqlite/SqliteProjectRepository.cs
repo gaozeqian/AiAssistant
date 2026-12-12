@@ -120,12 +120,11 @@ public sealed class SqliteProjectRepository(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
-        await ExecuteAsync(conn, tx, "DELETE FROM event_project_attributions WHERE project_id = $id;", projectId, ct);
-        await ExecuteAsync(conn, tx, "DELETE FROM project_rules WHERE project_id = $id;", projectId, ct);
-        var deleted = await ExecuteAsync(conn, tx, "DELETE FROM projects WHERE id = $id;", projectId, ct);
-        await tx.CommitAsync(ct);
-        return deleted > 0;
+        await using var cmd = conn.CreateCommand();
+        // project_rules and event_project_links cascade from the project row.
+        cmd.CommandText = "DELETE FROM projects WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", projectId);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
     public async Task<string> CreateRuleAsync(
@@ -141,10 +140,11 @@ public sealed class SqliteProjectRepository(
         var id = StableId.Create("rule", _clock.UtcNow);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
+        var now = _clock.UtcNow.ToUniversalTime().ToString("O");
         cmd.CommandText = """
             INSERT INTO project_rules (
-                id, project_id, field, match, pattern, priority, enabled, created_at_utc
-            ) VALUES ($id, $projectId, $field, $match, $pattern, $priority, 1, $created);
+                id, project_id, field, match, pattern, priority, enabled, created_at_utc, updated_at_utc
+            ) VALUES ($id, $projectId, $field, $match, $pattern, $priority, 1, $created, $created);
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$projectId", projectId);
@@ -152,7 +152,7 @@ public sealed class SqliteProjectRepository(
         cmd.Parameters.AddWithValue("$match", (int)match);
         cmd.Parameters.AddWithValue("$pattern", normalizedPattern);
         cmd.Parameters.AddWithValue("$priority", Math.Clamp(priority, 0, 10_000));
-        cmd.Parameters.AddWithValue("$created", _clock.UtcNow.ToUniversalTime().ToString("O"));
+        cmd.Parameters.AddWithValue("$created", now);
         await cmd.ExecuteNonQueryAsync(ct);
         return id;
     }
@@ -173,7 +173,7 @@ public sealed class SqliteProjectRepository(
         cmd.CommandText = """
             UPDATE project_rules
             SET field = $field, match = $match, pattern = $pattern,
-                priority = $priority, enabled = $enabled
+                priority = $priority, enabled = $enabled, updated_at_utc = $updated
             WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", ruleId);
@@ -182,6 +182,7 @@ public sealed class SqliteProjectRepository(
         cmd.Parameters.AddWithValue("$pattern", normalizedPattern);
         cmd.Parameters.AddWithValue("$priority", Math.Clamp(priority, 0, 10_000));
         cmd.Parameters.AddWithValue("$enabled", enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$updated", _clock.UtcNow.ToUniversalTime().ToString("O"));
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
@@ -219,7 +220,7 @@ public sealed class SqliteProjectRepository(
 
             cmd.CommandText = $"""
                 SELECT event_id, project_id, method, rule_id, confidence
-                FROM event_project_attributions
+                FROM event_project_links
                 WHERE event_id IN ({string.Join(", ", names)});
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -251,7 +252,7 @@ public sealed class SqliteProjectRepository(
         await using (var read = conn.CreateCommand())
         {
             read.Transaction = tx;
-            read.CommandText = "SELECT method FROM event_project_attributions WHERE event_id = $eventId;";
+            read.CommandText = "SELECT method FROM event_project_links WHERE event_id = $eventId;";
             read.Parameters.AddWithValue("$eventId", attribution.EventId);
             var value = await read.ExecuteScalarAsync(ct);
             if (value is not null && value is not DBNull)
@@ -279,7 +280,7 @@ public sealed class SqliteProjectRepository(
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO event_project_attributions (
+                INSERT INTO event_project_links (
                     event_id, project_id, method, rule_id, confidence, updated_at_utc
                 ) VALUES ($eventId, $projectId, $method, $ruleId, $confidence, $updated)
                 ON CONFLICT(event_id) DO UPDATE SET
@@ -307,23 +308,9 @@ public sealed class SqliteProjectRepository(
         ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM event_project_attributions WHERE event_id = $eventId;";
+        cmd.CommandText = "DELETE FROM event_project_links WHERE event_id = $eventId;";
         cmd.Parameters.AddWithValue("$eventId", eventId);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
-    }
-
-    private static async Task<int> ExecuteAsync(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
-        string sql,
-        string id,
-        CancellationToken ct)
-    {
-        await using var cmd = connection.CreateCommand();
-        cmd.Transaction = transaction;
-        cmd.CommandText = sql;
-        cmd.Parameters.AddWithValue("$id", id);
-        return await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static string RequireName(string name)

@@ -11,6 +11,5 @@ public sealed record VoiceCommandLogRecord(
     string Intent,
     string ParamsJson,
     ModelEndpointTier EndpointTier,
-    string? ResponseRef,
     string? AudioContentId,
     DateTimeOffset? AudioClearedAtUtc = null);

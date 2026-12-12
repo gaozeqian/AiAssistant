@@ -34,20 +34,6 @@ public sealed class DataDeletionService : IDataDeletionService
     {
         var date = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        await using (var attributionConnection = await _connectionFactory.OpenConnectionAsync(ct))
-        await using (var attributionTx = (SqliteTransaction)await attributionConnection.BeginTransactionAsync(ct))
-        {
-            // Explicit cleanup keeps derived attribution rows from surviving even when foreign-key
-            // cascades are disabled in an older database.
-            await ExecuteAsync(
-                attributionConnection,
-                attributionTx,
-                "DELETE FROM event_project_attributions WHERE event_id IN (SELECT id FROM events WHERE local_date = $date);",
-                date,
-                ct);
-            await attributionTx.CommitAsync(ct);
-        }
-
         var eventsDeleted = await _events.PurgeDateAsync(localDate, ct);
 
         await using var connection = await _connectionFactory.OpenConnectionAsync(ct);
@@ -58,22 +44,18 @@ public sealed class DataDeletionService : IDataDeletionService
             "DELETE FROM vec_events WHERE local_date = $date;",
             date,
             ct);
-        var reports = await ExecuteAsync(connection, tx, "DELETE FROM daily_reports WHERE local_date = $date;", date, ct);
-        // 周报跨越 7 天：只要区间覆盖该日期，就说明它包含这一天的数据，必须一并删除。
-        reports += await ExecuteAsync(
+        var reports = await ExecuteAsync(
             connection,
             tx,
-            "DELETE FROM weekly_reports WHERE week_start <= $date AND week_end >= $date;",
-            date,
-            ct);
-        reports += await ExecuteAsync(
-            connection,
-            tx,
-            "DELETE FROM range_reports WHERE from_date <= $date AND to_date >= $date;",
+            """
+            DELETE FROM reports
+            WHERE (kind = 0 AND period_start = $date)
+               OR (kind IN (1, 2) AND period_start <= $date AND period_end >= $date);
+            """,
             date,
             ct);
         var jobs = await ExecuteAsync(connection, tx, "DELETE FROM report_jobs WHERE target_date = $date;", date, ct);
-        await ExecuteAsync(connection, tx, "DELETE FROM calendar_events WHERE local_date = $date;", date, ct);
+        await ExecuteAsync(connection, tx, "DELETE FROM calendar_occurrences WHERE local_date = $date;", date, ct);
         await tx.CommitAsync(ct);
         await CheckpointAsync(connection, ct);
 
@@ -94,28 +76,24 @@ public sealed class DataDeletionService : IDataDeletionService
         {
             await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
             events = await CountAsync(connection, tx, "SELECT COUNT(*) FROM events;", ct);
-            reports = await CountAsync(connection, tx, "SELECT COUNT(*) FROM daily_reports;", ct);
-            reports += await CountAsync(connection, tx, "SELECT COUNT(*) FROM weekly_reports;", ct);
-            reports += await CountAsync(connection, tx, "SELECT COUNT(*) FROM range_reports;", ct);
+            reports = await CountAsync(connection, tx, "SELECT COUNT(*) FROM reports;", ct);
             jobs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM report_jobs;", ct);
             voiceCommands = await CountAsync(connection, tx, "SELECT COUNT(*) FROM voice_commands;", ct);
-            mediaRefs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM content_refs;", ct);
+            mediaRefs = await CountAsync(connection, tx, "SELECT COUNT(*) FROM media_blobs;", ct);
 
             await ExecuteVecEventsDeletionAsync(connection, tx, "DELETE FROM vec_events;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM event_project_attributions;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM event_vectors;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM event_project_links;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM event_embeddings;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM events;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM project_rules;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM projects;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM content_refs;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM daily_reports;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM weekly_reports;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM range_reports;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM media_blobs;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM reports;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM report_jobs;", null, ct);
             await ExecuteAsync(connection, tx, "DELETE FROM voice_commands;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM vector_index_meta;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM vector_rebuild_state;", null, ct);
-            await ExecuteAsync(connection, tx, "DELETE FROM calendar_events;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM embedding_index_meta;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM embedding_rebuild_state;", null, ct);
+            await ExecuteAsync(connection, tx, "DELETE FROM calendar_occurrences;", null, ct);
             await tx.CommitAsync(ct);
             await CheckpointAsync(connection, ct);
         }
@@ -211,7 +189,7 @@ public sealed class DataDeletionService : IDataDeletionService
         }
         catch (SqliteException ex)
         {
-            // v1 vec_events has no local_date metadata; the derived index is rebuilt lazily.
+            // The derived vec0 index is rebuilt lazily; the encrypted fallback stays correct.
             SuppressedExceptionLog.Trace("Storage.Sqlite.DataDeletionService.VecEvents", ex);
         }
     }

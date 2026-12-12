@@ -12,26 +12,25 @@ using Microsoft.Data.Sqlite;
 namespace AiAssistant.Storage.Sqlite;
 
 /// <summary>
-/// Manages database bootstrap migrations, integrity checks, portable encrypted backups and safe restores.
+/// Manages database bootstrap schema, integrity checks, portable encrypted backups and safe restores.
 /// </summary>
 public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFactory connectionFactory) : IDatabaseMaintenanceService
 {
     private const string StagingFolderName = "restore-pending";
     private const string ReadyMarkerName = "READY";
     private const string KeystoreReadyMarkerName = "keystore.ready";
-    private const string LegacyStagedRestoreFileName = "restore-pending.zip";
     private const string PayloadDatabaseEntry = "database/aiassistant.enc.db";
 
     public async Task InitializeAsync(CancellationToken ct)
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        _ = await SchemaMigrator.MigrateAsync(conn, ct);
+        _ = await StorageSchema.InitializeAsync(conn, ct);
     }
 
     public async Task<DatabaseHealthReport> CheckHealthAsync(CancellationToken ct)
     {
         await using var conn = await connectionFactory.OpenConnectionAsync(ct);
-        var version = await SchemaMigrator.GetCurrentVersionAsync(conn, ct);
+        var version = await StorageSchema.GetVersionAsync(conn, ct);
 
         string integrity;
         await using (var integrityCmd = conn.CreateCommand())
@@ -55,7 +54,7 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
         long blobCount;
         await using (var blobCmd = conn.CreateCommand())
         {
-            blobCmd.CommandText = "SELECT count(*) FROM content_refs;";
+            blobCmd.CommandText = "SELECT count(*) FROM media_blobs;";
             blobCount = Convert.ToInt64(await blobCmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         }
 
@@ -261,10 +260,6 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
     {
         ct.ThrowIfCancellationRequested();
 
-        // Same-machine archives from 0.1.6 and earlier are no longer supported; drop a stale marker
-        // so it cannot be mistaken for a portable restore.
-        TryDeleteFile(LegacyStagedRestorePath);
-
         var stagingDir = StagingDirectory;
         if (!File.Exists(Path.Combine(stagingDir, ReadyMarkerName)))
         {
@@ -291,17 +286,13 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
     public Task<bool> DiscardStagedRestoreAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var existed = Directory.Exists(StagingDirectory) || File.Exists(LegacyStagedRestorePath);
+        var existed = Directory.Exists(StagingDirectory);
         TryDeleteDirectory(StagingDirectory);
-        TryDeleteFile(LegacyStagedRestorePath);
         return Task.FromResult(existed);
     }
 
     private string StagingDirectory =>
         Path.Combine(connectionFactory.Options.DataDirectory, StagingFolderName);
-
-    private string LegacyStagedRestorePath =>
-        Path.Combine(connectionFactory.Options.DataDirectory, LegacyStagedRestoreFileName);
 
     private static string CreateTempDirectory(string prefix)
     {
@@ -397,11 +388,23 @@ public sealed class SqliteDatabaseMaintenanceService(EncryptedSqliteConnectionFa
             }
         }
 
-        var backupVersion = await SchemaMigrator.GetCurrentVersionAsync(verifyConn, ct);
-        if (backupVersion > SchemaVersion.Current)
+        var backupVersion = await StorageSchema.TryGetVersionAsync(verifyConn, ct);
+        if (backupVersion is null)
+        {
+            throw new LegacyStorageException(
+                "备份来自 0.1.x，0.2.0 无法恢复。请用 0.1.13 恢复该备份，或改用 0.2.0 生成的新备份。");
+        }
+
+        if (backupVersion.Value > SchemaVersion.Current)
         {
             throw new SchemaMigrationException(
-                $"Backup schema version ({backupVersion.Number}) is newer than current application ({SchemaVersion.Current.Number}).");
+                $"Backup schema version ({backupVersion.Value.Number}) is newer than current application ({SchemaVersion.Current.Number}).");
+        }
+
+        if (backupVersion.Value < SchemaVersion.Current)
+        {
+            throw new SchemaMigrationException(
+                $"Backup schema version ({backupVersion.Value.Number}) predates the 0.2.0 baseline ({SchemaVersion.Current.Number}).");
         }
     }
 

@@ -37,50 +37,48 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task ModelsConfiguration_LoadsTiersAndSecrets_AndRejectsNewerSchema()
+    public async Task ModelsConfiguration_LoadsCurrentSchema_AndIgnoresRetiredSchemas()
     {
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": {
-                "allowIntranet": true,
-                "allowPublicCloud": false,
-                "defaultTier": "CorporateIntranet",
-                "allowLocalFallback": true
+              "schemaVersion": 3,
+              "chat": {
+                "tier": "CorporateIntranet",
+                "baseUrl": "https://llm.corp.example",
+                "model": "corp-chat",
+                "timeoutSeconds": 60,
+                "allowRemoteEndpoint": true,
+                "apiKeySecret": "intranet-key",
+                "proxyUrl": "http://proxy.corp.example:8080"
               },
-              "endpoints": [
-                {
-                  "tier": "LocalOffline",
-                  "provider": "ollama",
-                  "baseUrl": "http://127.0.0.1:11434",
-                  "chatModel": "gemma4:12b",
-                  "embeddingModel": "embeddinggemma-2:740m"
-                },
-                {
-                  "tier": "CorporateIntranet",
-                  "provider": "openai",
-                  "baseUrl": "https://llm.corp.example",
-                  "chatModel": "corp-chat",
-                  "embeddingModel": "corp-embedding",
-                  "timeoutSeconds": 60,
-                  "allowRemoteEndpoint": true,
-                  "apiKeySecret": "intranet-key",
-                  "proxyUrl": "http://proxy.corp.example:8080"
-                }
-              ]
+              "embedding": {
+                "tier": "CorporateIntranet",
+                "baseUrl": "https://llm.corp.example",
+                "model": "corp-embedding",
+                "timeoutSeconds": 60,
+                "allowRemoteEndpoint": true,
+                "apiKeySecret": "intranet-key"
+              }
             }
             """);
         var resolver = new FakeSecretResolver(new Dictionary<string, string> { ["intranet-key"] = "secret-value" });
         var configuration = await new ModelsConfigurationLoader(resolver).LoadAsync(path, CancellationToken.None);
 
-        // Schema 1 still loads: the default-tier endpoint becomes the active chat endpoint and the
-        // chat endpoint's embedding model becomes the active embedding model.
         Assert.Equal(ModelEndpointTier.CorporateIntranet, configuration.Policy.DefaultTier);
         Assert.Equal("corp-chat", configuration.Chat.ChatModel);
         Assert.Equal("secret-value", configuration.Chat.ApiKey);
         Assert.NotNull(configuration.Chat.Proxy);
         Assert.Equal("corp-embedding", configuration.Embedding.EmbeddingModel);
+        Assert.Null(configuration.LoadWarning);
+
+        // A retired schema is not migrated: it degrades to the placeholder configuration with a warning.
+        await File.WriteAllTextAsync(path, """
+            {"schemaVersion":1,"endpoints":[{"tier":"LocalOffline","chatModel":"old-chat"}]}
+            """);
+        var retired = await new ModelsConfigurationLoader(resolver).LoadAsync(path, CancellationToken.None);
+        Assert.NotNull(retired.LoadWarning);
+        Assert.Contains("no longer supported", retired.LoadWarning, StringComparison.OrdinalIgnoreCase);
 
         await File.WriteAllTextAsync(path, """{"schemaVersion":99,"endpoints":[]}""");
         await Assert.ThrowsAsync<ModelConfigurationException>(() =>
@@ -88,24 +86,12 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task ModelsConfiguration_RejectsDuplicateTiersAndRemoteLocalEndpoint()
+    public async Task ModelsConfiguration_RejectsRemoteLocalOfflineEndpoint()
     {
         var resolver = new FakeSecretResolver(new Dictionary<string, string>());
-        var duplicate = Path.Combine(_tempRoot, "duplicate.json");
-        await File.WriteAllTextAsync(duplicate, """
-            {"schemaVersion":1,"endpoints":[
-              {"tier":"LocalOffline","chatModel":"a"},
-              {"tier":"LocalOffline","chatModel":"b"}
-            ]}
-            """);
-        await Assert.ThrowsAsync<ModelConfigurationException>(() =>
-            new ModelsConfigurationLoader(resolver).LoadAsync(duplicate, CancellationToken.None));
-
         var remoteLocal = Path.Combine(_tempRoot, "remote-local.json");
         await File.WriteAllTextAsync(remoteLocal, """
-            {"schemaVersion":1,"endpoints":[
-              {"tier":"LocalOffline","baseUrl":"http://10.0.0.8:11434","chatModel":"a"}
-            ]}
+            {"schemaVersion":3,"chat":{"tier":"LocalOffline","baseUrl":"http://10.0.0.8:11434","model":"a"}}
             """);
         await Assert.ThrowsAsync<ModelConfigurationException>(() =>
             new ModelsConfigurationLoader(resolver).LoadAsync(remoteLocal, CancellationToken.None));
@@ -490,16 +476,15 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task ModelsConfiguration_LoadsSchema2_WithoutAnyLocalEndpoint()
+    public async Task ModelsConfiguration_LoadsPublicCloudOnlyConfiguration()
     {
         // Local models are optional: a public-cloud-only configuration must load and route.
-        var path = Path.Combine(_tempRoot, "models-v2.json");
+        var path = Path.Combine(_tempRoot, "models-cloud-only.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 2,
+              "schemaVersion": 3,
               "chat": {
                 "tier": "PublicCloud",
-                "provider": "openai",
                 "baseUrl": "https://api.deepseek.com",
                 "model": "deepseek-chat",
                 "apiKeySecret": "chat-key",
@@ -507,7 +492,6 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
               },
               "embedding": {
                 "tier": "PublicCloud",
-                "provider": "openai",
                 "baseUrl": "https://api.siliconflow.cn",
                 "model": "BAAI/bge-m3",
                 "apiKeySecret": "embed-key",
@@ -523,7 +507,7 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
 
         var configuration = await new ModelsConfigurationLoader(resolver).LoadAsync(path, CancellationToken.None);
 
-        Assert.Equal(2, configuration.SchemaVersion);
+        Assert.Equal(3, configuration.SchemaVersion);
         Assert.Equal(ModelEndpointTier.PublicCloud, configuration.Chat.Tier);
         Assert.Equal("deepseek-chat", configuration.Chat.ChatModel);
         Assert.Equal("sk-chat", configuration.Chat.ApiKey);
@@ -536,13 +520,13 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task ModelsConfiguration_Schema2_DerivesEmbeddingFromChat_WhenAbsent()
+    public async Task ModelsConfiguration_DerivesEmbeddingFromChat_WhenAbsent()
     {
         var path = Path.Combine(_tempRoot, "models-chat-only.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 2,
-              "chat": { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" }
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" }
             }
             """);
 
@@ -562,12 +546,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "old-chat", "embeddingModel": "old-embed" },
-                { "tier": "CorporateIntranet", "provider": "openai", "baseUrl": "https://llm.corp.example", "chatModel": "corp-chat", "embeddingModel": "corp-embed", "timeoutSeconds": 60, "allowRemoteEndpoint": true }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "old-chat" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "old-embed" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -606,11 +587,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models-chat-only-admin.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "embeddinggemma-2:740m" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -672,11 +651,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "lmstudio", "baseUrl": "http://127.0.0.1:1234", "chatModel": "local-chat", "embeddingModel": "local-embed" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:1234", "model": "local-chat" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:1234", "model": "local-embed" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -706,11 +683,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "embeddinggemma-2:740m" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -748,11 +723,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "embeddinggemma-2:740m" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -782,11 +755,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "embeddinggemma-2:740m" }
             }
             """);
         var configuration = await new ModelsConfigurationLoader(new FakeSecretResolver(new Dictionary<string, string>()))
@@ -813,11 +784,9 @@ public sealed class ConfigurationAndPolicyTests : IDisposable
         var path = Path.Combine(_tempRoot, "models.json");
         await File.WriteAllTextAsync(path, """
             {
-              "schemaVersion": 1,
-              "policy": { "defaultTier": "LocalOffline" },
-              "endpoints": [
-                { "tier": "LocalOffline", "provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "chatModel": "gemma4:12b", "embeddingModel": "embeddinggemma-2:740m" }
-              ]
+              "schemaVersion": 3,
+              "chat": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "gemma4:12b" },
+              "embedding": { "tier": "LocalOffline", "baseUrl": "http://127.0.0.1:11434", "model": "embeddinggemma-2:740m" }
             }
             """);
         var secretStore = new ProtectedModelSecretStore(

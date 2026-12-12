@@ -89,12 +89,19 @@ public sealed class ProjectRepositoryTests : IDisposable
         ], CancellationToken.None);
         var repository = new SqliteProjectRepository(factory);
         var projectId = await repository.CreateProjectAsync("AiAssistant", null, CancellationToken.None);
+        var ruleId = await repository.CreateRuleAsync(
+            projectId,
+            ProjectRuleField.AppName,
+            ProjectRuleMatch.Contains,
+            "AiAssistant",
+            100,
+            CancellationToken.None);
 
         Assert.True(await repository.UpsertAsync(
             new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Model, null, 0.8),
             CancellationToken.None));
         Assert.True(await repository.UpsertAsync(
-            new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Rule, "rule", 1.0),
+            new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Rule, ruleId, 1.0),
             CancellationToken.None));
         Assert.False(await repository.UpsertAsync(
             new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Model, null, 0.9),
@@ -103,7 +110,7 @@ public sealed class ProjectRepositoryTests : IDisposable
             new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.User, null, 1.0),
             CancellationToken.None));
         Assert.False(await repository.UpsertAsync(
-            new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Rule, "rule", 1.0),
+            new ProjectAttribution("evt_1", projectId, ProjectAttributionMethod.Rule, ruleId, 1.0),
             CancellationToken.None));
 
         var stored = (await repository.GetForEventsAsync(["evt_1"], CancellationToken.None))["evt_1"];

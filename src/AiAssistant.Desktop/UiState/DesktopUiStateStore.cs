@@ -37,7 +37,16 @@ public sealed class DesktopUiStateStore
             try
             {
                 using var stream = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return JsonSerializer.Deserialize<DesktopUiState>(stream, JsonOptions) ?? new DesktopUiState();
+                using var document = JsonDocument.Parse(stream);
+                if (!document.RootElement.TryGetProperty("version", out var versionElement) ||
+                    !versionElement.TryGetInt32(out var version) ||
+                    version != DesktopUiState.CurrentVersion)
+                {
+                    // 0.1.x files used positional page indexes; reset the whole desktop state.
+                    return new DesktopUiState();
+                }
+
+                return document.RootElement.Deserialize<DesktopUiState>(JsonOptions) ?? new DesktopUiState();
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {

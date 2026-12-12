@@ -62,15 +62,9 @@ public sealed class ShellApp : Avalonia.Application, IDisposable
             }
             else
             {
-                // 0.1.x saved 0..8 section indexes. 0..2 keep their meaning; the old 会议 (8)
-                // becomes the new 4th workspace, and every removed page falls back to 时间线.
-                var lastWorkspace = uiState.LastSectionIndex switch
-                {
-                    >= 0 and <= 2 => uiState.LastSectionIndex,
-                    8 => (int)WorkspaceKind.Meetings,
-                    _ => (int)WorkspaceKind.Timeline,
-                };
-                shell.SelectedWorkspaceIndex = Math.Clamp(lastWorkspace, 0, (int)WorkspaceKind.Meetings);
+                shell.SelectedWorkspaceIndex = uiState.LastSectionIndex is >= 0 and <= (int)WorkspaceKind.Meetings
+                    ? uiState.LastSectionIndex
+                    : (int)WorkspaceKind.Timeline;
             }
 
             var icon = CreateApplicationIcon();

@@ -103,7 +103,7 @@ public sealed class RetentionSettingsStore : IRetentionSettingsStore
     private static RetentionSettings LoadEnvironmentFallback() =>
         RetentionSettings.Normalize(
             ReadBoundedInt(EnvironmentNames.MediaRetentionDays, RetentionSettings.Default.MediaRetentionDays),
-            ReadBoundedInt(EnvironmentNames.VoiceAudioRetentionDays, RetentionSettings.Default.CommandAudioRetentionDays),
+            RetentionSettings.Default.CommandAudioRetentionDays,
             ReadBoundedInt(EnvironmentNames.MaxStorageGigabytes, RetentionSettings.Default.MaxStorageGigabytes));
 
     private static int ReadBoundedInt(string name, int fallback) =>
