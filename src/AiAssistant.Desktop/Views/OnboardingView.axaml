@@ -8,7 +8,7 @@
     首启向导覆盖在主界面上方：权限 → 模型（可跳过）→ 隐私默认 → 完成。
     采集在隐私步骤确认或跳过前保持关闭，避免权限提示先于解释出现。
   -->
-  <Border Background="#B3000000">
+  <Border Background="{DynamicResource ModalOverlayBrush}">
     <Border Background="{DynamicResource PageBackgroundBrush}"
             CornerRadius="{DynamicResource RadiusLg}"
             Margin="32" Padding="{DynamicResource SpaceXl}"

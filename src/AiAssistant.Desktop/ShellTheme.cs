@@ -149,6 +149,8 @@ public static class ShellTheme
         Add("WarningForegroundBrush", foreground);
         Add("WarningBackgroundBrush", background);
 
+        // 覆盖整窗的模态层（快捷键帮助、首启向导）共用同一个半透明遮罩。
+        Add("ModalOverlayBrush", "#B3000000");
         // 放大预览层始终是深色画布，保持共用值。
         Add("PreviewOverlayBrush", "#F2000000");
         Add("OverlayTextBrush", "#FFFFFF");
@@ -168,9 +170,10 @@ public static class ShellTheme
         void Add(string key, string hex) => d[key] = new SolidColorBrush(Color.Parse(hex));
 
         // 放大预览层自带深色画布：两套主题共用同一组值，浅色主题下也是近黑底 + 白字，
-        // 否则白色底图会与卡片背景糊成一片。
+        // 否则白色底图会与卡片背景糊成一片。整窗模态层同样与主题无关，二者共用一组资源。
         void AddOverlay()
         {
+            Add("ModalOverlayBrush", "#B3000000");
             Add("PreviewOverlayBrush", "#F2000000");
             Add("OverlayTextBrush", "#FFFFFF");
             Add("OverlayMutedBrush", "#C8C8C8");
